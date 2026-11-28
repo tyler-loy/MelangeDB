@@ -1,0 +1,54 @@
+name: Compatibility
+
+# The rolling-upgrade compatibility suite (road-to-0.6 phase 35; docs/RELEASING.md, "The upgrade
+# window"): the previous release's published packages and the current build in one cluster,
+# upgraded one process at a time, hub first and nodes first, with older clients connected
+# throughout. Never on a pull request or a push: it restores published packages from nuget.org and
+# npm and starts a dozen processes. It runs nightly, on demand, and from ci.yml's `compat` job on a
+# published release, where `publish` waits for it, so a failure blocks the release.
+on:
+  schedule:
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  compat:
+    name: rolling upgrades
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      # Shared runners are a handful of slow vCPUs: the suite's waits for a cluster to settle get
+      # twice the wall clock, as the test job's do (MELANGE_TEST_TIME_SCALE). The checks are unchanged.
+      MELANGE_TEST_TIME_SCALE: "2"
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      # The TypeScript client agents run @melangedb/client releases from npm under Node.
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+
+      - name: Run the compatibility suite
+        run: dotnet run --project tools/MelangeDB.Compat -c Release
+
+      # Every process's log, the mid-upgrade archives and the report, to read a failure from. The
+      # report is on the run's summary page either way.
+      - name: Keep the logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: compat-logs-${{ github.run_number }}
+          path: |
+            artifacts/compat/report.md
+            artifacts/compat/logs/
+            artifacts/compat/runs/**/logs/
+            artifacts/compat/runs/**/*.mbak
+          if-no-files-found: ignore
