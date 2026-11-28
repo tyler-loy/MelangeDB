@@ -94,10 +94,11 @@ MelangeDB 0.4 and 0.5 coerced this shape; 0.6 refuses it.
 On `Resume`, the refusal fails the resume (`ResumeResult` false, "A resumed subscription failed
 validation: ..."), the client's full resync re-subscribes, and the subscribe is refused as above.
 
-**An integer out of the kind's range** (300 into a `UInt8` column, -1 into a `UInt64`) was an
-unhandled `ArgumentException` on the subscribe path, which ended the connection. It is outside the
-closed set too ("in the kind's range"), so it is now the same `invalid_args` refusal, and the
-connection lives. Found writing the range tests.
+**An integer out of the kind's range** (300 into a `UInt8` column, 2^40 into an `Int32`) was an
+unhandled `ArgumentException` on the subscribe path, which escaped the read loop and left the
+client's subscribe unanswered. It is outside the closed set too ("in the kind's range"), so it is
+now the same `invalid_args` refusal, and the connection carries on. Found writing the range tests:
+with the fix taken out, the test hangs on that subscribe.
 
 **EventId 1207 is retired**, not repurposed: an alert on it means "a caller will break", and a
 refusal is already counted by `melange.subscription.rejected` with `reason = invalid_args`.
@@ -192,11 +193,13 @@ EventIds 1774 and 1775 follow 1773 (phase 36), the highest the cluster layer use
 - **Node link** (`NodeLinkFramingTests`, `LinkFormatRefusalTests`, cluster): every row byte arrives
   identical on a binary link; row data refused in a JSON frame on both the writing and the reading
   side; a node offering format 0 refused by the real hub with the message, over a JSON frame, and
-  absent from membership; a fake hub answering format 0 refused by a real node, which logs 1775,
-  never heartbeats and does not reconnect.
+  absent from membership; a fake hub answering format 0 (raw TCP, JSON frames only, as a 0.4 hub)
+  refused by a real node, which records the message, closes the link without a heartbeat and does
+  not dial again.
 - **Removed**: the cross-format framing cases (JSON to JSON, binary to JSON), the JSON-versus-binary
-  size comparison, the coercion-and-warning test, and `StorageTierRenameTests`' compile-error case
-  (the name no longer exists to fail; the backplane case stays).
+  size comparison, the JSON-frame oversize case in `BorderResetPartTests` (its binary twin in
+  `NodeLinkFramingTests` stays), the version-2 producer refusal in `ProducerWireTests`, the
+  coercion-and-warning test, and `StorageTierRenameTests`' CS0619 case, which now expects CS0117.
 - **The compatibility suite** runs once at the end: 0.5.3 nodes and hub in both orders, and 0.5.3
   and 0.4.1 clients in both runtimes, must stay green.
 - **Mutation check**: re-allow one refused shape, then accept format 0, and see the tests above fail.

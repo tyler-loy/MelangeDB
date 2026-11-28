@@ -12,9 +12,14 @@ walks the whole deploy.
 migration:
 
 ```csharp
-[Table(Tier = StorageTier.Relational)]                 // 0.2 — now error CS0619
+[Table(Tier = StorageTier.Relational)]                 // 0.2 — error CS0619 from 0.3, CS0117 from 0.6
 [Table(Tier = StorageTier.HotWithRelationalBackplane)] // 0.3 — same table, same behaviour
 ```
+
+*History since 0.6:* the old name was an error-level obsolete alias from 0.3 to 0.5, whose message
+named the replacement. 0.6 deletes it, so code that still names it fails with "does not contain a
+definition for 'Relational'". The fix is the same rename. An assembly compiled against 0.2 still
+means the same thing, because the value is unchanged.
 
 Replace the name everywhere and redeploy. **Nothing on disk changes:** the enum value is still `1`,
 so the shape sidecar, the hot store, the Postgres schema, and the applier's checkpoint are all
@@ -26,8 +31,8 @@ error codes.
 
 The old name was retired rather than reused because a Postgres-only tier is coming
 ([phase 25](road-to-0.3/plan-phase-25.md)), and a table that silently changed meaning on upgrade
-would lose its hot rows. That is why `Relational` stays as a compile error rather than coming back
-with a different meaning.
+would lose its hot rows. That is why `Relational` stayed a compile error rather than coming back
+with a different meaning, and why the name is not reused now that it is gone.
 
 ## Why the hot tier needs machinery at all
 

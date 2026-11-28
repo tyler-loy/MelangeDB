@@ -49,6 +49,33 @@ MelangeLog, as every start already did.
   rebuilds a shard from its log (#307). Otherwise a rollback inside the window works: the
   compatibility suite rolls a node and then the hub back to 0.5.3 over what this release wrote.
 
+The promises 0.x made, kept, and the compatibility paths the [upgrade window](docs/RELEASING.md#the-upgrade-window)
+no longer needs, removed (road-to-0.6 phase 34, [plan](docs/road-to-0.6/plan-phase-34.md)). Inside the
+window (0.5 nodes and hubs, 0.5 and 0.4 clients) nothing changes on the wire; the compatibility suite
+runs all of them against this release.
+
+- **Subscription parameters outside the client contract are refused**, as the 0.4.0 changelog said
+  0.5 would and 0.5 did not. A parameter is held to C15.2's shapes in
+  [docs/CLIENT-CONFORMANCE.md](docs/CLIENT-CONFORMANCE.md): a float bound to an integer column, a
+  decimal string to an integer or timestamp, a base64 string to bytes, or a hex string (or a `bin`
+  of any length but 32) to an identity now fails that subscription with `invalid_args`, naming the
+  table, the column and the shape it takes. Every such subscription logged EventId 1207 on 0.4 and
+  0.5, so search for 1207 before upgrading; the fix is to send the column's own shape. The C# and
+  TypeScript clients already do. Ad-hoc SQL over HTTP is unaffected: JSON has no `bin`, so its
+  parameters still coerce.
+- **Clients from 0.2 are refused** at the handshake (`unsupported_version`). They speak only protocol
+  version 2; every client from 0.3.0 on speaks 3, and the window serves clients up to two minors
+  behind. The message names the releases: "This server speaks protocol 3 (MelangeDB 0.3 and later);
+  the client offered 2 (MelangeDB 0.2). Upgrade the client to MelangeDB 0.3 or later." This
+  release's clients offer only version 3, and still connect to every server from 0.3.0 on.
+- **Nodes and hubs from before 0.5.0 cannot share a cluster with this release**, as the window
+  already said: upgrade a 0.4 cluster to 0.5.x first. A hub refuses such a node at authentication,
+  before it is registered (EventId 1774), and a node refuses such a hub and stops connecting until it
+  is restarted (EventId 1775), each with a message naming 0.5.0. Every 0.5.x node and hub negotiates
+  binary node-link frames, so 0.5 to 0.6 is unaffected in either order.
+- **`StorageTier.Relational` is gone.** It has been a compile error naming its replacement since 0.3;
+  use `StorageTier.HotWithRelationalBackplane`, the same value.
+
 ### Added
 
 - **Rolling upgrades are a tested contract** (road-to-0.6 phase 35). The 0.5.0 notes said mixed-version
@@ -87,6 +114,23 @@ MelangeLog, as every start already did.
 - **CI's per-engine store runs** (`MELANGE_TEST_PAGED_ENGINE`). The store suite runs once on the
   native key directory and once on the managed one, on every platform. The cluster suite's switch to
   paged stores is now `MELANGE_TEST_PAGED_STORE=1`.
+- **Coercion of out-of-contract subscription parameters**, and its warning, EventId
+  `1207 ParameterOutsideContract` (deprecated in 0.4.0). See Upgrading.
+- **`StorageTier.Relational`**, an error-level obsolete alias since 0.3.
+- **Client protocol version 2.** `MessagePackFrameSerializer.MinProtocolVersion` and
+  `@melangedb/client`'s `MIN_PROTOCOL_VERSION` are 3. The clients' local "producers need protocol 3"
+  refusals, and the server's and gateway's refusal of a producer call on a version-2 connection, go
+  with it: no connection speaks version 2.
+- **JSON row data on node links.** Row data (border and replica batches, handoff rows, event
+  payloads, bulk rows) travels only in a binary frame's attachment, as every node and hub has sent it
+  since 0.5.0; the base64-in-JSON form is refused in both directions. JSON frames remain for the
+  authentication exchange and its refusal, which a peer of any version must read, and carry no rows.
+- **Paths only a node or hub from before 0.5.0 could reach:** the hub's relay of a whole
+  `border-reset` (0.5.0 nodes send `border-reset-part`), a node's `border-reset-apply`, and a node's
+  fallback when its hub does not answer `replica-read` (which shipped in 0.4.1), with its warning,
+  EventId `1764 ReplicaCatchUpUnsupported`.
+- **`link-bench`'s JSON runs.** It measures binary frames only; the 0.5.0 comparison stays in
+  [docs/LOAD-TESTING.md](docs/LOAD-TESTING.md).
 
 ### Changed
 
@@ -97,6 +141,10 @@ MelangeLog, as every start already did.
 - **`HotStore:HashBuckets`** is documented as what it now is: MelangeLog's starting index size. The
   index grows by itself, so a figure that is too small costs growth steps rather than long chains.
 - **EventId 1512** no longer names `HotStore:PagedEngine`; it still names the engine.
+- **An `unsupported_version` refusal names releases**, not only protocol numbers, at the server and
+  at the gateway (`MessagePackFrameSerializer.Refusal`). The code is unchanged.
+- **A node-link refusal names releases.** New EventIds `1774 NodeLinkFormatRefused` (hub, Error, once
+  per node name) and `1775 HubLinkFormatRefused` (node, Error); see Upgrading.
 
 - **MelangeLog holds any primary key the commit log can record (#307).** The 0.5 releases refused
   long keys under MelangeLog, before they reached the log, and the 0.5.0 upgrade notes kept
@@ -128,6 +176,11 @@ MelangeLog, as every start already did.
 
 ### Fixed
 
+- **A subscription parameter outside its column's range no longer leaves the subscribe unanswered.**
+  An integer of the right shape but out of the kind's range (300 for a `UInt8` column, 2^40 for an
+  `Int32`) escaped the subscribe path as an exception, so the client waited for a reply that never
+  came. It is now refused like any other value outside C15.2, with `invalid_args`, and the connection
+  carries on.
 - **A primary key over 65,535 bytes no longer makes the database unstartable, on any engine (#307).**
   - **What happened:** the log records each key's length in 16 bits, and nothing checked it. A
     longer key was acknowledged and written with its length truncated, so the record did not read
