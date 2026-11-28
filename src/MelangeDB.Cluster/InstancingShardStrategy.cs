@@ -82,6 +82,10 @@ public interface IHandoffCollector
 /// imported, so the player stays where it is, the transfer counts as aborted, and the player's
 /// gateway stops holding its calls (EventId 1766). Use it for a transfer whose premise no longer
 /// holds once the origin looks, such as an entity that has already moved on.
+/// <para>
+/// It runs on one of the node's few handoff threads (phase 36), not the thread pool, so it should
+/// do no more than read the view: while it blocks, that thread answers no other transfer.
+/// </para>
 /// </remarks>
 public interface IHandoffSet
 {

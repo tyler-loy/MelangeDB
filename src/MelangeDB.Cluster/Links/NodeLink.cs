@@ -384,8 +384,10 @@ public sealed class LivenessGaps
 /// The reader is a dedicated thread doing blocking reads, not a thread-pool loop: replies, and the
 /// one request type answered inline (<see cref="InlineType"/>, the liveness ping), must not wait for
 /// a pool thread. Under load the pool is what starves first, and a heartbeat that waits for it can
-/// arrive seconds late from a healthy node (phase 30's liveness soak). Every other request is still
-/// dispatched to the pool, so a slow handler cannot stall the link.
+/// arrive seconds late from a healthy node (phase 30's liveness soak). The handoff saga's steps
+/// (<see cref="DedicatedTypes"/>) go to a <see cref="HandoffScheduler"/> instead, for the same
+/// reason (phase 36). Every other request is still dispatched to the pool, so a slow handler cannot
+/// stall the link.
 /// </para>
 /// </summary>
 internal sealed class NodeLink : IDisposable
@@ -463,6 +465,15 @@ internal sealed class NodeLink : IDisposable
     /// <summary>Answers <see cref="InlineType"/> requests on the reader thread; throwing sends an error reply.</summary>
     public Func<NodeLink, LinkBody?, object?>? InlineHandler { get; set; }
 
+    /// <summary>
+    /// Request types the reader hands to <see cref="DedicatedScheduler"/> rather than the thread
+    /// pool: the handoff saga's steps on a shard node. Set before <see cref="Start"/>.
+    /// </summary>
+    public IReadOnlySet<string>? DedicatedTypes { get; set; }
+
+    /// <summary>Runs <see cref="DedicatedTypes"/> requests: their handler and their reply.</summary>
+    public HandoffScheduler? DedicatedScheduler { get; set; }
+
     /// <summary>Cancelled when the link dies.</summary>
     public CancellationToken ClosedToken => _closed.Token;
 
@@ -513,8 +524,16 @@ internal sealed class NodeLink : IDisposable
         }
     }
 
-    /// <summary>Sends a request and awaits the peer's response body; throws <see cref="NodeLinkException"/> on an error reply.</summary>
-    public async Task<LinkBody?> RequestAsync(string type, object? body, CancellationToken ct = default, int timeoutMs = 15_000)
+    /// <summary>
+    /// Sends a request and awaits the peer's response body; throws <see cref="NodeLinkException"/> on
+    /// an error reply. The reader thread completes the reply and the caller resumes on the thread
+    /// pool, or, given <paramref name="resumeOn"/>, on that scheduler's threads without passing
+    /// through the pool's queue: how the hub's handoff saga resumes after each step (phase 36). A
+    /// timeout or the link closing fails the request from the timer or the reader, so it fires
+    /// whatever the scheduler's threads are doing.
+    /// </summary>
+    public async Task<LinkBody?> RequestAsync(
+        string type, object? body, CancellationToken ct = default, int timeoutMs = 15_000, HandoffScheduler? resumeOn = null)
     {
         var id = Interlocked.Increment(ref _nextId);
         var tcs = new TaskCompletionSource<LinkBody?>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -526,6 +545,8 @@ internal sealed class NodeLink : IDisposable
             timeout.CancelAfter(timeoutMs);
             await using var _ = timeout.Token.Register(() => tcs.TrySetException(
                 new NodeLinkException($"Node-link request '{type}' timed out or the link closed.")));
+            if (resumeOn is not null)
+                await resumeOn.WhenCompleted(tcs.Task).ConfigureAwait(false);
             return await tcs.Task.ConfigureAwait(false);
         }
         finally
@@ -716,6 +737,13 @@ internal sealed class NodeLink : IDisposable
                 if (frame.Id != 0 && frame.Type == InlineType && InlineHandler is { } inline)
                 {
                     AnswerInline(frame, body, inline);
+                    continue;
+                }
+
+                if (DedicatedScheduler is { } dedicated && DedicatedTypes?.Contains(frame.Type) == true)
+                {
+                    // Never throws: after disposal the scheduler runs work on the pool.
+                    _ = dedicated.Run(() => DispatchAsync(frame, body));
                     continue;
                 }
 

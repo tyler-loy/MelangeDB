@@ -46,7 +46,7 @@ Each phase gets its own `plan-phase-NN.md` when it starts; until then this secti
 | 33 | One paged engine: remove FASTER, and name the paged store for what it is | Planned |
 | 34 | Keep the promises: finish the 0.4 deprecation, and retire the compatibility paths 0.6 no longer needs | Planned |
 | 35 | Rolling upgrades, tested | Planned |
-| 36 | Handoffs off the shared thread pool | Planned |
+| [36](plan-phase-36.md) | Handoffs off the shared thread pool | **Built** 2026-11-28: saga mean 60–96 ms against 0.5.3's 197–282 ms in the game's shape at 1,200–1,600 players |
 | 37 | Smooth motion: conflation for position-like tables, and a client interpolation buffer | Planned |
 
 ### 32. MelangeLog holds any key the codec can encode

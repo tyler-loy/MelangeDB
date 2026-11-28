@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Net.Sockets;
 using System.Text.Json;
 using MelangeDB.Core;
@@ -75,6 +76,22 @@ internal sealed partial class ShardNodeRuntime : IDisposable
     private readonly CancellationTokenSource _stopped = new();
     private volatile NodeLink? _link;
 
+    /// <summary>
+    /// The handoff saga's steps, which this node answers on <see cref="_handoffScheduler"/> rather
+    /// than the thread pool, so a step's round trip does not wait in the pool's queue (phase 36).
+    /// The abort is the saga's compensation, and an aborted saga's held calls wait for it.
+    /// </summary>
+    private static readonly FrozenSet<string> HandoffStepTypes =
+        FrozenSet.ToFrozenSet(["handoff-freeze", "handoff-import", "handoff-release", "handoff-abort"], StringComparer.Ordinal);
+
+    private readonly HandoffScheduler _handoffScheduler;
+
+    /// <summary>Test hook: the scheduler this node answers handoff steps on.</summary>
+    internal HandoffScheduler HandoffScheduler => _handoffScheduler;
+
+    /// <summary>Test hook: called with the step's type before this node runs a handoff step, on the thread that runs it.</summary>
+    internal Action<string>? BeforeHandoffStep { get; set; }
+
     /// <summary>Test hook: whether this node's link to the hub sends binary frames (negotiated at authentication).</summary>
     internal bool HubLinkSendsBinary => _link?.SendsBinary ?? false;
     private IShardStrategy? _strategy;
@@ -109,6 +126,7 @@ internal sealed partial class ShardNodeRuntime : IDisposable
         _time = services.GetService<TimeProvider>() ?? TimeProvider.System;
         _loggerFactory = services.GetService<ILoggerFactory>() ?? Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance;
         _logger = _loggerFactory.CreateLogger("MelangeDB.Cluster.Node");
+        _handoffScheduler = new HandoffScheduler($"node '{_options.CurrentValue.Cluster.NodeName}'", _logger);
         _sessions = services.GetService<MelangeSessions>() ?? new MelangeSessions();
         _authenticator = new MelangeAuthenticator(
             services,
@@ -475,6 +493,8 @@ internal sealed partial class ShardNodeRuntime : IDisposable
         link.Closed += _ => closed.TrySetResult();
         var challenge = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         link.Handler = (l, type, body) => HandleAsync(l, type, body, challenge);
+        link.DedicatedTypes = HandoffStepTypes;
+        link.DedicatedScheduler = _handoffScheduler;
         link.Start();
         try
         {
@@ -1485,6 +1505,8 @@ internal sealed partial class ShardNodeRuntime : IDisposable
 
     private Task<object?> HandleAsync(NodeLink link, string type, LinkBody? body, TaskCompletionSource<string> challenge)
     {
+        if (BeforeHandoffStep is { } beforeStep && HandoffStepTypes.Contains(type))
+            beforeStep(type);
         switch (type)
         {
             case "challenge":
@@ -2002,6 +2024,10 @@ internal sealed partial class ShardNodeRuntime : IDisposable
         _stopped.Cancel();
         _leaseWatchdog?.Dispose();
         _link?.Dispose();
+
+        // After the link: no step arrives once it is closed, and a step still running finishes on
+        // its thread, which then exits.
+        _handoffScheduler.Dispose();
         _livenessMeter.Dispose();
         lock (_followersLock)
         {

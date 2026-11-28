@@ -526,6 +526,38 @@ players in two interleaved runs against the same build without it: 392k-393k row
 39-64 ms. GC pauses barely moved (9.7-10.2% against 8.7-8.9%), so allocation was no longer the
 limit anyway. Which half caused the slowdown was not isolated.
 
+### Handoffs off the shared thread pool (phase 36), 2026-11-28
+
+[Phase 36](road-to-0.6/plan-phase-36.md) moved a handoff saga's steps onto a few dedicated threads
+on each node and the hub. The game's shape as above (`--nodes 4 --world-blocks 4x4 --block-chunks
+8x8 --aoi 2`), A = 0.5.3 (`main` at 876f12b) and B = the phase branch, run in the order A B B A at
+each size, with closed sockets drained between runs. One A run at 1,200 players died at connect
+with the driver out of socket buffers (`WSAENOBUFS`), before any measurement, and was rerun at the
+end once sockets had drained further.
+
+| Run | Saga mean | Sagas > 1 s | Saga max | Freeze / import / release mean | Pool queue mean / p99 | Gateway hold mean, > 5 s | Rows/s | Rejected | Result |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1,200 A | 262 ms | 359 | 1,308 ms | 82 / 108 / 71 ms | 2,048 / 10,367 | 195 ms, 0 | 413k | 0 | pass |
+| 1,200 B | 60 ms | 0 | 445 ms | 10 / 25 / 24 ms | 1,710 / 8,290 | 77 ms, 0 | 426k | 15 | pass |
+| 1,200 B | 78 ms | 0 | 613 ms | 13 / 32 / 32 ms | 1,759 / 9,243 | 89 ms, 0 | 423k | 225 | pass |
+| 1,200 A | 198 ms | 18 | 1,187 ms | 57 / 86 / 54 ms | 1,655 / 8,406 | 145 ms, 0 | 433k | 1 | pass |
+| 1,600 A | 269 ms | 341 | 1,594 ms | 80 / 99 / 89 ms | 3,115 / 13,871 | 521 ms, 515 | 636k | 6,730 | pass |
+| 1,600 B | 96 ms | 0 | 681 ms | 16 / 34 / 45 ms | 2,646 / 13,596 | 206 ms, 40 | 705k | 1,319 | pass |
+| 1,600 B | 68 ms | 0 | 615 ms | 13 / 26 / 29 ms | 2,567 / 12,607 | 294 ms, 318 | 697k | 1,567 | pass |
+| 1,600 A | 282 ms | 107 | 1,136 ms | 91 / 107 / 82 ms | 2,392 / 10,361 | 3,639 ms, 2,737 | 334k | 324,307 | **fail** |
+
+- **Saga time no longer follows the pool.** The queue is as deep in B as in A, but each round trip
+  takes 10–45 ms instead of 54–108 ms, close to phase 31's 40–49 ms at 800 players, and no saga
+  takes a second.
+- **The gateway holds calls for less time**, so fewer replayed bursts reach the rate limiter: at
+  1,600 players 1,319–1,567 calls were rate-limited in B against 6,093 and 260,896 in A.
+- **The second A run at 1,600 players failed** the way phase 31's runs did before its fixes:
+  holds of tens of seconds, a quarter of a million rate-limited calls, and delivery halved. Both B
+  runs passed. Two runs per arm do not establish a failure rate, but A's spread is the variance
+  phase 31 recorded (95 ms against 476 ms for the same shape) and B's is not.
+- **These A numbers are below phase 31's** for the same shape (680k–743k rows/s at 1,600). The
+  machine was otherwise idle; the comparison that holds is A against B in the same session.
+
 ### Relating to the in-process hotspot ceiling
 
 CLUSTERING.md publishes the *commit loop's* ceilings, measured in-process on one crowded shard:

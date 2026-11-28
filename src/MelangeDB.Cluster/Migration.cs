@@ -30,7 +30,9 @@ public interface IMigrationAnchors
 /// moment the session-to-shard mapping the application's <c>ShardForSession</c> locator reads
 /// must flip. Invoked for coordinator-driven transfers and for transfers resolved by a node's
 /// reconciler after a crash (EventId 1714); implementations must be idempotent, because a
-/// recovered saga may report the same transfer more than once.
+/// recovered saga may report the same transfer more than once. A coordinator-driven transfer calls
+/// it on one of the hub's few handoff threads (phase 36), before the origin's release is sent, so
+/// it should return quickly and hand anything slow to a task of its own.
 /// </summary>
 public interface IShardTransferListener
 {

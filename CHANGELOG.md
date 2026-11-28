@@ -23,6 +23,22 @@ All packages ship together at one version; there is no per-package versioning. S
     2 KiB keys MelangeLog is about three times FASTER's insert and update rate and five times its
     read rate; with 16 KiB keys, updates run at about half FASTER's rate
     ([plan](docs/road-to-0.6/plan-phase-32.md#measured-2026-11-28)).
+- **A handoff saga's steps no longer wait in the shared thread pool's queue** (road-to-0.6 phase
+  36). A shard node answered the freeze, import and release on the pool, and the hub resumed the
+  saga on it after each answer, so every round trip waited in the pool's queue twice. Under load
+  that queue held thousands of items while the process used a third of its cores, and a round trip
+  took about 160 ms instead of 45. A node now answers those steps (and the abort) on a few
+  dedicated threads, and the hub resumes the saga on its own, as phase 30 did for the liveness ping.
+  The thread count is an eighth of the logical processors, from 2 to 8, and is not a setting. If
+  every handoff thread is stuck in one step for over 2 s, queued steps fall back to the pool
+  (EventId 1773). `TransferPlayerAsync` returns to its caller on the pool, and
+  `IHandoffSet.Collect` and `IShardTransferListener.OnTransferred` now run on these threads.
+  - **Measured** (the game's shape, 16 shards, interleaved against 0.5.3): the mean saga fell from
+    197–262 ms to 60–78 ms at 1,200 players and from 269–282 ms to 68–96 ms at 1,600, with no
+    saga over a second where 0.5.3 had 18–359 per run, though the pool's queue was as deep as
+    before. At 1,600 players the gateway's mean hold fell from 521 ms and 3.6 s to 206–294 ms,
+    and both runs passed where 0.5.3 passed one of two
+    ([LOAD-TESTING.md](docs/LOAD-TESTING.md#handoffs-off-the-shared-thread-pool-phase-36-2026-11-28)).
 
 ### Fixed
 
