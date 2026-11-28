@@ -218,6 +218,17 @@ out web clients entirely.
 exact expected decode, plus key, column, and argument encoding vectors. What a client in another language is
 held to; a test fails the build when it drifts from the server. See [CLIENT-CONFORMANCE.md](CLIENT-CONFORMANCE.md).
 
+**Compatibility suite** — `tools/MelangeDB.Compat` (road-to-0.6 phase 35): a hub and two shard nodes as
+separate processes, built from the previous release's published packages and from the current source, upgraded
+one process at a time in both orders, with clients of older releases connected throughout. What proves the
+upgrade window; it runs nightly and before a release publishes, not per PR. See
+[RELEASING.md](RELEASING.md#the-upgrade-window).
+
+**Upgrade window** — Which versions may run together: two adjacent minor versions in one cluster, in either
+order, and clients up to two minors behind the server. Written down in
+[RELEASING.md](RELEASING.md#the-upgrade-window), proven by the compatibility suite, and narrowed only by a
+release's own Upgrading notes.
+
 **Commit point** — The single atomic log append. Before it nothing happened; after it the transaction is
 durable. This is what buys atomicity across heterogeneous stores with no 2PC.
 

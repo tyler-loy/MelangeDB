@@ -76,8 +76,9 @@ package, and a second ecosystem tests it — see
 2. Tag the merge commit `v<VersionPrefix>` and push the tag. **Nothing publishes yet** — a tag on
    its own does nothing.
 3. Draft a GitHub Release against that tag, write the notes, and publish it. That starts the run.
-4. The `test` and `typescript` jobs run first. When they pass, the `publish` job parks awaiting
-   approval of the `release` environment. Approve it, and the packages go to nuget.org and then
+4. The `test`, `typescript` and `compat` jobs run first (`compat` is the
+   [upgrade window](#the-upgrade-window)'s suite, and a failure there blocks the release like any
+   other). When they pass, the `publish` job parks awaiting approval of the `release` environment. Approve it, and the packages go to nuget.org and then
    `@melangedb/client` to npm. Before approving, check that the npm trusted publisher is active
    (see [npm](#npm)): a new one lapses two days after it is created if nothing publishes through it.
 5. Bump `VersionPrefix` to the next version, and `clients/typescript/package.json` with it, so
@@ -105,9 +106,71 @@ package, and a second ecosystem tests it — see
    treatment — they pin the version to `0.0.0.0` before comparing, because a snapshot of generated
    code asserts the code, not which build emitted it.
 
+   **The same PR moves the upgrade window** in `tools/MelangeDB.Compat/Versions.props`, the one
+   place it is pinned:
+   - `MelangeCompatPrevious`: every release the one in development may share a cluster with, as
+     the newest patch of each minor: its own minor, once that has shipped, and the minor before.
+     While `main` develops 0.6.0 it is `0.5.3`; after 0.6.0 ships, `0.6.0;0.5.3`; once `main`
+     moves on to 0.7.0, `0.6.<newest>`.
+   - `MelangeCompatClients`: the newest patch of each minor a client may lag by: the release in
+     development's own minor, once shipped, and the two before it. While `main` develops 0.6.0 it
+     is `0.5.3;0.4.1`; after 0.6.0 ships, `0.6.0;0.5.3;0.4.1`; at 0.7.0, `0.6.<newest>;0.5.3`.
+   - A gap in `tools/MelangeDB.Compat/KnownGaps.cs` whose releases have all left both lists goes
+     with them.
+
 Two deliberate gates sit between a typo and a permanent nuget.org version: a pushed tag publishes
 nothing by itself, and the publish job waits on a reviewer even after the release exists. That
 asymmetry is on purpose — a version on nuget.org can never be deleted, only unlisted.
+
+## The upgrade window
+
+What a release promises about running beside other versions (road-to-0.6 phase 35). Every item is
+checked by the compatibility suite, `tools/MelangeDB.Compat`, against the published packages of the
+releases pinned in `tools/MelangeDB.Compat/Versions.props`, before every release publishes and
+every night ([plan](road-to-0.6/plan-phase-35.md)).
+
+- **A cluster may run two adjacent minor versions at once, in either order.** While a cluster moves
+  from 0.5.x to 0.6.x, the hub and each shard node may be on either version, whichever is upgraded
+  first. Two minors apart (0.4 with 0.6) is outside the window: upgrade through the minor between.
+- **A client may be up to two minors behind the server.** A 0.6 server serves 0.5 and 0.4 clients,
+  C# (`MelangeDB.Client`) and TypeScript (`@melangedb/client`), connected through every step of a
+  rolling upgrade. A client older than that is refused by protocol version when the server retires
+  the version it speaks, with an `unsupported_version` error naming both sides' versions.
+- **A rollback inside the window works.** The previous release opens what the current one wrote: a
+  shard's log and snapshot, its `melange.originator` and `borrowed.sidecar`, the hub's log and its
+  `melange.membership.json`.
+- **A backup taken mid-upgrade restores under either version**, with every shard's rows and AutoInc
+  originator.
+- **Not covered:** a change to the application's own schema in the same deploy, which is a
+  stop-the-fleet deploy ([MIGRATION.md](MIGRATION.md)); earlier patches of a minor than the one
+  pinned (0.5.0 to 0.5.2 when 0.5.3 is pinned); and any version pair a release's changelog narrows
+  under Upgrading.
+
+**The procedure the suite runs**, one process at a time:
+
+- *A shard node:* drain each of its shards to another node (`MelangeClusterCoordinator.DrainShardAsync`),
+  stop it, start the new build under the same `Cluster:NodeName` on the same shared
+  `Cluster:ShardDataPath`, and drain its shards back if you want them there.
+- *The hub:* stop it and start the new build on the same data and ports. Every client drops and
+  reconnects (the gateway does not resume sessions), so clients need a reconnect policy; nodes keep
+  serving their shards while the hub is down, for up to `Cluster:FailureTimeoutMs`.
+
+**When a change cannot keep the window**, the PR that makes it says so under Upgrading in that
+release's changelog entry, naming what order or procedure works instead, and changes the suite in
+the same PR to check the narrower window (a gap in `tools/MelangeDB.Compat/KnownGaps.cs`, scoped to
+the releases it applies to) rather than letting it fail. The window shrinks for that release only.
+
+**Running the suite.** From the repository root, with network access to nuget.org and npm, and
+Node 22 or later on `PATH`:
+
+```
+dotnet run --project tools/MelangeDB.Compat -c Release
+```
+
+It builds the current side, restores the pinned releases into `artifacts/compat`, runs both upgrade
+orders, and exits nonzero on any failed check. Every process's log, the archives and `report.md`
+stay in `artifacts/compat`. `--only hub-first` or `--only nodes-first` runs one order, and
+`--no-build` reuses what is already restored.
 
 ## Publishing
 
