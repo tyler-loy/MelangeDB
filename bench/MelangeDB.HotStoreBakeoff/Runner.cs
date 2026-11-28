@@ -13,7 +13,7 @@ internal sealed record Measure(string Name, double Value, string Unit);
 /// <summary>One engine's run: its numbers, and whether every row read back as written.</summary>
 internal sealed record EngineResult(string Engine, List<Measure> Measures, string? CorrectnessFailure);
 
-internal sealed record Settings(int Rows, long BudgetBytes, int HotSet, int Ops, int ColdReads, int BlobRows, int BlobBytes, string Root, bool Compaction, bool IndexGrowth, bool NativeDirectory);
+internal sealed record Settings(int Rows, long BudgetBytes, int HotSet, int Ops, int ColdReads, int BlobRows, int BlobBytes, string Root, bool Compaction, bool IndexGrowth, bool NativeDirectory, int LongKeyBytes, int LongKeyRows);
 
 /// <summary>
 /// Drives each engine through the same <see cref="IHotStore"/> workloads, each engine in its own
@@ -39,11 +39,15 @@ internal static class Runner
             Root: flags.GetValueOrDefault("root") ?? Path.Combine(Path.GetTempPath(), "melange-bakeoff"),
             Compaction: flags.GetValueOrDefault("compaction") != "off",
             IndexGrowth: flags.GetValueOrDefault("index-growth") == "on",
-            NativeDirectory: flags.GetValueOrDefault("native-directory") != "off");
+            NativeDirectory: flags.GetValueOrDefault("native-directory") != "off",
+            LongKeyBytes: Int(flags, "long-key-bytes", 0),
+            LongKeyRows: Int(flags, "long-key-rows", 50_000));
 
         if (flags.TryGetValue("engine", out var single))
         {
             var result = RunEngine(single, settings);
+            if (settings.LongKeyBytes > 0 && result.CorrectnessFailure is null)
+                result = result with { CorrectnessFailure = LongKeys(single, settings, result.Measures) };
             Console.WriteLine("RESULT " + JsonSerializer.Serialize(result));
             return result.CorrectnessFailure is null ? 0 : 1;
         }
@@ -51,6 +55,7 @@ internal static class Runner
         Console.WriteLine(
             $"Hot-store bake-off: {settings.Rows:N0} entities, {settings.BlobRows:N0} × {settings.BlobBytes:N0} B terrain blobs, " +
             $"{settings.BudgetBytes >> 20} MiB budget, hot set {settings.HotSet:N0}, {settings.Ops:N0} ops per phase. " +
+            (settings.LongKeyBytes > 0 ? $"Then {settings.LongKeyRows:N0} rows with {settings.LongKeyBytes:N0}-byte keys. " : "") +
             $"{Environment.ProcessorCount} cores, {Environment.OSVersion}.");
         var engines = flags.TryGetValue("engines", out var list) ? list.Split(',') : [.. Engines.Names];
         var results = new List<EngineResult>();
@@ -94,7 +99,7 @@ internal static class Runner
 
     private static EngineResult RunEngine(string engine, Settings s)
     {
-        var schema = BakeoffSchema.Load();
+        var schema = BakeoffSchema.Load(typeof(Entity), typeof(Terrain));
         var entity = schema.Get(typeof(Entity));
         var terrain = schema.Get(typeof(Terrain));
         var root = Path.Combine(s.Root, $"{engine}-{Environment.ProcessId}");
@@ -220,6 +225,98 @@ internal static class Runner
             {
             }
         }
+    }
+
+    /// <summary>
+    /// <c>--long-key-bytes N</c> (#307): a string-keyed table whose encoded primary keys are N bytes, in
+    /// a store of its own opened after the main phases' store is gone, so those phases run exactly as
+    /// they do without it. Inserts, uniform updates, point reads, a full scan and deletes, then every
+    /// row read back against what was written last. A row carries its key too, so each record is about
+    /// twice the key.
+    /// </summary>
+    private static string? LongKeys(string engine, Settings s, List<Measure> measures)
+    {
+        var schema = BakeoffSchema.Load(typeof(Keyed));
+        var table = schema.Get(typeof(Keyed));
+        var root = Path.Combine(s.Root, $"{engine}-{Environment.ProcessId}-long");
+        var options = new MelangeDbOptions
+        {
+            HotStore = { Path = Path.Combine(root, "hot"), MemoryBudgetBytes = s.BudgetBytes, Compaction = { Enabled = s.Compaction }, NativeDirectory = s.NativeDirectory },
+            Residency = { Default = Residency.Paged },
+        };
+        var rows = s.LongKeyRows;
+        var keys = new RowKey[rows];
+        for (var i = 0; i < rows; i++)
+            keys[i] = SchemaKeyCodec.Encode(table.PrimaryKey, LongKeyName(i, s.LongKeyBytes));
+        var versions = new int[rows];
+        var random = new Random(43);
+        ulong lsn = 1;
+        byte[] Row(int i) => RowSerializer.Serialize(table, new Keyed { Key = LongKeyName(i, s.LongKeyBytes), Version = versions[i], Value = i * 31L + versions[i] });
+
+        var store = Engines.Provider(engine).Create(new HotStoreContext
+        {
+            Schema = schema,
+            Options = options,
+            Residency = ResidencyResolver.Resolve(schema, options.Residency),
+            LoggerFactory = NullLoggerFactory.Instance,
+        });
+        try
+        {
+            Phase(measures, "long-key inserts", rows, i => Apply(store, lsn++, new RowOp(RowOpKind.Insert, table.Id, keys[i], Row(i))));
+            Phase(measures, "long-key updates", rows, _ =>
+            {
+                var i = random.Next(rows);
+                versions[i]++;
+                Apply(store, lsn++, new RowOp(RowOpKind.Update, table.Id, keys[i], Row(i)));
+            });
+            Phase(measures, "long-key reads", rows, n => store.TryGetRow(table.Id, keys[random.Next(rows)], out _));
+
+            var clock = Stopwatch.StartNew();
+            var scanned = store.Scan(table.Id).LongCount();
+            measures.Add(new("long-key full scan", scanned / clock.Elapsed.TotalSeconds, "rows/s"));
+
+            Phase(measures, "long-key deletes", rows / 10, d =>
+            {
+                var i = d * 10;
+                versions[i] = -1;
+                Apply(store, lsn++, new RowOp(RowOpKind.Delete, table.Id, keys[i], default));
+            });
+            Footprint(measures, store, root, "after long keys");
+
+            var live = versions.Count(static v => v >= 0);
+            if (store.Count(table.Id) != live)
+                return $"long-key count {store.Count(table.Id)}, expected {live}";
+            for (var i = 0; i < rows; i++)
+            {
+                var found = store.TryGetRow(table.Id, keys[i], out var row);
+                if (versions[i] < 0 ? found : !found || !row.Span.SequenceEqual(Row(i)))
+                    return $"long-key row {i} version {versions[i]} reads back {(found ? "wrong" : "missing")}";
+            }
+
+            return null;
+        }
+        catch (Exception exception)
+        {
+            return $"long keys threw: {exception.GetType().Name}: {exception.Message}";
+        }
+        finally
+        {
+            (store as IDisposable)?.Dispose();
+            try
+            {
+                Directory.Delete(root, recursive: true);
+            }
+            catch (IOException)
+            {
+            }
+        }
+    }
+
+    /// <summary>A unique ASCII key of exactly <paramref name="bytes"/> bytes (its UTF-8 encoding is the key).</summary>
+    private static string LongKeyName(int i, int bytes)
+    {
+        var prefix = $"k{i:D8}-";
+        return prefix + new string('x', Math.Max(0, bytes - prefix.Length));
     }
 
     /// <summary>

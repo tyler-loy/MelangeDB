@@ -35,14 +35,31 @@ internal struct Terrain
     public byte[] Data;
 }
 
+/// <summary>A row keyed by a long string, for <c>--long-key-bytes</c> (#307): the key is what is under test.</summary>
+[Table]
+internal struct Keyed
+{
+    [PrimaryKey]
+    public string Key;
+
+    public int Version;
+
+    public long Value;
+}
+
 #pragma warning restore CS0649
 
 internal static class BakeoffSchema
 {
-    public static SchemaRegistry Load()
+    /// <summary>
+    /// The registry of the given tables only, so each store holds exactly the tables its phases use:
+    /// the main phases' store is the same with or without the long-key table.
+    /// </summary>
+    public static SchemaRegistry Load(params Type[] tables)
     {
         var attribute = typeof(BakeoffSchema).Assembly.GetCustomAttribute<MelangeGeneratedModelAttribute>()
             ?? throw new InvalidOperationException("No generated model: the CodeGen analyzer reference is missing.");
-        return new SchemaRegistry(((IMelangeModel)Activator.CreateInstance(attribute.ModelType)!).Tables());
+        return new SchemaRegistry(((IMelangeModel)Activator.CreateInstance(attribute.ModelType)!).Tables()
+            .Where(table => tables.Contains(table.RowType)));
     }
 }
