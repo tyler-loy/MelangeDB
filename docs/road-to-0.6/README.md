@@ -47,7 +47,7 @@ Each phase gets its own `plan-phase-NN.md` when it starts; until then this secti
 | 34 | Keep the promises: finish the 0.4 deprecation, and retire the compatibility paths 0.6 no longer needs | Planned |
 | [35](plan-phase-35.md) | Rolling upgrades, tested | **Built** 2026-11-28: the suite runs 0.5.3 and the current build in one cluster, both orders; found one bug, fixed, with a 0.5.x Upgrading note |
 | [36](plan-phase-36.md) | Handoffs off the shared thread pool | **Built** 2026-11-28: saga mean 60–96 ms against 0.5.3's 197–282 ms in the game's shape at 1,200–1,600 players |
-| 37 | Smooth motion: conflation for position-like tables, and a client interpolation buffer | Planned |
+| [37](plan-phase-37.md) | Smooth motion: conflation for position-like tables, and a client interpolation buffer | **In progress** 2026-11-28 |
 
 ### 32. MelangeLog holds any key the codec can encode
 
