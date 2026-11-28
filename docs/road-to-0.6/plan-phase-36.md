@@ -236,3 +236,22 @@ pool's mean queue the way A's does. Record the numbers beside phase 31's in LOAD
 3. *The hub's `handoff-request` dispatch.* Left on the pool: it is before the saga's clock starts
    and is not measured. The saga it starts begins on the handoff threads.
 4. *The stall bound.* 2 s, a constant, not a setting, for the same reason as decision 1.
+
+## Built (2026-11-28)
+
+As designed above: `HandoffScheduler`, `NodeLink.DedicatedTypes` / `DedicatedScheduler` and
+`RequestAsync`'s `resumeOn`, the node's four step types, and the hub's saga. No setting; EventId
+1773 for a stall.
+
+- **The saturation test catches the problem.** With more than 128 blocking items queued past the
+  pool's size, the whole test, cluster start included, takes under half a second. Routed back to
+  the pool, the saga had not passed its freeze after 5 s, with about 170 items still queued. Reverting either half alone fails it the same way:
+  the node's dispatch (the hub still resuming on its threads), or the hub's resume (the node still
+  answering on its threads). So does dropping `HideScheduler` from the resume, which also fails the
+  scheduler's own test of a resumed caller.
+- **A blocked step still times out.** With the origin's freeze held, a saga with a 1 s request
+  timeout aborts in about a second, another player's transfer completes meanwhile on the origin's
+  second thread, and the late freeze is aborted by the origin's reconciler.
+- The cluster tests pass (205).
+
+What remains is the measurement above, which decides whether phase 36 is done.

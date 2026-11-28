@@ -472,6 +472,13 @@ because each is the answer to a specific failure mode:
   websocket message, and the gateway keeps `Cluster:GatewayLinksPerNode` (default 4) links per node, new
   sessions taking them in turn, so no node's traffic waits on a single writer. `PerSession` keeps the old one-socket-per-player
   shape (`{Transport:Path}/shard/{shardKey}`) as a fallback; nodes serve both.
+- **The saga's steps do not wait for the thread pool** (phase 36). A node answers the freeze, import,
+  release and abort on a few dedicated threads (an eighth of its logical processors, from 2 to 8), and the hub resumes
+  the saga on its own after each answer, so a step's round trip is the step's work, not a wait in a pool
+  queue that held thousands of items under load. Everything else on the node link stays on the pool. If
+  every handoff thread is stuck in one step for over 2 s, queued steps fall back to the pool (EventId 1773)
+  rather than wait. The steps run application code there: `IHandoffSet.Collect` on the origin and
+  `IShardTransferListener.OnTransferred` on the hub should return quickly.
 - **Expected refusals are typed `transient`, never `internal`** (settled: [#22](https://github.com/tyler-loy/MelangeDB/issues/22)).
   The guards that fire for conditions the cluster itself designed — a row frozen mid-handoff, a write routed
   to a border copy just after the shard map flips, a fenced node awaiting re-registration — reach the client

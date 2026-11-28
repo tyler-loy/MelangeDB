@@ -163,6 +163,13 @@ internal sealed partial class HubRuntime : IDisposable
     private readonly System.Diagnostics.Metrics.Histogram<double> _handoffDuration;
     private readonly System.Diagnostics.Metrics.Counter<long> _handoffFailed;
 
+    /// <summary>
+    /// Where the handoff saga resumes after each step's answer, and where a boundary-triggered saga
+    /// starts: a few dedicated threads, not the thread pool, whose queue the saga's round trips
+    /// used to wait in (phase 36).
+    /// </summary>
+    private readonly HandoffScheduler _handoffScheduler;
+
     public HubRuntime(IServiceProvider services)
     {
         _services = services;
@@ -174,6 +181,7 @@ internal sealed partial class HubRuntime : IDisposable
         _provisioner = services.GetService<INodeProvisioner>();
         var loggers = services.GetService<ILoggerFactory>() ?? Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance;
         _logger = loggers.CreateLogger("MelangeDB.Cluster.Hub");
+        _handoffScheduler = new HandoffScheduler("hub", _logger);
         _foreignEvents = new ForeignEventDispatcher(
             services.GetRequiredService<EventHandlerRegistry>(),
             services.GetRequiredService<IServiceScopeFactory>(),
@@ -394,8 +402,24 @@ internal sealed partial class HubRuntime : IDisposable
     /// point recovers to exactly one owner — the origin's recovery asks this coordinator (or,
     /// failing that, the destination's log) whether the import happened. A shard with no prior
     /// assignment (the player's first entry) skips the origin half.
+    /// <para>
+    /// The saga resumes on the handoff threads after each step (phase 36); the caller resumes on the
+    /// thread pool, so its code never runs on, or holds up, one of those few threads.
+    /// </para>
     /// </summary>
-    public async Task TransferPlayerAsync(Identity player, ShardKey from, ShardKey to, CancellationToken ct = default)
+    public async Task TransferPlayerAsync(Identity player, ShardKey from, ShardKey to, CancellationToken ct = default) =>
+        await RunTransferAsync(player, from, to, ct).ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+
+    /// <summary>
+    /// How long the saga waits for each step's answer before treating it as lost. Tests lower it; a
+    /// step that has not answered in this long fails the saga as a timeout always has.
+    /// </summary>
+    internal int HandoffRequestTimeoutMs { get; set; } = 15_000;
+
+    /// <summary>Test hook: the scheduler the saga resumes on.</summary>
+    internal HandoffScheduler HandoffScheduler => _handoffScheduler;
+
+    private async Task RunTransferAsync(Identity player, ShardKey from, ShardKey to, CancellationToken ct)
     {
         if (from == to)
             return;
@@ -431,7 +455,9 @@ internal sealed partial class HubRuntime : IDisposable
                 var frozen = await originLink.RequestAsync(
                     "handoff-freeze",
                     new HandoffFreeze(handoffId, from.Value, to.Value, origin.FencingToken, player.ToString()),
-                    ct).ConfigureAwait(false);
+                    ct,
+                    HandoffRequestTimeoutMs,
+                    _handoffScheduler).ConfigureAwait(false);
                 Metrics.HandoffFreeze.Record(Stopwatch.GetElapsedTime(freezeStarted));
                 rows = frozen!.Value.Read<HandoffFrozenRows>()!.Rows;
             }
@@ -456,7 +482,9 @@ internal sealed partial class HubRuntime : IDisposable
                         destination.FencingToken,
                         player.ToString(),
                         rows),
-                    ct).ConfigureAwait(false);
+                    ct,
+                    HandoffRequestTimeoutMs,
+                    _handoffScheduler).ConfigureAwait(false);
             }
             catch (NodeLinkException failure) when (failure.IsPeerError)
             {
@@ -493,7 +521,11 @@ internal sealed partial class HubRuntime : IDisposable
                     await beforeRelease("release").ConfigureAwait(false);
                 var releaseStarted = Stopwatch.GetTimestamp();
                 await originLink.RequestAsync(
-                    "handoff-release", new HandoffRelease(handoffId, from.Value, origin.FencingToken), ct).ConfigureAwait(false);
+                    "handoff-release",
+                    new HandoffRelease(handoffId, from.Value, origin.FencingToken),
+                    ct,
+                    HandoffRequestTimeoutMs,
+                    _handoffScheduler).ConfigureAwait(false);
                 Metrics.HandoffRelease.Record(Stopwatch.GetElapsedTime(releaseStarted));
             }
 
@@ -536,7 +568,7 @@ internal sealed partial class HubRuntime : IDisposable
     /// destination never imported, aborts and reports it. Until then the player's calls are refused
     /// as frozen, which is a short, visible failure rather than a hang.
     /// </summary>
-    private static async Task AbortFreezeAsync(
+    private async Task AbortFreezeAsync(
         NodeLink? originLink, ShardAssignment? origin, string handoffId, ShardKey from, CancellationToken ct)
     {
         if (originLink is null || origin is null)
@@ -544,7 +576,11 @@ internal sealed partial class HubRuntime : IDisposable
         try
         {
             await originLink.RequestAsync(
-                "handoff-abort", new HandoffRelease(handoffId, from.Value, origin.FencingToken), ct).ConfigureAwait(false);
+                "handoff-abort",
+                new HandoffRelease(handoffId, from.Value, origin.FencingToken),
+                ct,
+                HandoffRequestTimeoutMs,
+                _handoffScheduler).ConfigureAwait(false);
         }
         catch (Exception)
         {
@@ -616,11 +652,13 @@ internal sealed partial class HubRuntime : IDisposable
         }
 
         LogHandoffRequested(_logger, request.PlayerHex, from.Value, to.Value);
-        _ = Task.Run(async () =>
+
+        // Started on the handoff threads, not the pool: the saga's clock starts in it (phase 36).
+        _ = _handoffScheduler.Run(async () =>
         {
             try
             {
-                await TransferPlayerAsync(player, from, to, _stopped.Token).ConfigureAwait(false);
+                await RunTransferAsync(player, from, to, _stopped.Token).ConfigureAwait(false);
             }
             catch (Exception)
             {
@@ -2288,6 +2326,10 @@ internal sealed partial class HubRuntime : IDisposable
             link.Dispose();
         Load.Dispose();
         _capacityMeter.Dispose();
+
+        // Last: the closed links fail every saga's pending step, and what resumes from that still
+        // runs, on the pool once the scheduler is gone.
+        _handoffScheduler.Dispose();
     }
 
     [LoggerMessage(EventId = 1700, EventName = "ClusterHubStarted", Level = LogLevel.Information,
