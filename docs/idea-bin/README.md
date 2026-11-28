@@ -48,7 +48,7 @@ links the entry, and neither restates the other's argument.
 | [additional-client-languages.md](additional-client-languages.md) | A thin Python client — connect, SQL, call — not a peer of the C# one | A named consumer, once client conformance exists |
 | [engine-integration-packages.md](engine-integration-packages.md) | Official Godot / Unity packages wrapping `DispatchMode.Manual` | Someone shipping a game hits a wrapper bug we could have owned |
 | [client-interpolation-helpers.md](client-interpolation-helpers.md) | Buffer-and-interpolate helpers — the stated answer to "no UDP" | The interpolation answer gets challenged with a real jitter measurement |
-| [read-side-fanout.md](read-side-fanout.md) | Move subscription fan-out off the write lock | Phase 20 shows subscriber count, not commit rate, is the crowded-shard limit |
+| [read-side-fanout.md](read-side-fanout.md) | Move subscription fan-out off the write lock | Fired in phase 20, answered by phase 31's shared fan-out; reopens if a shard's lock is mostly fan-out at phase 31's figures, after conflation |
 | [dev-host-hot-migration.md](dev-host-hot-migration.md) | `dotnet watch` migrates in place instead of dropping clients | The reconnect loop costs more than the fix |
 | [engine-sagas.md](engine-sagas.md) | Declared cross-node sagas: engine-owned outbox, retry, receipts, parking | Every listed consumer flow fits with less code than today |
 | [identity-sharded-hub.md](identity-sharded-hub.md) | Hub `Global` tables partitioned by identity into fixed buckets | Load test or telemetry projects hub saturation before the target population |
