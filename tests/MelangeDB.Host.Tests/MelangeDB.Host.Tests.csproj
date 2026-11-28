@@ -16,7 +16,7 @@
          end-to-end sample test drives those real bindings against the real worker in-process. -->
     <ProjectReference Include="..\..\samples\MelangeDB.Sample.Client\MelangeDB.Sample.Client.csproj" />
     <ProjectReference Include="..\..\src\MelangeDB.Client\MelangeDB.Client.csproj" />
-    <ProjectReference Include="..\..\src\MelangeDB.Storage.Faster\MelangeDB.Storage.Faster.csproj" />
+    <ProjectReference Include="..\..\src\MelangeDB.Storage.Paged\MelangeDB.Storage.Paged.csproj" />
   </ItemGroup>
 
   <ItemGroup>

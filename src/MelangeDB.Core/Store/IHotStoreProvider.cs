@@ -4,7 +4,7 @@ namespace MelangeDB.Core;
 
 /// <summary>
 /// The registration seam <c>HotStore:Engine</c> selects by: a storage package registers a provider
-/// (FASTER's <c>UseFasterHotStore()</c>), and <c>Auto</c> picks it when present — selection by
+/// (the paged store's <c>UsePagedHotStore()</c>), and <c>Auto</c> picks it when present — selection by
 /// registration, not by path. The in-memory store needs no provider; it is the built-in fallback.
 /// </summary>
 public interface IHotStoreProvider

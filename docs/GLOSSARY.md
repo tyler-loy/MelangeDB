@@ -109,6 +109,7 @@ Recorded so they don't creep back.
 | **Master / daughter node** | The original framing for what are now **hub** and **shard node**. Kept here only as a synonym, since it's a useful mental image. |
 | **Cache** | Residency is **not** caching. A cache is best-effort and unbounded in effect; a `Resident` table is a declared, bounded commitment. Calling it a cache invites the RAM ceiling back. |
 | **Replica** | Ambiguous between `Replicated` placement and future Raft replication. Say which. |
+| **FASTER store** (`FasterHotStore`, `MelangeDB.Storage.Faster`, `HotStore:Engine = Faster`) | Superseded by **paged store** in 0.6, when the FASTER engine was removed and the store kept only the engine it was not named after. `UseFasterHotStore()` and `HotStore:Engine = Faster` are accepted, with a warning, until 0.7, and the old package id is a one-release forwarder (below). "FASTER" now means only the removed engine, as in the bake-off's measurements. |
 
 ## Definitions
 
@@ -169,7 +170,7 @@ hysteresis margin. The origin decides because its committed rows are the only tr
 claimed position never is. On shard open it re-assesses existing rows once, so an entity that crossed in the
 instant before a crash still migrates.
 
-**Buffer pool** — The capped in-memory portion of the paging store's hybrid logs, bounded by
+**Buffer pool** — The capped in-memory portion of the paged store's logs, bounded by
 `HotStore:MemoryBudgetBytes`. **Excludes** resident tables, which are pinned and accounted separately — the
 store's total declared footprint is the pool cap plus the residency report. Split between main records and
 out-of-line blobs, so blob churn cannot evict hot main records.
@@ -499,6 +500,11 @@ trust boundary it draws is stated in docs/THREAT-MODEL.md. Never accepted from c
 
 **Local** — Placement: the table lives on one node and never leaves it. Caches, scratch state, telemetry.
 
+**MelangeLog** — MelangeDB's own append-only log, the paged store's engine: in-place updates while a record
+is in memory, blind appends otherwise, a background flusher, reads of flushed records through memory-mapped
+segments (`main.mlog.N`, `blob.mlog.N`), and compaction while running. The default from 0.5.0 and the only
+paged engine from 0.6. Not the commit log, which is the source of truth; MelangeLog holds a projection of it.
+
 **Key directory** — Per paged table, the pinned managed map from primary key to that row's bookkeeping: which
 blob columns are out of line, and the row's encoded index values. It is why `Count`/`Any` are O(1), why a key
 walk faults nothing, and why index maintenance never reads an old row back from disk. Store-owned, like the
@@ -580,6 +586,20 @@ are byte-exact, because serialized bytes are a row's identity.
 what makes read-your-writes work with no I/O in a reducer body.
 
 **Paged** — Residency: the table may spill to disk, so memory is bounded by working set. The default.
+
+**Paged store (`PagedHotStore`)** — The `IHotStore` that pages: MelangeLog under a key directory and
+secondary indexes, spilling to disk past `HotStore:MemoryBudgetBytes`. In the `MelangeDB.Storage.Paged`
+package, registered with `UsePagedHotStore()` and selected with `HotStore:Engine = Paged` (or `Auto` when
+registered). Called the FASTER store before 0.6. Like every hot store it is a projection: its files are
+rebuilt from the commit log on every start.
+
+**Paged engine** — What holds a paged store's row bytes: one implementation of the internal `IPagedKv` seam.
+MelangeLog is the only shipped engine since 0.6 (FASTER was the other before that, chosen with the removed
+`HotStore:PagedEngine`); the bake-off's LMDB, RocksDB and ZoneTree adapters are the others the seam has held.
+
+**Forwarder package** — `MelangeDB.Storage.Faster` at 0.6: the paged store's old package id, published once
+more with no assembly and one dependency, on `MelangeDB.Storage.Paged` at the same version, so a restore that
+only bumped the version keeps working. Deprecated on nuget.org after 0.6.0; there is no later version.
 
 **Partitioned** — Placement: rows are split across shard nodes by shard key. **One writer per shard, many
 readers** — other nodes may hold read-only slices.

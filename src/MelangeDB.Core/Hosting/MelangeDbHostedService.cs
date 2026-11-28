@@ -117,7 +117,7 @@ internal sealed partial class MelangeDbHostedService : IHostedService
         throw new InvalidOperationException(
             $"{producers.Producers.Count} producer(s) are registered, but the hot store ({engine.HotStore.GetType().Name}) does not " +
             "implement IReadViewSource. A producer reads one pinned view for its whole call; use a store that can pin one " +
-            "(the in-memory and FASTER stores both can).");
+            "(the in-memory and paged stores both can).");
     }
 
     /// <summary>

@@ -7,9 +7,17 @@ How MelangeDB packages are versioned, where they are published, and how a consum
 Every library under `src/` is a NuGet package, thirteen of them:
 
 `MelangeDB.Abstractions`, `MelangeDB.Core`, `MelangeDB.Protocol`, `MelangeDB.Client`,
-`MelangeDB.Server`, `MelangeDB.CodeGen`, `MelangeDB.Storage.Faster`, `MelangeDB.Storage.Postgres`,
+`MelangeDB.Server`, `MelangeDB.CodeGen`, `MelangeDB.Storage.Paged`, `MelangeDB.Storage.Postgres`,
 `MelangeDB.Cluster`, `MelangeDB.OpenTelemetry`, `MelangeDB.Cli`, `MelangeDB.Mcp`,
 `MelangeDB.Testing`.
+
+At 0.6 only, a fourteenth project packs beside them: **`MelangeDB.Storage.Faster`**, the paged
+store's package id before 0.6, as a forwarder. It is not a library. It carries no assembly (only an
+empty `lib/net10.0/_._`) and one dependency, on `MelangeDB.Storage.Paged` at the same version, so a
+consumer who bumps the old reference's version still restores the paged store. 0.6.x releases ship
+it at each version. The owner deprecates it on nuget.org after 0.6.0 ([Cutting a
+release](#cutting-a-release), step 6), and the project and its `PACKABLE` entries in `ci.yml` go
+before 0.7.
 
 Beside them, one npm package: **`@melangedb/client`**, the TypeScript client in
 `clients/typescript`, released at the same version by the same job (road-to-0.4 phase 23).
@@ -105,6 +113,11 @@ package, and a second ecosystem tests it — see
    The generator-code snapshots under `tests/MelangeDB.CodeGen.Tests/Snapshots/` need no such
    treatment — they pin the version to `0.0.0.0` before comparing, because a snapshot of generated
    code asserts the code, not which build emitted it.
+6. **0.6.0 only, after the packages are on nuget.org:** deprecate `MelangeDB.Storage.Faster` there
+   (Manage package → Deprecation: every version, reason *Legacy*, alternate package
+   `MelangeDB.Storage.Paged`, latest version). The workflow cannot do this. Unlike unlisting, a
+   deprecation leaves restores working and shows the new id in the IDE and in `dotnet list package
+   --deprecated`, which is the point of publishing the forwarder at all.
 
    **The same PR moves the upgrade window** in `tools/MelangeDB.Compat/Versions.props`, the one
    place it is pinned:
@@ -278,7 +291,7 @@ Once published, nothing special is required — nuget.org is a default source in
 ```
 dotnet add package MelangeDB.Core
 dotnet add package MelangeDB.Server
-dotnet add package MelangeDB.Storage.Faster
+dotnet add package MelangeDB.Storage.Paged
 dotnet add package MelangeDB.CodeGen
 ```
 
@@ -286,10 +299,10 @@ Or as a `PackageReference`:
 
 ```xml
 <ItemGroup>
-  <PackageReference Include="MelangeDB.Core" Version="0.2.0" />
-  <PackageReference Include="MelangeDB.Server" Version="0.2.0" />
-  <PackageReference Include="MelangeDB.Storage.Faster" Version="0.2.0" />
-  <PackageReference Include="MelangeDB.CodeGen" Version="0.2.0" />
+  <PackageReference Include="MelangeDB.Core" Version="0.6.0" />
+  <PackageReference Include="MelangeDB.Server" Version="0.6.0" />
+  <PackageReference Include="MelangeDB.Storage.Paged" Version="0.6.0" />
+  <PackageReference Include="MelangeDB.CodeGen" Version="0.6.0" />
 </ItemGroup>
 ```
 
@@ -391,3 +404,10 @@ CI sets `MELANGE_TEST_TIME_SCALE=4` (a test-infra knob, not a MelangeDB option):
 suites' wait-helper deadlines multiply by it so shared slow vCPUs get proportionally more wall
 clock. Assertions are unchanged — the awaited conditions still have to come true. Unset (the
 default, scale 1) on real hardware.
+
+Two more test-infra knobs choose what a suite runs on. `MELANGE_TEST_NATIVE_DIRECTORY=0` (or `1`)
+runs the paged store suite on the managed (or native) key directory; CI runs the suite both ways,
+in the main job and on Windows, Linux arm64 and musl. `MELANGE_TEST_PAGED_STORE=1` runs the cluster
+suite's nodes on the paged store instead of in memory, for a local run. Until 0.6,
+`MELANGE_TEST_PAGED_ENGINE` chose FASTER or MelangeLog for both, and CI ran the store suite once
+per engine; with one engine there is nothing to choose.

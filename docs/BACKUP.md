@@ -29,11 +29,11 @@ commit log is the source of truth and every store is a projection of it, the arc
 head LSN), its snapshot rows, its log tail above the snapshot LSN, and its sidecars (subscriber
 checkpoints ride along; they are part of what has happened). Two properties fall out for free:
 
-- **Small and shaped like the state, not the deployment.** No FASTER files, no Postgres dump. The
+- **Small and shaped like the state, not the deployment.** No paged-store files, no Postgres dump. The
   hot store is scratch that recovery rebuilds; the relational backplane re-bootstraps from the restored
   log (phase 08 machinery).
-- **Store-engine agnostic.** A backup taken from a FASTER deployment restores into an in-memory
-  one, and vice versa — the archive predates the projection choice by construction.
+- **Store-engine agnostic.** A backup taken from a paged-store deployment restores into an in-memory
+  one, and vice versa, and one taken under 0.5's FASTER engine restores into 0.6's MelangeLog — the archive predates the projection choice by construction.
 
 Everything streams: an archive larger than memory writes, verifies, and restores without a
 materialized copy in between.

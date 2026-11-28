@@ -4,7 +4,7 @@ using System.Net.Sockets;
 using MelangeDB.Client;
 using MelangeDB.Core;
 using MelangeDB.Server;
-using MelangeDB.Storage.Faster;
+using MelangeDB.Storage.Paged;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
@@ -41,6 +41,13 @@ internal sealed class ClusterNode
 internal sealed class ClusterFixture : IAsyncDisposable
 {
     public const string Secret = "cluster-test-secret";
+
+    /// <summary>
+    /// <c>MELANGE_TEST_PAGED_STORE=1</c>: every node's stores run on the paged store, as a local
+    /// run of the suite may ask; unset (or 0), in memory, which is what CI runs.
+    /// </summary>
+    public static bool PagedStoreRequested =>
+        Environment.GetEnvironmentVariable("MELANGE_TEST_PAGED_STORE") is { Length: > 0 } value && value != "0";
 
     private readonly string _root;
     private readonly int _heartbeatMs;
@@ -287,16 +294,10 @@ internal sealed class ClusterFixture : IAsyncDisposable
             // what lets a reassigned shard's new owner open the shard's log and recover it.
             ["MelangeDb:Cluster:ShardDataPath"] = Path.Combine(_root, "shards"),
         };
-        // MELANGE_TEST_PAGED_ENGINE (faster, melangelog) runs every node's stores on the
-        // paged store over that engine, as it does the store suite; unset, they stay in memory.
-        var pagedEngine = Environment.GetEnvironmentVariable("MELANGE_TEST_PAGED_ENGINE") is { Length: > 0 } engineName
-            ? Enum.Parse<PagedEngine>(engineName, ignoreCase: true)
-            : (PagedEngine?)null;
-        if (pagedEngine is { } paged)
-        {
-            settings["MelangeDb:HotStore:Engine"] = nameof(HotStoreEngine.Faster);
-            settings["MelangeDb:HotStore:PagedEngine"] = paged.ToString();
-        }
+        // MELANGE_TEST_PAGED_STORE=1 runs every node's stores on the paged store; unset, they stay
+        // in memory. (MELANGE_TEST_PAGED_ENGINE picked FASTER or MelangeLog until 0.6 removed FASTER.)
+        if (PagedStoreRequested)
+            settings["MelangeDb:HotStore:Engine"] = nameof(HotStoreEngine.Paged);
 
         foreach (var (key, value) in _extraSettings ?? new Dictionary<string, string?>())
             settings[key] = value;
@@ -346,8 +347,8 @@ internal sealed class ClusterFixture : IAsyncDisposable
                 .AddProducersFrom(typeof(ClusterProducers).Assembly)
                 .AddEventHandler<MobDiedHandler>()
                 .AddEventHandler<GiftSagaHandler>();
-            if (pagedEngine is not null)
-                melange.UseFasterHotStore();
+            if (PagedStoreRequested)
+                melange.UsePagedHotStore();
         });
         if (_spatial)
         {

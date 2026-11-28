@@ -16,7 +16,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\MelangeDB.Core\MelangeDB.Core.csproj" />
-    <ProjectReference Include="..\..\src\MelangeDB.Storage.Faster\MelangeDB.Storage.Faster.csproj" />
+    <ProjectReference Include="..\..\src\MelangeDB.Storage.Paged\MelangeDB.Storage.Paged.csproj" />
     <!-- The fan-out and wire suites measure the subscription engine and the frame serializer, which
          is where the delta path's cost actually lives. -->
     <ProjectReference Include="..\..\src\MelangeDB.Server\MelangeDB.Server.csproj" />

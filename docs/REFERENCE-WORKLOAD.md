@@ -46,7 +46,7 @@ here — it covers the real workload as-is. This was the design's riskiest bet a
 
 **The range shape's real dimensions, which are larger than they look.** Phase 33 gave the workload
 one chunk row per chunk of coordinate space, land or not, so the terrain table is **1.44M rows**
-under `FasterHotStore` with a packed `uint` primary key (`cx<<16 | cz`). Every client subscribes a
+under the paged store (`FasterHotStore` before 0.6) with a packed `uint` primary key (`cx<<16 | cz`). Every client subscribes a
 **ring of nineteen windows** over it — a radius-9 column ring — and **re-scopes all nineteen on
 every chunk crossing**, at roughly two crossings per second across a fleet. That is the shape any
 work on primary-key ranges has to be measured against: not one window on a small table, but a

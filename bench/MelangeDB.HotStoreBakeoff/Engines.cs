@@ -1,5 +1,5 @@
 using MelangeDB.Core;
-using MelangeDB.Storage.Faster;
+using MelangeDB.Storage.Paged;
 
 namespace MelangeDB.HotStoreBakeoff;
 
@@ -7,17 +7,17 @@ namespace MelangeDB.HotStoreBakeoff;
 public static class Engines
 {
     /// <summary>
-    /// The engines a default run compares, FASTER (the shipped one) first. The variants
-    /// (lmdb-writemap, lmdb-bigtxn, lmdb-page16k, lmdb-page64k, lmdb-tuned, lmdb-tuned64k) and melangelog variants (melangelog-pread, melangelog-random, melangelog-noprefetch, melangelog-pointpread) run when named with <c>--engines</c>.
+    /// The engines a default run compares, MelangeLog (the shipped one) first. FASTER ran here until
+    /// 0.6 removed it; its numbers stay in docs/design/hot-store-bakeoff.md, with how to rerun them.
+    /// The variants (lmdb-writemap, lmdb-bigtxn, lmdb-page16k, lmdb-page64k, lmdb-tuned, lmdb-tuned64k) and melangelog variants (melangelog-pread, melangelog-random, melangelog-noprefetch, melangelog-pointpread) run when named with <c>--engines</c>.
     /// </summary>
-    public static IReadOnlyList<string> Names { get; } = ["faster", "melangelog", "lmdb", "rocksdb", "zonetree"];
+    public static IReadOnlyList<string> Names { get; } = ["melangelog", "lmdb", "rocksdb", "zonetree"];
 
     /// <summary>The paged hot store over <paramref name="engine"/>'s key-value spaces.</summary>
-    public static IHotStoreProvider Provider(string engine) => new FasterHotStoreProvider(Factory(engine));
+    public static IHotStoreProvider Provider(string engine) => new PagedHotStoreProvider(Factory(engine));
 
     internal static IPagedKvFactory Factory(string engine) => engine switch
     {
-        "faster" => FasterPagedKvFactory.Instance,
         "melangelog" => new MelangeLogPagedKvFactory(),
         "melangelog-pread" => new MelangeLogPagedKvFactory(MelangeLogTuning.Default with { ReadMode = MelangeLogReadMode.Pread }),
         "melangelog-random" => new MelangeLogPagedKvFactory(MelangeLogTuning.Default with { RandomAdvice = true }),

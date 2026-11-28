@@ -14,7 +14,7 @@ filesystem driver stays the default.
   or manifest write fails. **The storage enforces the fence**, which a shared filesystem can't.
 - **Truncation** deletes chunks below the floor, where the file driver rewrites the file.
 - **Snapshots** are multipart uploads; cursors and sidecars are small conditional objects.
-- **The hot store stays on local disk.** FASTER's files are already `deleteOnClose` scratch, rebuilt
+- **The hot store stays on local disk.** The paged store's files are already `deleteOnClose` scratch, rebuilt
   on every open.
 - **A replica** reads new chunks by the keys the owner reports through the hub, never by listing the
   bucket, which costs more per request.

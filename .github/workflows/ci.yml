@@ -38,7 +38,7 @@ jobs:
       # Individual stress tests inside the kept suites opt out the same way with
       # [Trait("Category", "Stress")] — the --filter below excludes them here, never locally.
       CI_TEST_PROJECTS: >-
-        Core CodeGen Transport Host Storage.Faster Storage.Postgres Testing Conformance
+        Core CodeGen Transport Host Storage.Paged Storage.Postgres Testing Conformance
     steps:
       - uses: actions/checkout@v7
 
@@ -83,23 +83,17 @@ jobs:
             exit 1
           fi
 
-      # The store suite once more on the other selectable paged engine (HotStore:PagedEngine). The
-      # Release run above covers MelangeLog, the default.
-      - name: Test (Release, paged store on each engine)
+      # The store suite once more on the managed key directory and indexes
+      # (HotStore:NativeDirectory=false). The Release run above covers the native directory, the
+      # default. MelangeLog is the only paged engine since 0.6, so there is no per-engine run.
+      - name: Test (Release, paged store on the managed directory)
         shell: bash
         run: |
-          # Every engine runs before the step fails, so one engine's failure cannot hide another's.
-          failed=0
-          for engine in faster; do
-            MELANGE_TEST_PAGED_ENGINE=$engine dotnet test tests/MelangeDB.Storage.Faster.Tests/MelangeDB.Storage.Faster.Tests.csproj -c Release --no-build --filter "Category!=Stress" 2>&1 | tee -a test-release-engines.log || failed=1
-          done
-          # The managed key directory and indexes (HotStore:NativeDirectory=false), on MelangeLog.
-          MELANGE_TEST_NATIVE_DIRECTORY=0 MELANGE_TEST_PAGED_ENGINE=melangelog dotnet test tests/MelangeDB.Storage.Faster.Tests/MelangeDB.Storage.Faster.Tests.csproj -c Release --no-build --filter "Category!=Stress" 2>&1 | tee -a test-release-engines.log || failed=1
-          if grep -E 'Skipped:\s*[1-9]' test-release-engines.log; then
-            echo '::error::Skipped tests detected in the per-engine run; CI requires zero skips.'
+          MELANGE_TEST_NATIVE_DIRECTORY=0 dotnet test tests/MelangeDB.Storage.Paged.Tests/MelangeDB.Storage.Paged.Tests.csproj -c Release --no-build --filter "Category!=Stress" 2>&1 | tee test-release-managed-directory.log
+          if grep -E 'Skipped:\s*[1-9]' test-release-managed-directory.log; then
+            echo '::error::Skipped tests detected in the managed-directory run; CI requires zero skips.'
             exit 1
           fi
-          exit $failed
 
       - name: Build (Debug, warnings as errors)
         run: dotnet build MelangeDB.slnx -c Debug --no-restore
@@ -119,8 +113,8 @@ jobs:
   # mapped views counted in the working set, NTFS preallocation), Linux arm64 (MelangeLog's page-size
   # and memory-ordering assumptions, with its flusher and compaction threads running), and musl
   # (Alpine: madvise outside glibc).
-  # The store suite only, once per engine: everything else in the product is platform-neutral
-  # managed code the main job covers.
+  # The store suite only, once per key directory: everything else in the product is
+  # platform-neutral managed code the main job covers.
   paged-store:
     strategy:
       fail-fast: false
@@ -142,19 +136,18 @@ jobs:
           dotnet-version: 10.0.x
 
       - name: Build (Release)
-        run: dotnet build tests/MelangeDB.Storage.Faster.Tests/MelangeDB.Storage.Faster.Tests.csproj -c Release
+        run: dotnet build tests/MelangeDB.Storage.Paged.Tests/MelangeDB.Storage.Paged.Tests.csproj -c Release
 
-      - name: Test (Release, paged store on each engine)
+      - name: Test (Release, paged store on each key directory)
         shell: bash
         run: |
+          # Both runs go before the step fails, so one's failure cannot hide the other's.
           failed=0
-          for engine in faster melangelog; do
-            MELANGE_TEST_PAGED_ENGINE=$engine dotnet test tests/MelangeDB.Storage.Faster.Tests/MelangeDB.Storage.Faster.Tests.csproj -c Release --no-build --filter "Category!=Stress" 2>&1 | tee -a test-engines.log || failed=1
-          done
-          # The managed key directory and indexes (HotStore:NativeDirectory=false), on MelangeLog.
-          MELANGE_TEST_NATIVE_DIRECTORY=0 MELANGE_TEST_PAGED_ENGINE=melangelog dotnet test tests/MelangeDB.Storage.Faster.Tests/MelangeDB.Storage.Faster.Tests.csproj -c Release --no-build --filter "Category!=Stress" 2>&1 | tee -a test-engines.log || failed=1
-          if grep -E 'Skipped:\s*[1-9]' test-engines.log; then
-            echo '::error::Skipped tests detected in the per-engine run; CI requires zero skips.'
+          dotnet test tests/MelangeDB.Storage.Paged.Tests/MelangeDB.Storage.Paged.Tests.csproj -c Release --no-build --filter "Category!=Stress" 2>&1 | tee -a test-paged.log || failed=1
+          # The managed key directory and indexes (HotStore:NativeDirectory=false).
+          MELANGE_TEST_NATIVE_DIRECTORY=0 dotnet test tests/MelangeDB.Storage.Paged.Tests/MelangeDB.Storage.Paged.Tests.csproj -c Release --no-build --filter "Category!=Stress" 2>&1 | tee -a test-paged.log || failed=1
+          if grep -E 'Skipped:\s*[1-9]' test-paged.log; then
+            echo '::error::Skipped tests detected in the paged-store run; CI requires zero skips.'
             exit 1
           fi
           exit $failed
@@ -172,19 +165,18 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Build (Release)
-        run: dotnet build tests/MelangeDB.Storage.Faster.Tests/MelangeDB.Storage.Faster.Tests.csproj -c Release
+        run: dotnet build tests/MelangeDB.Storage.Paged.Tests/MelangeDB.Storage.Paged.Tests.csproj -c Release
 
-      - name: Test (Release, paged store on each engine)
+      - name: Test (Release, paged store on each key directory)
         shell: bash
         run: |
+          # Both runs go before the step fails, so one's failure cannot hide the other's.
           failed=0
-          for engine in faster melangelog; do
-            MELANGE_TEST_PAGED_ENGINE=$engine dotnet test tests/MelangeDB.Storage.Faster.Tests/MelangeDB.Storage.Faster.Tests.csproj -c Release --no-build --filter "Category!=Stress" 2>&1 | tee -a test-engines.log || failed=1
-          done
-          # The managed key directory and indexes (HotStore:NativeDirectory=false), on MelangeLog.
-          MELANGE_TEST_NATIVE_DIRECTORY=0 MELANGE_TEST_PAGED_ENGINE=melangelog dotnet test tests/MelangeDB.Storage.Faster.Tests/MelangeDB.Storage.Faster.Tests.csproj -c Release --no-build --filter "Category!=Stress" 2>&1 | tee -a test-engines.log || failed=1
-          if grep -E 'Skipped:\s*[1-9]' test-engines.log; then
-            echo '::error::Skipped tests detected in the per-engine run; CI requires zero skips.'
+          dotnet test tests/MelangeDB.Storage.Paged.Tests/MelangeDB.Storage.Paged.Tests.csproj -c Release --no-build --filter "Category!=Stress" 2>&1 | tee -a test-paged.log || failed=1
+          # The managed key directory and indexes (HotStore:NativeDirectory=false).
+          MELANGE_TEST_NATIVE_DIRECTORY=0 dotnet test tests/MelangeDB.Storage.Paged.Tests/MelangeDB.Storage.Paged.Tests.csproj -c Release --no-build --filter "Category!=Stress" 2>&1 | tee -a test-paged.log || failed=1
+          if grep -E 'Skipped:\s*[1-9]' test-paged.log; then
+            echo '::error::Skipped tests detected in the paged-store run; CI requires zero skips.'
             exit 1
           fi
           exit $failed
@@ -254,9 +246,11 @@ jobs:
       packages: write        # required: lets GITHUB_TOKEN push to the repo's package feed
     env:
       FEED: https://nuget.pkg.github.com/${{ github.repository_owner }}/index.json
+      # Storage.Faster is the forwarder: the paged store's package id before 0.6, empty and
+      # depending on Storage.Paged. It ships with 0.6 only; drop it from both lists after 0.6.x.
       PACKABLE: >-
         Abstractions Core Protocol Client Server CodeGen
-        Storage.Faster Storage.Postgres Cluster OpenTelemetry Cli Mcp Testing
+        Storage.Paged Storage.Faster Storage.Postgres Cluster OpenTelemetry Cli Mcp Testing
     steps:
       - uses: actions/checkout@v7
 
@@ -323,9 +317,11 @@ jobs:
       id-token: write        # required: lets this job request the OIDC token nuget.org exchanges
     env:
       FEED: https://api.nuget.org/v3/index.json
+      # Storage.Faster is the forwarder: the paged store's package id before 0.6, empty and
+      # depending on Storage.Paged. It ships with 0.6 only; drop it from both lists after 0.6.x.
       PACKABLE: >-
         Abstractions Core Protocol Client Server CodeGen
-        Storage.Faster Storage.Postgres Cluster OpenTelemetry Cli Mcp Testing
+        Storage.Paged Storage.Faster Storage.Postgres Cluster OpenTelemetry Cli Mcp Testing
     steps:
       - uses: actions/checkout@v7
 

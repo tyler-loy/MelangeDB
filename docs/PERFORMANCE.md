@@ -3,6 +3,11 @@
 What to expect from the paged hot store and the cluster's node links in 0.5.0, what changes when
 you operate it, where the limits are, how to measure on your own hardware, and how to switch back.
 
+**0.6 removes the FASTER engine** (road-to-0.6 phase 33): MelangeLog is the paged store's only
+engine, and the store is `MelangeDB.Storage.Paged`, registered with `UsePagedHotStore()`. The
+comparisons with FASTER below stay as they were measured, since they are the reason for the change;
+FASTER is no longer something to switch back to ([Switching back](#switching-back)).
+
 Every number here was measured on the project's own hardware and is linked to the run it came from.
 None of them is a guarantee. They show the shape of the change; your hardware sets the size of it.
 Re-run the tools under [Measuring on your hardware](#measuring-on-your-hardware) before you size a
@@ -33,8 +38,8 @@ between cluster nodes allocates about a quarter as much and takes a fraction of 
   paging soak is four nodes in one process on one 32-core machine, driver included. Neither is a
   production topology.
 - **MelangeLog is the only engine here that MelangeDB maintains itself.** That is the point of
-  switching, and it also means the engine is younger than FASTER. The store test suite runs against
-  both engines in CI.
+  switching, and it also means the engine is younger than FASTER. The store test suite ran against
+  both engines in CI through 0.5; from 0.6 it runs on MelangeLog alone, once per key directory.
 
 ## Throughput and latency
 
@@ -258,14 +263,14 @@ for how it is measured.
 
 ## Limits and behaviour changes
 
-**Primary keys have no engine limit.** Both engines hold any primary key the commit log can record:
-65,535 bytes once encoded, the same on every engine. A longer key is refused before it reaches the
+**Primary keys have no engine limit.** MelangeLog holds any primary key the commit log can record:
+65,535 bytes once encoded, the same as the in-memory store. A longer key is refused before it reaches the
 log, as an ordinary reducer error, so nothing durable is lost. MelangeLog stores a long key across
 pages, the way it stores a large value, and short keys keep the layout they always had. The 0.5
 releases refused long keys under MelangeLog ([#307](https://github.com/tyler-loy/MelangeDB/issues/307)),
 so a deployment with long keys that stays on 0.5 keeps `HotStore:PagedEngine = Faster`. A log
 written under FASTER that holds long keys rebuilds into MelangeLog from 0.6 on, with nothing to
-migrate.
+migrate; 0.6 refuses to start while that setting remains, so remove it in the same change.
 
 **Segments are preallocated.** Each 64 MiB segment file is reserved when it is created, one ahead
 of the one being written. A fresh store therefore shows disk use before it holds much data, and disk
@@ -273,7 +278,7 @@ runs a segment ahead of the log.
 
 **Flushed records are read through memory maps** (`HotStore:MelangeLog:ReadMode = Mmap`). A disk
 *read* error on a mapped page is a signal (SIGBUS on Linux) that ends the process; it restarts and
-rebuilds, as after a crash. The other engines throw instead. Under `Pread`, a read error is an
+rebuilds, as after a crash. FASTER, before 0.6, threw instead. Under `Pread`, a read error is an
 exception for the one row (EventId 1511 on a scan), and cold reads are slower. Choose `Pread` where
 a process restart costs more than read speed. Each segment is mapped whole, so a very large log
 (about 4 TiB at Linux's default `vm.max_map_count`) needs that raised, or `Pread`.
@@ -315,16 +320,18 @@ After:
 
 ### Switching back
 
-Both store changes are a restart. The hot store is rebuilt from the commit log on every start, so
+The directory change is a restart. The hot store is rebuilt from the commit log on every start, so
 there is nothing to migrate in either direction:
 
 | To restore | Set |
 | --- | --- |
-| FASTER under the paged store | `HotStore:PagedEngine = Faster` |
 | The managed key directory and indexes | `HotStore:NativeDirectory = false` |
 
-They are independent; either can be set without the other. `Tsavorite`, a preview
-engine before 0.5.0, was removed; its bake-off numbers are in
+**FASTER can no longer be switched back to.** Through 0.5.x, `HotStore:PagedEngine = Faster`
+restored it; 0.6 removed the engine, and a configuration that still asks for it refuses to start,
+naming the fix. A deployment that needs FASTER stays on 0.5.x, and moving between 0.5 on FASTER and
+0.6 in either direction is still a restart with nothing to migrate. `Tsavorite`, a preview engine
+before 0.5.0, was removed the same way. The bake-off numbers for both are in
 [design/hot-store-bakeoff.md](design/hot-store-bakeoff.md). The binary node link has no switch.
 
 ## Measuring on your hardware
@@ -337,7 +344,7 @@ dotnet run -c Release --project bench/MelangeDB.HotStoreBakeoff -- \
   [--native-directory off]
 ```
 
-`--engines` takes a comma-separated list (`faster,melangelog`) and runs each in its own process,
+`--engines` takes a comma-separated list (`melangelog,lmdb`) and runs each in its own process,
 then prints the comparison table. `--long-key-bytes N` adds a run over rows whose encoded primary
 keys are N bytes (`--long-key-rows`, default 50,000), in a store of its own after the other phases.
 Run it inside a memory-capped container for numbers like the ones above; without a cap the OS file
@@ -347,15 +354,15 @@ cache holds everything and cold reads become memory reads. The container command
 **The paging soak.** A cluster that really pages, under constant rewrites:
 
 ```
-MelangeDB.LoadTest all --players 100 --nodes 4 --soak --hot-store faster \
-  --paged-engine melangelog --budget-mb 8 --ballast-rows 400000 --row-bytes 1024 \
+MelangeDB.LoadTest all --players 100 --nodes 4 --soak --hot-store paged \
+  --budget-mb 8 --ballast-rows 400000 --row-bytes 1024 \
   --ballast-churn 1000 --duration-seconds 3600 --out paging.csv
 ```
 
-`--hot-store faster` selects the paged store (`HotStore:Engine`), whichever engine is under it. The
-serve console's 30-second line reports the hot store's log, live and reclaimed bytes. Run the
-`--paged-engine faster` arm in the same session for a comparison, and read the methodology caveats
-in [LOAD-TESTING.md](LOAD-TESTING.md#methodology-and-caveats) first.
+`--hot-store paged` selects the paged store (`HotStore:Engine`). The serve console's 30-second line
+reports the hot store's log, live and reclaimed bytes. A FASTER arm, like the recorded soak's, needs a
+pre-0.6 build. Read the methodology caveats in
+[LOAD-TESTING.md](LOAD-TESTING.md#methodology-and-caveats) first.
 
 **The node link alone:**
 

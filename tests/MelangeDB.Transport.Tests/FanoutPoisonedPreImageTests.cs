@@ -14,9 +14,9 @@ namespace MelangeDB.Transport.Tests;
 /// wedged until a restart, and any reducer touching that table (a scheduled sweep) failed with it.
 /// The fan-out now treats an unreadable pre-image as "no prior row", so the repairing write commits.
 /// <para>
-/// The corruption is FASTER-specific (the in-memory store does not split blobs), and this layer is
+/// The corruption is paged-store-specific (the in-memory store does not split blobs), and this layer is
 /// the server, so the fault is injected with a store wrapper that throws <see cref="InvalidDataException"/>
-/// on a point read of one key — exactly what the FASTER store does over a corrupt out-of-line
+/// on a point read of one key — exactly what the paged store does over a corrupt out-of-line
 /// payload (its own end-to-end resilience is covered in the storage tests). This pins the one thing
 /// that is server logic: the fan-out does not propagate that throw.
 /// </para>
@@ -182,7 +182,7 @@ public class FanoutPoisonedPreImageTests : IDisposable
 
     /// <summary>
     /// An in-memory store that throws <see cref="InvalidDataException"/> on a point read of one
-    /// designated key — standing in for the FASTER store reading a corrupt out-of-line payload.
+    /// designated key — standing in for the paged store reading a corrupt out-of-line payload.
     /// Every other operation delegates unchanged; a scan skips the poisoned key rather than throwing,
     /// which is how the real store's scan path already behaves.
     /// </summary>

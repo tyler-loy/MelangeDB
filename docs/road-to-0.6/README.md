@@ -43,7 +43,7 @@ Each phase gets its own `plan-phase-NN.md` when it starts; until then this secti
 | | Phase | Status |
 | --- | --- | --- |
 | [32](plan-phase-32.md) | MelangeLog holds any key the codec can encode | **Built** 2026-11-28: any key up to the commit log's 65,535 bytes, on every engine; no short-key regression |
-| 33 | One paged engine: remove FASTER, and name the paged store for what it is | Planned |
+| [33](plan-phase-33.md) | One paged engine: remove FASTER, and name the paged store for what it is | **In progress** 2026-11-28 |
 | 34 | Keep the promises: finish the 0.4 deprecation, and retire the compatibility paths 0.6 no longer needs | Planned |
 | [35](plan-phase-35.md) | Rolling upgrades, tested | **In progress** 2026-11-28: the suite runs 0.5.3 and the current build in one cluster, both orders; found one bug, fixed, with a 0.5.x Upgrading note |
 | [36](plan-phase-36.md) | Handoffs off the shared thread pool | **Built** 2026-11-28: saga mean 60–96 ms against 0.5.3's 197–282 ms in the game's shape at 1,200–1,600 players |
