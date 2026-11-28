@@ -41,7 +41,7 @@ body:
       label: Hot store
       options:
         - InMemoryHotStore
-        - FasterHotStore
+        - PagedHotStore (MelangeDB.Storage.Paged; FasterHotStore before 0.6)
         - Not sure / not relevant
     validations:
       required: true

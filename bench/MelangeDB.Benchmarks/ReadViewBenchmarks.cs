@@ -1,6 +1,6 @@
 using BenchmarkDotNet.Attributes;
 using MelangeDB.Core;
-using MelangeDB.Storage.Faster;
+using MelangeDB.Storage.Paged;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace MelangeDB.Benchmarks;
@@ -9,7 +9,7 @@ namespace MelangeDB.Benchmarks;
 public enum Engine
 {
     InMemory,
-    Faster,
+    Paged,
 }
 
 /// <summary>
@@ -19,8 +19,8 @@ public enum Engine
 /// Three questions. <b>Opening</b> a view should be independent of how many rows the store holds,
 /// or the whole mechanism is a copy wearing a different name. <b>Holding</b> one should cost the
 /// write path little: the in-memory store pays nothing, because the containers were already
-/// persistent, while the FASTER store pays a pre-image read per paged row written during the window
-/// — the price of a hybrid log that overwrites in place. <b>Reading</b> through a view should
+/// persistent, while the paged store pays a pre-image read per paged row written during the window
+/// — the price of a log that overwrites in place while the record is in memory. <b>Reading</b> through a view should
 /// resemble reading live, and where it does not, the gap belongs in the documentation rather than in
 /// a surprise.
 /// </para>
@@ -41,7 +41,7 @@ public class ReadViewBenchmarks : IDisposable
     private ulong _lsn;
     private int _next;
 
-    [Params(Engine.InMemory, Engine.Faster)]
+    [Params(Engine.InMemory, Engine.Paged)]
     public Engine Store { get; set; }
 
     [Params(100_000)]
@@ -61,8 +61,8 @@ public class ReadViewBenchmarks : IDisposable
         };
         Directory.CreateDirectory(options.HotStore.Path);
 
-        _store = Store == Engine.Faster
-            ? new FasterHotStoreProvider().Create(new HotStoreContext
+        _store = Store == Engine.Paged
+            ? new PagedHotStoreProvider().Create(new HotStoreContext
             {
                 Schema = _schema,
                 Options = options,

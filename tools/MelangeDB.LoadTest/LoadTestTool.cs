@@ -164,7 +164,6 @@ public static class LoadTestTool
         "--port", options.Port.ToString(CultureInfo.InvariantCulture),
         "--listen", options.Listen,
         "--hot-store", options.HotStore,
-        "--paged-engine", options.PagedEngine,
         .. (options.BudgetMb is { } budget ? ["--budget-mb", budget.ToString(CultureInfo.InvariantCulture)] : Array.Empty<string>()),
         .. (options.DataPath is { } data ? ["--data", data] : Array.Empty<string>()),
         .. (options.BallastRows > 0

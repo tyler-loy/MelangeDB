@@ -1,26 +1,25 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <!-- The package id the paged store had before 0.6, published once more at 0.6 so a consumer's
+       restore keeps working: it carries no assembly and depends on MelangeDB.Storage.Paged at the
+       same version, which is where the code went. The owner deprecates it on nuget.org after the
+       release (docs/RELEASING.md), and it is not published again. -->
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
-    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <Description>The paged IHotStore: a hybrid log with spill-to-disk. HotStore:PagedEngine picks the engine: MelangeDB's own log (the default) or Microsoft.FASTER.Core. See docs/design/hot-store-bakeoff.md.</Description>
+    <Description>Renamed to MelangeDB.Storage.Paged in 0.6. This package is empty and depends on MelangeDB.Storage.Paged at the same version; reference that package instead. UseFasterHotStore() still compiles, with a warning, until 0.7.</Description>
+    <!-- No lib/ assembly: the package is its dependency alone. The empty `_._` marks lib/net10.0
+         as present and empty, so NuGet does not warn that the dependency group has no files
+         (NU5128, an error here under TreatWarningsAsErrors). -->
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\MelangeDB.Core\MelangeDB.Core.csproj" />
+    <ProjectReference Include="..\MelangeDB.Storage.Paged\MelangeDB.Storage.Paged.csproj" />
   </ItemGroup>
 
   <ItemGroup>
-    <InternalsVisibleTo Include="MelangeDB.Storage.Faster.Tests" />
-    <InternalsVisibleTo Include="MelangeDB.HotStoreBakeoff" />
-    <!-- The native tree's suite measures internal types against Core's internal containers. -->
-    <InternalsVisibleTo Include="MelangeDB.Benchmarks" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <PackageReference Include="Microsoft.FASTER.Core" Version="2.6.5" />
-    <!-- XxHash3, for melangelog's index and record checksums. -->
-    <PackageReference Include="System.IO.Hashing" Version="10.0.12" />
+    <None Include="_._" Pack="true" PackagePath="lib/net10.0/" />
   </ItemGroup>
 
 </Project>

@@ -70,7 +70,7 @@ DI in phase 02, the RAM ceiling in phase 07, and clustering prepared for by the 
 | Phase | Title | Status |
 | --- | --- | --- |
 | [12](road-to-0.1/plan-phase-12.md) | Typed client bindings | **Shipped.** A language-neutral `melange-schema.json` manifest exported by the `melange` CLI, consumed by the same analyzer to generate typed rows, refcounted merged caches, subscription helpers, and reducer stubs — one tree per consuming project, never by referencing server code. Plus a `Manual` dispatch mode that applies whole frames on the host's own thread, for engines that allow scene mutation only from theirs. See [CLIENT-BINDINGS.md](CLIENT-BINDINGS.md). |
-| [11](road-to-0.1/plan-phase-11.md) | Reference workload port and validation | **Shipped.** The 82-table SpacetimeDB game runs on MelangeDB and is developed on it daily — an ASP.NET host with `UseFasterHotStore()`, tracking the `-ci.*` prereleases published from `main` — deliberately not named as a version here, since `VersionPrefix` moves every release and a pinned number dates this page. Parity is a live product rather than a checklist, which is the strongest form the bar could take. The port is also the sharpest source of evidence this repo has: it found the recovery regression, the client identity gap, the transient-rejection shape, the reducer-error mismapping, the silent shape adoption, and the primary-key range walk — none of which the suite caught, the last of them because every range test in the repo runs on a table too small for the distance to a window to be distinguishable from the window. **The plan's measurement half is not recorded here yet;** see [What's left](#whats-left). |
+| [11](road-to-0.1/plan-phase-11.md) | Reference workload port and validation | **Shipped.** The 82-table SpacetimeDB game runs on MelangeDB and is developed on it daily — an ASP.NET host on the paged hot store, tracking the `-ci.*` prereleases published from `main` — deliberately not named as a version here, since `VersionPrefix` moves every release and a pinned number dates this page. Parity is a live product rather than a checklist, which is the strongest form the bar could take. The port is also the sharpest source of evidence this repo has: it found the recovery regression, the client identity gap, the transient-rejection shape, the reducer-error mismapping, the silent shape adoption, and the primary-key range walk — none of which the suite caught, the last of them because every range test in the repo runs on a table too small for the distance to a window to be distinguishable from the window. **The plan's measurement half is not recorded here yet;** see [What's left](#whats-left). |
 
 Phase 12 was numbered after 11 but landed first: the port's scoping pass
 ([#20](https://github.com/tyler-loy/MelangeDB/issues/20)) measured 459 client call sites that are
@@ -151,7 +151,7 @@ client-side interpolation buffer that the "no UDP" refusal has always pointed to
 | Phase | Title | Status |
 | --- | --- | --- |
 | [32](road-to-0.6/plan-phase-32.md) | MelangeLog holds any key the codec can encode ([#307](https://github.com/tyler-loy/MelangeDB/issues/307)), so removing FASTER strands no one | **Built**: keys up to the commit log's 65,535 bytes on every engine, no short-key regression |
-| 33 | One paged engine: remove FASTER, and name the paged store for what it is | Planned |
+| [33](road-to-0.6/plan-phase-33.md) | One paged engine: remove FASTER, and name the paged store for what it is | **In progress**: FASTER removed; `MelangeDB.Storage.Paged`, `UsePagedHotStore()` and `HotStore:Engine = Paged`, with the old names accepted through 0.6 |
 | 34 | Keep the promises: refuse out-of-contract subscription parameters, delete `StorageTier.Relational`, and retire protocol 2 and JSON-only node links inside 35's window | Planned |
 | 35 | Rolling upgrades, tested: the previous release's packages and the current build in one cluster | Planned |
 | [36](road-to-0.6/plan-phase-36.md) | Handoffs off the shared thread pool | **Built**: saga mean 60–96 ms against 197–282 ms at 1,200–1,600 players |
@@ -185,12 +185,14 @@ capability rather than merely in size. Running it would compare two different ga
 is a legitimate outcome that has to be *recorded* rather than reached by drift. Until one or the
 other happens, the warning above stands unchanged.
 
-**The paged store's next engine.** FASTER has been unmaintained upstream since August 2026. A
+**The paged store's engine.** FASTER has been unmaintained upstream since August 2026. A
 bake-off ([design/hot-store-bakeoff.md](design/hot-store-bakeoff.md)) compared it with Tsavorite,
 LMDB, RocksDB, ZoneTree and an in-house log, `MelangeLog`. `HotStore:PagedEngine` shipped three of them, and
 **MelangeLog is the default since 0.5.0**, once it reclaimed log space while running
-([#287](https://github.com/tyler-loy/MelangeDB/issues/287)) and flushed in the background. FASTER remains
-selectable until 0.6 removes it ([road-to-0.6](road-to-0.6/README.md) phase 33), and Tsavorite, a preview, was removed before it was released; [PERFORMANCE.md](PERFORMANCE.md) says what changed.
+([#287](https://github.com/tyler-loy/MelangeDB/issues/287)) and flushed in the background. 0.6 removes
+FASTER and names the store for what it is, `MelangeDB.Storage.Paged`
+([road-to-0.6 phase 33](road-to-0.6/plan-phase-33.md)), and Tsavorite, a preview, was removed before it
+was released; [PERFORMANCE.md](PERFORMANCE.md) says what changed.
 
 Known deferrals, each recorded with its reasoning rather than left as an omission:
 

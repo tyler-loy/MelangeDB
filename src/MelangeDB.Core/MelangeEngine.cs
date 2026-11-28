@@ -273,13 +273,20 @@ public sealed partial class MelangeEngine : IDisposable
     {
         var residency = ResidencyResolver.Resolve(schema, options.Residency);
         var engine = options.HotStore.Engine;
+#pragma warning disable CS0618 // HotStoreEngine.Faster: the 0.5 name this alias exists to accept.
+        if (engine == HotStoreEngine.Faster)
+        {
+            LogMessages.FasterEngineAlias(loggers.CreateLogger<MelangeEngine>());
+            engine = HotStoreEngine.Paged;
+        }
+#pragma warning restore CS0618
         if (engine == HotStoreEngine.InMemory || (engine == HotStoreEngine.Auto && provider is null))
             return new InMemoryHotStore(schema, residency);
         if (provider is null || (engine != HotStoreEngine.Auto && provider.Engine != engine))
         {
             throw new InvalidOperationException(
                 $"HotStore:Engine is {engine} but no matching store provider is registered. " +
-                "Reference the storage package and register it on the builder (UseFasterHotStore()), " +
+                "Reference the storage package (MelangeDB.Storage.Paged) and register it on the builder (UsePagedHotStore()), " +
                 "or set HotStore:Engine to InMemory or Auto.");
         }
 
@@ -633,7 +640,7 @@ public sealed partial class MelangeEngine : IDisposable
     {
         var source = _readViewSource ?? throw new NotSupportedException(
             $"The hot store ({HotStore.GetType().Name}) does not implement IReadViewSource, so it cannot pin a read view. " +
-            "Use a store that does (the in-memory and FASTER stores both do).");
+            "Use a store that does (the in-memory and paged stores both do).");
         return new PinnedReadView(Schema, OpenPinned(source), _tableGuard);
     }
 
@@ -2219,6 +2226,19 @@ public sealed partial class MelangeEngine : IDisposable
 
     private static partial class LogMessages
     {
+        /// <summary>
+        /// 1103: <c>HotStore:Engine = Faster</c>, the paged store's name before 0.6, still in use.
+        /// It runs the paged store, as it always did; the warning is what lets an operator find the
+        /// old name before 0.7 removes it. Once per store created, so a cluster node logs it per shard.
+        /// </summary>
+        [LoggerMessage(
+            EventId = 1103,
+            EventName = "FasterEngineAlias",
+            Level = LogLevel.Warning,
+            Message = "HotStore:Engine is 'Faster', the paged store's name before 0.6; it selects the paged store (MelangeLog). " +
+                      "Set HotStore:Engine to 'Paged', or leave it at 'Auto': 'Faster' stops being accepted in 0.7.")]
+        public static partial void FasterEngineAlias(ILogger logger);
+
         // Source-generated rather than LoggerMessage.Define like its siblings below: the split
         // carries more than the six type arguments Define offers, and every part has to stay a
         // structured field or an alert cannot key on the actionable half.

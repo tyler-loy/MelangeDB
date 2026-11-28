@@ -1,5 +1,6 @@
 using MelangeDB.Core;
-using MelangeDB.Storage.Faster;
+using MelangeDB.Storage.Faster; // The namespace a 0.5 host names; the forwarder test compiles against it.
+using MelangeDB.Storage.Paged;
 using MelangeDB.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -29,23 +30,23 @@ public class PagedStorageHostTests : IDisposable
         }
     }
 
-    private IHost BuildHost(IDictionary<string, string?>? settings = null, bool useFaster = false) =>
+    private IHost BuildHost(IDictionary<string, string?>? settings = null, bool usePaged = false) =>
         TestApp.Build(
             _root,
             settings,
             builder => builder.Logging.AddProvider(_logs),
             events: melange =>
             {
-                if (useFaster)
-                    melange.UseFasterHotStore();
+                if (usePaged)
+                    melange.UsePagedHotStore();
             });
 
     [Fact]
-    public async Task Auto_selects_faster_when_the_package_is_registered()
+    public async Task Auto_selects_the_paged_store_when_the_package_is_registered()
     {
-        using var host = BuildHost(useFaster: true);
+        using var host = BuildHost(usePaged: true);
         await host.StartAsync(TestContext.Current.CancellationToken);
-        Assert.IsType<FasterHotStore>(host.Engine().HotStore);
+        Assert.IsType<PagedHotStore>(host.Engine().HotStore);
         await host.StopAsync(TestContext.Current.CancellationToken);
     }
 
@@ -59,22 +60,111 @@ public class PagedStorageHostTests : IDisposable
     }
 
     [Fact]
-    public async Task Explicit_in_memory_wins_over_a_registered_faster_package()
+    public async Task Explicit_in_memory_wins_over_a_registered_paged_package()
     {
         using var host = BuildHost(
             new Dictionary<string, string?> { ["MelangeDb:HotStore:Engine"] = "InMemory" },
-            useFaster: true);
+            usePaged: true);
         await host.StartAsync(TestContext.Current.CancellationToken);
         Assert.IsType<InMemoryHotStore>(host.Engine().HotStore);
         await host.StopAsync(TestContext.Current.CancellationToken);
     }
 
-    [Fact]
-    public void Explicit_faster_without_the_package_fails_loudly()
+    [Theory]
+    [InlineData("Paged")]
+    [InlineData("Faster")]
+    public void Explicit_paged_without_the_package_fails_loudly(string engine)
     {
-        using var host = BuildHost(new Dictionary<string, string?> { ["MelangeDb:HotStore:Engine"] = "Faster" });
+        using var host = BuildHost(new Dictionary<string, string?> { ["MelangeDb:HotStore:Engine"] = engine });
         var exception = Assert.Throws<InvalidOperationException>(() => host.Engine());
-        Assert.Contains("UseFasterHotStore", exception.Message);
+        Assert.Contains("UsePagedHotStore", exception.Message);
+        Assert.Contains("MelangeDB.Storage.Paged", exception.Message);
+    }
+
+    // Phase 33: FASTER is gone and the paged store is named for what it is. What a 0.5
+    // configuration still says has to do what the 0.6 upgrade notes promise, from the host down.
+
+    [Fact]
+    public async Task Paged_engine_faster_refuses_to_start_and_names_the_fix()
+    {
+        using var host = BuildHost(new Dictionary<string, string?> { ["MelangeDb:HotStore:PagedEngine"] = "Faster" }, usePaged: true);
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => host.StartAsync(TestContext.Current.CancellationToken));
+        Assert.Contains("MelangeDb:HotStore:PagedEngine", exception.Message);
+        Assert.Contains("removed in 0.6", exception.Message);
+        Assert.Contains("Remove 'MelangeDb:HotStore:PagedEngine'", exception.Message);
+    }
+
+    [Theory]
+    [InlineData("faster")]
+    [InlineData("Tsavorite")]
+    public void Paged_engine_other_than_melangelog_refuses_whatever_its_case(string value)
+    {
+        using var host = BuildHost(new Dictionary<string, string?> { ["MelangeDb:HotStore:PagedEngine"] = value }, usePaged: true);
+        var exception = Assert.Throws<InvalidOperationException>(() => host.Engine());
+        Assert.Contains("Remove 'MelangeDb:HotStore:PagedEngine'", exception.Message);
+    }
+
+    [Fact]
+    public async Task Paged_engine_melangelog_is_accepted_and_ignored()
+    {
+        using var host = BuildHost(new Dictionary<string, string?> { ["MelangeDb:HotStore:PagedEngine"] = "MelangeLog" }, usePaged: true);
+        await host.StartAsync(TestContext.Current.CancellationToken);
+        Assert.IsType<PagedHotStore>(host.Engine().HotStore);
+        await host.StopAsync(TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task Engine_faster_selects_the_paged_store_and_warns_with_event_1103()
+    {
+        using var host = BuildHost(new Dictionary<string, string?> { ["MelangeDb:HotStore:Engine"] = "Faster" }, usePaged: true);
+        await host.StartAsync(TestContext.Current.CancellationToken);
+        Assert.IsType<PagedHotStore>(host.Engine().HotStore);
+        var warning = Assert.Single(_logs.Entries, e => e.EventId == 1103);
+        Assert.Equal(LogLevel.Warning, warning.Level);
+        Assert.Equal("FasterEngineAlias", warning.EventName);
+        Assert.Contains("'Paged'", warning.Message);
+        await host.StopAsync(TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task Engine_paged_and_auto_do_not_warn()
+    {
+        foreach (var engine in new[] { "Paged", "Auto" })
+        {
+            using var host = BuildHost(new Dictionary<string, string?> { ["MelangeDb:HotStore:Engine"] = engine }, usePaged: true);
+            await host.StartAsync(TestContext.Current.CancellationToken);
+            Assert.IsType<PagedHotStore>(host.Engine().HotStore);
+            await host.StopAsync(TestContext.Current.CancellationToken);
+        }
+
+        Assert.DoesNotContain(_logs.Entries, e => e.EventId == 1103);
+    }
+
+    [Fact]
+    public async Task The_obsolete_UseFasterHotStore_still_registers_the_paged_store()
+    {
+        using var host = TestApp.Build(
+            _root,
+            configure: builder => builder.Logging.AddProvider(_logs),
+            events: melange =>
+            {
+#pragma warning disable CS0618 // The forwarder under test.
+                melange.UseFasterHotStore();
+#pragma warning restore CS0618
+            });
+        await host.StartAsync(TestContext.Current.CancellationToken);
+        Assert.IsType<PagedHotStore>(host.Engine().HotStore);
+        await host.StopAsync(TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public void The_forwarder_is_obsolete_and_names_its_replacement()
+    {
+        var method = typeof(FasterMelangeDbBuilderExtensions).GetMethod("UseFasterHotStore")!;
+        var obsolete = Assert.Single(method.GetCustomAttributes(typeof(ObsoleteAttribute), inherit: false).Cast<ObsoleteAttribute>());
+        Assert.False(obsolete.IsError);
+        Assert.Contains("UsePagedHotStore()", obsolete.Message);
+        Assert.Contains("0.7", obsolete.Message);
     }
 
     [Fact]
@@ -87,7 +177,7 @@ public class PagedStorageHostTests : IDisposable
                 ["MelangeDb:Residency:Note"] = "Paged",
                 ["MelangeDb:Residency:Default"] = "Paged",
             },
-            useFaster: true);
+            usePaged: true);
         await host.StartAsync(TestContext.Current.CancellationToken);
 
         var statistics = host.Engine().HotStore.Statistics();
@@ -99,7 +189,7 @@ public class PagedStorageHostTests : IDisposable
     [Fact]
     public async Task Startup_residency_report_logs_event_1501_with_the_budget()
     {
-        using var host = BuildHost(useFaster: true);
+        using var host = BuildHost(usePaged: true);
         await host.StartAsync(TestContext.Current.CancellationToken);
 
         var report = Assert.Single(_logs.Entries, e => e.EventId == 1501);

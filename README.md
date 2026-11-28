@@ -31,7 +31,7 @@ MelangeDB exists to fix three specific things:
 ```
 dotnet add package MelangeDB.Core
 dotnet add package MelangeDB.Server           # WebSocket transport and subscriptions
-dotnet add package MelangeDB.Storage.Faster   # the paged hot store
+dotnet add package MelangeDB.Storage.Paged    # the paged hot store
 dotnet add package MelangeDB.CodeGen          # the source generator: referencing it is all it takes
 ```
 
@@ -137,7 +137,7 @@ manifest reaches both. Runnable hosts and a client are in [`samples/`](samples).
   refused. A constraint added over existing rows, such as `[Unique]`, is checked against them.
 
 **Storage**
-- A paged hot store on FASTER, with residency tiers, snapshots and compaction.
+- A paged hot store on MelangeDB's own log, with residency tiers, snapshots and compaction.
 - An optional Postgres backplane, with ad-hoc SQL and aggregates over it.
 - An archive tier: Postgres-only tables for unbounded history.
 - Named truncation floors, and a health check that reports which one holds the log back.
@@ -225,7 +225,8 @@ The project:
 | `src/MelangeDB.Abstractions` | Attributes, identities, core interfaces. Dependency-free. |
 | `src/MelangeDB.Core` | Schema model, write sets, transactions, commit log, dispatcher, appliers. |
 | `src/MelangeDB.Protocol` | The wire format: frames, MessagePack codecs, reducer argument encoding. |
-| `src/MelangeDB.Storage.Faster` | `IHotStore` over a hybrid log with spill-to-disk. |
+| `src/MelangeDB.Storage.Paged` | The paged `IHotStore`: MelangeLog, an append-only log that spills to disk, under a native key directory. |
+| `src/MelangeDB.Storage.Faster` | The package's name before 0.6: an empty forwarder to `MelangeDB.Storage.Paged`, shipped with 0.6 only. |
 | `src/MelangeDB.Storage.Postgres` | The relational backplane and the archive tier. |
 | `src/MelangeDB.Server` | WebSocket transport, subscription engine, auth, the HTTP endpoints. |
 | `src/MelangeDB.Client` | The C# client. |

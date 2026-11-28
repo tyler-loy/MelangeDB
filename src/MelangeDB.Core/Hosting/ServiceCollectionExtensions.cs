@@ -33,6 +33,11 @@ public static class ServiceCollectionExtensions
         services.AddOptions<MelangeDbOptions>().Configure<Microsoft.Extensions.Configuration.IConfiguration>(
             static (options, configuration) => BindPerTableResidency(options, configuration));
 
+        // HotStore:PagedEngine has no property to bind into since 0.6, so the binder would ignore
+        // it; a removed engine must refuse instead of quietly running another one.
+        services.AddOptions<MelangeDbOptions>().Configure<Microsoft.Extensions.Configuration.IConfiguration>(
+            static (_, configuration) => RefuseRemovedPagedEngine(configuration));
+
         var builder = new MelangeDbBuilder(services);
         configure(builder);
 
@@ -124,6 +129,35 @@ public static class ServiceCollectionExtensions
         });
 
         return services;
+    }
+
+    /// <summary>
+    /// <c>HotStore:PagedEngine</c> chose the engine under the paged store until 0.6, when FASTER was
+    /// removed and MelangeLog became its only engine. <c>MelangeLog</c>, the 0.5 default, asks for
+    /// exactly what runs, so it is accepted and ignored: refusing it would stop a working deployment
+    /// that pinned the default, for no safety gained. <c>Faster</c>, or any other value, asks for an
+    /// engine this build does not have, and running MelangeLog anyway would answer a question the
+    /// operator did not ask, so startup refuses and names the fix. There is nothing to migrate: the
+    /// store is rebuilt from the commit log on every start.
+    /// </summary>
+    private static void RefuseRemovedPagedEngine(Microsoft.Extensions.Configuration.IConfiguration configuration)
+    {
+        var value = configuration[$"{ConfigurationSection}:HotStore:PagedEngine"];
+        if (value is null || string.Equals(value.Trim(), "MelangeLog", StringComparison.OrdinalIgnoreCase))
+            return;
+
+        var key = $"{ConfigurationSection}:HotStore:PagedEngine";
+        if (string.Equals(value.Trim(), "Faster", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                $"Configuration key '{key}' is 'Faster', but the FASTER engine was removed in 0.6: MelangeLog is " +
+                $"the paged store's only engine. Remove '{key}' from the configuration. The hot store is rebuilt " +
+                "from the commit log on every start, so switching engines migrates nothing.");
+        }
+
+        throw new InvalidOperationException(
+            $"Configuration key '{key}' is '{value}', but the setting was removed in 0.6: MelangeLog is the paged " +
+            $"store's only engine. Remove '{key}' from the configuration.");
     }
 
     private static readonly string[] ReservedResidencyKeys = ["Default", "AutoThresholdBytes", "ReportOnStartup", "PerTable"];

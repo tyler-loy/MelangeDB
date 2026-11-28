@@ -11,6 +11,7 @@
     <Project Path="src/MelangeDB.Protocol/MelangeDB.Protocol.csproj" />
     <Project Path="src/MelangeDB.Server/MelangeDB.Server.csproj" />
     <Project Path="src/MelangeDB.Storage.Faster/MelangeDB.Storage.Faster.csproj" />
+    <Project Path="src/MelangeDB.Storage.Paged/MelangeDB.Storage.Paged.csproj" />
     <Project Path="src/MelangeDB.Storage.Postgres/MelangeDB.Storage.Postgres.csproj" />
     <Project Path="src/MelangeDB.Testing/MelangeDB.Testing.csproj" />
   </Folder>
@@ -21,7 +22,7 @@
     <Project Path="tests/MelangeDB.Core.Tests/MelangeDB.Core.Tests.csproj" />
     <Project Path="tests/MelangeDB.Host.Tests/MelangeDB.Host.Tests.csproj" />
     <Project Path="tests/MelangeDB.LoadTest.Tests/MelangeDB.LoadTest.Tests.csproj" />
-    <Project Path="tests/MelangeDB.Storage.Faster.Tests/MelangeDB.Storage.Faster.Tests.csproj" />
+    <Project Path="tests/MelangeDB.Storage.Paged.Tests/MelangeDB.Storage.Paged.Tests.csproj" />
     <Project Path="tests/MelangeDB.Storage.Postgres.Tests/MelangeDB.Storage.Postgres.Tests.csproj" />
     <Project Path="tests/MelangeDB.Testing.Tests/MelangeDB.Testing.Tests.csproj" />
     <Project Path="tests/MelangeDB.Transport.Tests/MelangeDB.Transport.Tests.csproj" />

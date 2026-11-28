@@ -11,7 +11,7 @@ namespace MelangeDB.Core;
 /// <para>
 /// The archive carries the <b>truth, not the projections</b>: logical snapshot rows and verbatim
 /// log-record payloads, never store files. That is what makes it store-engine agnostic — a backup
-/// taken from a FASTER deployment restores into an in-memory one, and vice versa — and it also
+/// taken from a paged-store deployment restores into an in-memory one, and vice versa — and it also
 /// means the archive is versioned independently of the files it was read from.
 /// </para>
 /// <para>
