@@ -96,7 +96,8 @@ public interface IHotStore : IHotStoreReader
     /// <summary>
     /// The longest encoded primary key this store can hold. The engine rejects a write with a
     /// longer key before it reaches the commit log: a record the store cannot apply would otherwise
-    /// close the database to writes, and fail again on every replay. Unlimited by default.
+    /// close the database to writes, and fail again on every replay. Unlimited by default, and no
+    /// built-in store declares a limit; the commit log's own (65,535 bytes) applies whatever this says.
     /// </summary>
     int MaxKeyBytes => int.MaxValue;
 

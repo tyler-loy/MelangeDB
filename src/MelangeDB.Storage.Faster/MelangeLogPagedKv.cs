@@ -103,8 +103,16 @@ internal sealed class MelangeLogPagedKvFactory(MelangeLogTuning? tuning = null, 
 /// (a header with <see cref="PadKeyLength"/>) wherever the skipped gap can hold one, so a scan of the
 /// log can always tell a record from the bytes a reused ring slot left behind. A larger record starts
 /// on a page boundary and runs across as many pages as it needs, segments included; each segment
-/// records where its first record starts. So a record's header and key are always contiguous, and a
-/// page never straddles a segment.
+/// records where its first record starts. So a record's header is always in one piece, and a page
+/// never straddles a segment.
+/// </para>
+/// <para>
+/// <b>Keys.</b> A key of at most <see cref="InlineKeyLength"/> bytes is inline: it is always in the
+/// record's first page with the header, and is read and written there in one piece. A longer key is
+/// out of line (#307): the same bytes in the same place, but it may run past the first page, so it is
+/// compared, copied and written page by page, exactly as a value that spans pages is. The layout
+/// does not change at the threshold; only the paths that touch the key do, and a short key never
+/// takes the long one. The engine has no key limit of its own: the commit log's is the limit.
 /// </para>
 /// <para>
 /// <b>Writes.</b> An upsert whose record is still in the ring and has the capacity rewrites it in
@@ -171,7 +179,13 @@ internal sealed unsafe class MelangeLogPagedKv : IPagedKv, ICompactingPagedKv
 
     /// <summary>The longest a compaction step holds the store lock: half a millisecond.</summary>
     private static readonly long MaxStepTicks = System.Diagnostics.Stopwatch.Frequency / 2000;
-    private const int MaxKeyLength = 1024;
+
+    /// <summary>
+    /// The longest key guaranteed to sit in its record's first page (a page is at least 4 KiB), so
+    /// read from that page's view and written with the header. A pread read's first guess covers a
+    /// header and a key this long. Longer keys are out of line and take the page-by-page paths.
+    /// </summary>
+    internal const int InlineKeyLength = 1024;
 
     // A slot packs the record's address and size, both in 8-byte units (records are 8-byte aligned):
     // 40 bits of address, an 8 TiB log; 24 bits of size, records up to 128 MiB, larger ones marked
@@ -286,7 +300,7 @@ internal sealed unsafe class MelangeLogPagedKv : IPagedKv, ICompactingPagedKv
         _segmentBits = segmentBits;
         _segmentSize = 1L << segmentBits;
         _segmentOffsetMask = _segmentSize - 1;
-        _readGuess = Math.Min(_pageSize, Math.Max(readGuessBytes, HeaderSize + MaxKeyLength));
+        _readGuess = Math.Min(_pageSize, Math.Max(readGuessBytes, HeaderSize + InlineKeyLength));
         _hashSeed = Random.Shared.NextInt64();
         _hashMask = hashMaskForTest;
         _batchPread = tuning.ReadMode == MelangeLogReadMode.Pread;
@@ -413,7 +427,6 @@ internal sealed unsafe class MelangeLogPagedKv : IPagedKv, ICompactingPagedKv
     public void Upsert(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        CheckKey(key);
         MaintainIndex();
 
         var hash = Hash(key);
@@ -427,7 +440,9 @@ internal sealed unsafe class MelangeLogPagedKv : IPagedKv, ICompactingPagedKv
                 var record = RingPointer(current);
                 ref var header = ref Unsafe.AsRef<RecordHeader>(record);
                 ValidateHeader(current, header);
-                if (header.KeyLength != key.Length || !new ReadOnlySpan<byte>(record + HeaderSize, key.Length).SequenceEqual(key))
+                var faulted = false;
+                var firstPage = new ReadOnlySpan<byte>(record, (int)(_pageSize - (current & _pageOffsetMask)));
+                if (!KeyMatches(current, firstPage, header.KeyLength, key, pread: false, ref faulted))
                     throw Collision(current);
 
                 if (header.Capacity >= value.Length)
@@ -463,7 +478,6 @@ internal sealed unsafe class MelangeLogPagedKv : IPagedKv, ICompactingPagedKv
     public void Delete(ReadOnlySpan<byte> key)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        CheckKey(key);
         MaintainIndex();
         var entry = Find(Hash(key));
         if (entry == null)
@@ -693,18 +707,31 @@ internal sealed unsafe class MelangeLogPagedKv : IPagedKv, ICompactingPagedKv
         var header = MemoryMarshal.Read<RecordHeader>(view);
         ValidateHeader(address, header);
 
-        Span<byte> key = stackalloc byte[header.KeyLength];
-        view.Slice(HeaderSize, header.KeyLength).CopyTo(key);
-        var hash = Hash(key);
-        var slot = Find(hash);
-        if (slot == null || AddressOf(slot->Packed) != address)
-            return 0;
-
-        var rented = System.Buffers.ArrayPool<byte>.Shared.Rent(header.ValueLength);
+        // An inline key is copied from the first page onto the stack, as it always was; one out of
+        // line is copied out page by page into a pooled buffer.
+        var keyLength = header.KeyLength;
+        byte[]? rentedKey = null;
+        Span<byte> key = keyLength <= InlineKeyLength
+            ? stackalloc byte[keyLength]
+            : (rentedKey = System.Buffers.ArrayPool<byte>.Shared.Rent(keyLength)).AsSpan(0, keyLength);
+        byte[]? rented = null;
         try
         {
+            if (view.Length >= HeaderSize + keyLength)
+                view.Slice(HeaderSize, keyLength).CopyTo(key);
+            else if (RunsIntoDroppedSegment(address, HeaderSize + keyLength))
+                return 0;
+            else
+                CopyOut(address + HeaderSize, key, _batchPread, ref faulted);
+
+            var hash = Hash(key);
+            var slot = Find(hash);
+            if (slot == null || AddressOf(slot->Packed) != address)
+                return 0;
+
+            rented = System.Buffers.ArrayPool<byte>.Shared.Rent(header.ValueLength);
             var value = rented.AsSpan(0, header.ValueLength);
-            var valueOffset = HeaderSize + header.KeyLength;
+            var valueOffset = HeaderSize + keyLength;
             if (view.Length >= valueOffset + value.Length)
                 view.Slice(valueOffset, value.Length).CopyTo(value);
             else
@@ -720,8 +747,31 @@ internal sealed unsafe class MelangeLogPagedKv : IPagedKv, ICompactingPagedKv
         }
         finally
         {
-            System.Buffers.ArrayPool<byte>.Shared.Return(rented);
+            if (rented is not null)
+                System.Buffers.ArrayPool<byte>.Shared.Return(rented);
+            if (rentedKey is not null)
+                System.Buffers.ArrayPool<byte>.Shared.Return(rentedKey);
         }
+    }
+
+    /// <summary>
+    /// Whether the <paramref name="length"/> bytes at <paramref name="address"/> run into a segment
+    /// compaction has deleted. A record that does is dead: a live record's bytes count as live in
+    /// every segment they touch, and a segment is deleted only once nothing in it is live. Compaction
+    /// asks before reading an out-of-line key, which it must hash to learn whether the record is live,
+    /// since a dead record's key may run into a segment already gone; an inline key never leaves the
+    /// record's first page, so it never needed to.
+    /// </summary>
+    private bool RunsIntoDroppedSegment(long address, long length)
+    {
+        var last = (address + length - 1) >> _segmentBits;
+        for (var segment = (address >> _segmentBits) + 1; segment <= last && segment < _segmentInfo.Count; segment++)
+        {
+            if (_segmentInfo[(int)segment].Dropped)
+                return true;
+        }
+
+        return false;
     }
 
     /// <summary>Unmaps, closes and deletes a segment's file. Returns the log bytes that gives back.</summary>
@@ -756,7 +806,7 @@ internal sealed unsafe class MelangeLogPagedKv : IPagedKv, ICompactingPagedKv
         var view = RecordView(address, pread, ref faulted);
         var header = MemoryMarshal.Read<RecordHeader>(view);
         ValidateHeader(address, header);
-        if (header.KeyLength != key.Length || !view.Slice(HeaderSize, key.Length).SequenceEqual(key))
+        if (!KeyMatches(address, view, header.KeyLength, key, pread, ref faulted))
             throw Collision(address);
 
         var value = GC.AllocateUninitializedArray<byte>(header.ValueLength);
@@ -774,7 +824,7 @@ internal sealed unsafe class MelangeLogPagedKv : IPagedKv, ICompactingPagedKv
     /// <summary>
     /// The record at <paramref name="address"/>, from its header to the end of its page: from the ring,
     /// from the segment's map, or (pread mode) as much of it as a guess-sized read brings in. Its header
-    /// and key are always included, since they never straddle a page.
+    /// is always included, and so is an inline key; an out-of-line key may run past it.
     /// </summary>
     private ReadOnlySpan<byte> RecordView(long address, bool pread, ref bool faulted)
     {
@@ -790,6 +840,49 @@ internal sealed unsafe class MelangeLogPagedKv : IPagedKv, ICompactingPagedKv
         var buffer = _scratch.Length >= length ? _scratch.AsSpan(0, length) : new byte[length];
         ReadFromFile(address, buffer);
         return buffer;
+    }
+
+    /// <summary>
+    /// Whether the record at <paramref name="address"/> holds <paramref name="key"/>. A key that is in
+    /// <paramref name="view"/>, the record's first page (every inline key is), is compared there, as it
+    /// always was; only a key that runs past it goes to <see cref="SpanningKeyMatches"/>. Inlined, so
+    /// the inline case costs what the comparison it replaced did.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool KeyMatches(long address, ReadOnlySpan<byte> view, int storedLength, ReadOnlySpan<byte> key, bool pread, ref bool faulted)
+    {
+        if (storedLength != key.Length)
+            return false;
+        if (view.Length >= HeaderSize + key.Length)
+            return view.Slice(HeaderSize, key.Length).SequenceEqual(key);
+        return SpanningKeyMatches(address, view, key, pread, ref faulted);
+    }
+
+    /// <summary>
+    /// An out-of-line key that runs past its record's first page, compared a piece at a time wherever
+    /// its pages are (ring, map or file), stopping at the first piece that differs.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool SpanningKeyMatches(long address, ReadOnlySpan<byte> view, ReadOnlySpan<byte> key, bool pread, ref bool faulted)
+    {
+        var inView = view.Length - HeaderSize;
+        if (!view[HeaderSize..].SequenceEqual(key[..inView]))
+            return false;
+
+        Span<byte> piece = stackalloc byte[1024];
+        var at = address + HeaderSize + inView;
+        var rest = key[inView..];
+        while (!rest.IsEmpty)
+        {
+            var count = Math.Min(rest.Length, piece.Length);
+            CopyOut(at, piece[..count], pread, ref faulted);
+            if (!piece[..count].SequenceEqual(rest[..count]))
+                return false;
+            at += count;
+            rest = rest[count..];
+        }
+
+        return true;
     }
 
     /// <summary>Copies the log's bytes at <paramref name="address"/> out, page by page: from the ring, or from disk.</summary>
@@ -849,7 +942,7 @@ internal sealed unsafe class MelangeLogPagedKv : IPagedKv, ICompactingPagedKv
         foreach (var address in addresses)
         {
             var header = Unsafe.ReadUnaligned<RecordHeader>(MappedPointer(address));
-            var length = (long)HeaderSize + Math.Clamp(header.KeyLength, 0, MaxKeyLength) + Math.Max(header.Capacity, 0);
+            var length = (long)HeaderSize + Math.Max(header.KeyLength, 0) + Math.Max(header.Capacity, 0);
             var firstPageEnd = (address & ~(OsPage - 1)) + OsPage;
             var end = Math.Min(address + length, (address | _segmentOffsetMask) + 1);
             if (end > firstPageEnd)
@@ -887,18 +980,13 @@ internal sealed unsafe class MelangeLogPagedKv : IPagedKv, ICompactingPagedKv
             Capacity = capacity,
             Checksum = Checksum(hash, value.Length, capacity, value),
         };
-        key.CopyTo(new Span<byte>(record + HeaderSize, key.Length));
+        if (key.Length <= InlineKeyLength)
+            key.CopyTo(new Span<byte>(record + HeaderSize, key.Length));
+        else
+            AppendSpanning(address + HeaderSize, key);
 
         // The value, page by page: only a record bigger than a page touches more than one.
-        var at = address + HeaderSize + key.Length;
-        while (!value.IsEmpty)
-        {
-            EnsurePage(at >> _pageBits);
-            var count = (int)Math.Min(value.Length, _pageSize - (at & _pageOffsetMask));
-            value[..count].CopyTo(new Span<byte>(RingPointer(at), count));
-            at += count;
-            value = value[count..];
-        }
+        AppendSpanning(address + HeaderSize + key.Length, value);
 
         // The tail moves only once the record is whole, so a header is never validated against a
         // tail that does not yet cover it.
@@ -906,6 +994,22 @@ internal sealed unsafe class MelangeLogPagedKv : IPagedKv, ICompactingPagedKv
         NoteRecordSpan(address, size);
         AddLive(address, size, +1);
         return (address, size);
+    }
+
+    /// <summary>
+    /// Writes <paramref name="bytes"/> into the ring at <paramref name="at"/>, page by page, making each
+    /// page the tail page first: a value, or an out-of-line key, that runs past its record's first page.
+    /// </summary>
+    private void AppendSpanning(long at, ReadOnlySpan<byte> bytes)
+    {
+        while (!bytes.IsEmpty)
+        {
+            EnsurePage(at >> _pageBits);
+            var count = (int)Math.Min(bytes.Length, _pageSize - (at & _pageOffsetMask));
+            bytes[..count].CopyTo(new Span<byte>(RingPointer(at), count));
+            at += count;
+            bytes = bytes[count..];
+        }
     }
 
     /// <summary>
@@ -1326,7 +1430,7 @@ internal sealed unsafe class MelangeLogPagedKv : IPagedKv, ICompactingPagedKv
 
     private void ValidateHeader(long address, in RecordHeader header)
     {
-        if (header.KeyLength is < 0 or > MaxKeyLength
+        if (header.KeyLength < 0
             || header.Capacity < 0
             || header.ValueLength < 0
             || header.ValueLength > header.Capacity
@@ -1348,18 +1452,6 @@ internal sealed unsafe class MelangeLogPagedKv : IPagedKv, ICompactingPagedKv
 
     private InvalidDataException Collision(long address) =>
         new($"melangelog: the record at {address} holds a different key with the same 128-bit hash ({_basePath}).");
-
-    public int MaxKeyBytes => MaxKeyLength;
-
-    private static void CheckKey(ReadOnlySpan<byte> key)
-    {
-        if (key.Length > MaxKeyLength)
-            throw new ArgumentException(
-                $"MelangeLog keys are at most {MaxKeyLength} bytes, and this one is {key.Length}: a row with a primary key this long " +
-                "cannot be stored on this engine. New writes are refused before the commit log; a log that already holds such a row " +
-                "(written under another engine) starts with HotStore:PagedEngine set to Faster.",
-                nameof(key));
-    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private byte* RingSlot(long page) => _ring + ((page & _ringMask) << _pageBits);

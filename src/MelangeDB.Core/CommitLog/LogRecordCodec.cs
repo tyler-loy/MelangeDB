@@ -19,6 +19,14 @@ internal static class LogRecordCodec
     public const ushort RecordFormatVersion = 2;
 
     /// <summary>
+    /// The longest encoded primary key a record can carry: an op's key length is a 16-bit field.
+    /// This is the database's key limit on every engine. The engine refuses a longer key before the
+    /// append (<c>MelangeEngine.CheckKeyLengths</c>), and the cast below is checked so a path that
+    /// skipped that refusal throws here rather than write a record whose length is truncated (#307).
+    /// </summary>
+    public const int MaxKeyBytes = ushort.MaxValue;
+
+    /// <summary>
     /// The payload buffer pool. Deliberately <b>not</b> <see cref="ArrayPool{T}.Shared"/>, and the
     /// residency test is why: a shared pool retains whatever it is handed, so one bulk load of
     /// hundred-kilobyte blobs parks megabytes of buffers outside the declared memory budget for the
@@ -67,7 +75,7 @@ internal static class LogRecordCodec
         {
             writer.WriteByte((byte)op.Kind);
             writer.WriteUInt32(op.Table.Value);
-            writer.WriteUInt16((ushort)op.Key.Length);
+            writer.WriteUInt16(checked((ushort)op.Key.Length));
             writer.WriteBytes(op.Key.Span);
             if (op.Kind != RowOpKind.Delete)
             {

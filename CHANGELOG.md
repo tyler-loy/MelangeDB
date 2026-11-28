@@ -10,6 +10,30 @@ All packages ship together at one version; there is no per-package versioning. S
 
 ## [Unreleased]
 
+### Changed
+
+- **MelangeLog holds any primary key the commit log can record (#307).** The 0.5 releases refused
+  long keys under MelangeLog, before they reached the log, and the 0.5.0 upgrade notes kept
+  deployments with them on `HotStore:PagedEngine = Faster`. MelangeLog now stores a long key across
+  pages, the way it already stored a large value; short keys keep exactly the layout and code paths
+  they had. A log that holds long keys, written under either engine, rebuilds into MelangeLog on
+  the next start, with nothing to migrate. `FasterHotStore.MaxKeyBytes` is gone with the limit it
+  reported; `IHotStore.MaxKeyBytes` stays, unlimited by default, for a custom store that has one.
+  - **Measured** (capped bake-off): short keys show no regression over six interleaved pairs. With
+    2 KiB keys MelangeLog is about three times FASTER's insert and update rate and five times its
+    read rate; with 16 KiB keys, updates run at about half FASTER's rate
+    ([plan](docs/road-to-0.6/plan-phase-32.md#measured-2026-11-28)).
+
+### Fixed
+
+- **A primary key over 65,535 bytes no longer makes the database unstartable, on any engine (#307).**
+  - **What happened:** the log records each key's length in 16 bits, and nothing checked it. A
+    longer key was acknowledged and written with its length truncated, so the record did not read
+    back, and the next start failed replaying it (`EndOfStreamException`).
+  - **Fix:** the engine refuses such a write before anything is appended, as an ordinary reducer
+    error that names the table and the limit, and the record codec throws rather than truncate.
+    65,535 bytes once encoded is the primary-key limit on every engine.
+
 ## [0.5.3] — 2026-11-28
 
 `melange inspect` arrives: read-only forensics over a data directory or a backup, answering what
