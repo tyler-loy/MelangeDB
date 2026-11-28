@@ -19,6 +19,10 @@ All packages ship together at one version; there is no per-package versioning. S
   they had. A log that holds long keys, written under either engine, rebuilds into MelangeLog on
   the next start, with nothing to migrate. `FasterHotStore.MaxKeyBytes` is gone with the limit it
   reported; `IHotStore.MaxKeyBytes` stays, unlimited by default, for a custom store that has one.
+  - **Measured** (capped bake-off): short keys show no regression over six interleaved pairs. With
+    2 KiB keys MelangeLog is about three times FASTER's insert and update rate and five times its
+    read rate; with 16 KiB keys, updates run at about half FASTER's rate
+    ([plan](docs/road-to-0.6/plan-phase-32.md#measured-2026-11-28)).
 
 ### Fixed
 

@@ -204,6 +204,38 @@ keys in the native directory and the bench's own arrays, which keeps the run ins
 `--long-key-bytes 16384` puts each key across pages (a page is 4 KiB or more); use
 `--long-key-rows 5000` with it for the same memory.
 
+## Measured (2026-11-28)
+
+The capped bake-off as above (Docker, 1 GiB, 8 CPUs, `--ops 1000000`). A = `main` at 876f12b,
+B = this branch.
+
+**Short keys: no regression.** Six interleaved pairs, three A-first and three B-first. No measure
+was worse in B in five or six of the six pairs, the bar for a regression. The medians of B/A were
+0.96–1.05 for every throughput, and each phase's spread across pairs (for example 0.88–1.09 for
+uniform updates, 0.78–1.68 for cold reads) was wider than any difference between the arms. The
+closest to a lean was rebuild, a median 4% slower in B on a 1.6–1.8 s rebuild, worse in four
+pairs. The managed heap, disk and working set were the same.
+
+**Long keys: MelangeLog now holds them, and at 2 KiB beats FASTER on every measure.** B only, both
+engines in one run, since `main`'s MelangeLog refuses these keys:
+
+| 50,000 rows, 2,048-byte keys (two runs) | FASTER | MelangeLog |
+| --- | ---: | ---: |
+| inserts (ops/s) | 43,793–49,744 | 153,657–156,632 |
+| updates (ops/s) | 48,488–52,029 | 140,068–141,270 |
+| reads (ops/s) | 69,814–76,727 | 377,186–411,045 |
+| reads p99 (us) | 117–125 | 6.73–9.76 |
+| full scan (rows/s) | 123,442–138,499 | 254,874–265,707 |
+| deletes (ops/s) | 193,708–216,915 | 268,813–312,750 |
+| managed heap after (MiB) | 178 | 99.9 |
+| disk after (MiB) | 288 | 384 |
+
+At 16 KiB (5,000 rows, one run), where each key spans four pages, MelangeLog was faster at
+inserts (17,384 against 6,533 ops/s), reads (13,003 against 10,255), scans and deletes, and
+slower at updates (3,525 against 6,217 ops/s): an update compares the whole key across its pages
+before it rewrites in place. Its disk was higher in both, from preallocated segments, as with
+short keys.
+
 ## Decisions
 
 1. *The new limit* (settled 2026-11-28): whatever the codec can encode. That is 65,535 bytes of
