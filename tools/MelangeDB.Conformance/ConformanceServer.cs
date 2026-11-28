@@ -70,6 +70,17 @@ public sealed class ConformanceServer : IAsyncDisposable
     public ulong Call(string reducer, params object?[] arguments) =>
         _app.Services.GetRequiredService<MelangeReducerHost>().Call(reducer, Caller, arguments);
 
+    /// <summary>
+    /// Calls a reducer server-side as <see cref="Writer"/>, an identity no corpus or suite
+    /// connection authenticates as: a conflated table's commits merge for a subscriber unless they
+    /// are its own (C7.4), so the conflation steps write as someone else.
+    /// </summary>
+    public ulong CallAsWriter(string reducer, params object?[] arguments) =>
+        _app.Services.GetRequiredService<MelangeReducerHost>().Call(reducer, Writer, arguments);
+
+    /// <summary>The identity <see cref="CallAsWriter"/> commits as.</summary>
+    public static Identity Writer { get; } = Identity.FromIssuerSubject(Issuer, "conformance-writer");
+
     /// <summary>The identity <see cref="Token"/> authenticates as.</summary>
     public static Identity Caller { get; } = Identity.FromIssuerSubject(Issuer, Subject);
 

@@ -23,8 +23,11 @@ public sealed class CSharpAdapter
     private readonly Lock _writeLock = new();
     private readonly ConcurrentDictionary<int, ISubscriptionHandle> _subscriptions = new();
     private readonly Dictionary<string, ITableBinding> _tables;
+    private readonly ConcurrentDictionary<int, IBufferHandle> _buffers = new();
+    private readonly AdapterClock _clock = new();
     private MelangeClient? _client;
     private int _nextSubscription;
+    private int _nextBuffer;
 
     private CSharpAdapter(TextWriter output)
     {
@@ -191,6 +194,24 @@ public sealed class CSharpAdapter
                     return new JsonObject { ["rows"] = table.Rows() };
                 }
 
+            case "bufferCreate":
+                {
+                    // C7.5: a buffer over the table's merged cache, keyed by encoded primary key, on
+                    // the adapter's own clock so the suite decides every time.
+                    var table = _tables[(string)request["table"]!];
+                    var buffer = table.CreateBuffer(TimeSpan.FromMilliseconds((double)request["delayMs"]!), _clock);
+                    var bufferId = Interlocked.Increment(ref _nextBuffer);
+                    _buffers[bufferId] = buffer;
+                    return new JsonObject { ["buffer"] = bufferId };
+                }
+
+            case "bufferClock":
+                _clock.Set((double)request["ms"]!);
+                return [];
+
+            case "bufferSample":
+                return _buffers[(int)request["buffer"]!].Sample((string)request["key"]!);
+
             case "drop":
                 Client.Abort();
                 return [];
@@ -203,6 +224,9 @@ public sealed class CSharpAdapter
                 return [];
 
             case "close":
+                foreach (var buffer in _buffers.Values)
+                    buffer.Dispose();
+                _buffers.Clear();
                 if (_client is { } open)
                 {
                     _client = null;
@@ -304,9 +328,30 @@ public sealed class CSharpAdapter
         Task UnsubscribeAsync();
     }
 
+    /// <summary>A clock the suite sets, in milliseconds: the buffer's times are exact.</summary>
+    private sealed class AdapterClock : TimeProvider
+    {
+        private long _ticks;
+
+        public double Milliseconds => Interlocked.Read(ref _ticks) / (double)TimeSpan.TicksPerMillisecond;
+
+        public void Set(double milliseconds) => Interlocked.Exchange(ref _ticks, (long)Math.Round(milliseconds * TimeSpan.TicksPerMillisecond));
+
+        public override long GetTimestamp() => Interlocked.Read(ref _ticks);
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+    }
+
+    private interface IBufferHandle : IDisposable
+    {
+        JsonObject Sample(string keyHex);
+    }
+
     private interface ITableBinding
     {
         string Name { get; }
+
+        IBufferHandle CreateBuffer(TimeSpan delay, AdapterClock clock);
 
         void Attach(ClientCacheRegistry registry, Action<JsonObject> emit);
 
@@ -336,6 +381,33 @@ public sealed class CSharpAdapter
             new Handle(await _registry!.SubscribeAsync(codec, query, parameters).ConfigureAwait(false));
 
         public JsonArray Rows() => [.. _cache!.Rows.Select(row => (JsonNode)Render(row))];
+
+        public IBufferHandle CreateBuffer(TimeSpan delay, AdapterClock clock)
+        {
+            var created = clock.Milliseconds;
+            var buffer = new InterpolationBuffer<string, TRow>(delay, clock);
+            var feed = buffer.FeedFrom(_cache!, row => CorpusJson.Hex(codec.EncodePrimaryKey(row)));
+            return new Buffer(this, buffer, feed, created);
+        }
+
+        private sealed class Buffer(TableBinding<TRow> table, InterpolationBuffer<string, TRow> buffer, IDisposable feed, double createdMs) : IBufferHandle
+        {
+            public JsonObject Sample(string keyHex)
+            {
+                if (!buffer.TrySample(keyHex, out var sample))
+                    return new JsonObject { ["present"] = false };
+                return new JsonObject
+                {
+                    ["present"] = true,
+                    ["from"] = new JsonObject { ["row"] = table.Render(sample.From.Row), ["at"] = createdMs + sample.From.At.TotalMilliseconds },
+                    ["to"] = new JsonObject { ["row"] = table.Render(sample.To.Row), ["at"] = createdMs + sample.To.At.TotalMilliseconds },
+                    ["renderTime"] = createdMs + sample.RenderTime.TotalMilliseconds,
+                    ["fraction"] = sample.Fraction,
+                };
+            }
+
+            public void Dispose() => feed.Dispose();
+        }
 
         /// <summary>A typed row in the corpus's canonical form, column by column in descriptor order.</summary>
         private JsonObject Render(TRow row)
