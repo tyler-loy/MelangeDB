@@ -292,6 +292,13 @@ jobs:
             --api-key '${{ secrets.GITHUB_TOKEN }}' \
             --skip-duplicate
 
+  # The rolling-upgrade compatibility suite (docs/RELEASING.md, "The upgrade window"), on a
+  # published release only: `publish` needs it, so a release outside the window never publishes.
+  # The same workflow runs nightly on its own schedule; pull requests and pushes never run it.
+  compat:
+    if: github.event_name == 'release'
+    uses: ./.github/workflows/compat.yml
+
   # Publishes to nuget.org. Triggered only by *publishing a GitHub Release* — a pushed tag alone
   # does nothing — and gated a second time behind the `release` environment's required reviewer.
   # Runs only after the test job above is green, so a broken release never publishes.
@@ -302,7 +309,7 @@ jobs:
   # is updated to match. If the policy also names an Environment, it must equal `release` below.
   publish:
     if: github.event_name == 'release'
-    needs: [test, typescript, paged-store, paged-store-musl]
+    needs: [test, typescript, paged-store, paged-store-musl, compat]
     runs-on: ubuntu-latest
     environment: release
     permissions:

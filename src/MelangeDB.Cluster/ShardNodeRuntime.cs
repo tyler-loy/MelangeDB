@@ -195,6 +195,12 @@ internal sealed partial class ShardNodeRuntime : IDisposable
     /// </summary>
     internal Action? BeforeReplicaSlice { get; set; }
 
+    /// <summary>
+    /// Test hook: drops the hub link the way a network fault would, and the node reconnects as it
+    /// always does, its shards still open. A hub restart looks the same from here.
+    /// </summary>
+    internal void DropHubLink() => _link?.Dispose();
+
     /// <summary>Test hook: the estimated bytes per border-reset part this node's publishers send, so a test band splits.</summary>
     internal int BorderResetPartBytes { get; set; } = BorderPublisher.DefaultResetPartBytes;
 
@@ -516,6 +522,17 @@ internal sealed partial class ShardNodeRuntime : IDisposable
             link.SendsBinary = auth.LinkFormat >= LinkCodec.BinaryFormat;
 
             _link = link;
+
+            // A new link has no Replicated stream yet: the hub runs one per subscribed link, and
+            // the last one ended with the link it served. The subscription mark is this node's
+            // record of what it asked the old link for, so it starts over here, or a node whose
+            // shards stayed open across the reconnect (a hub restart, a dropped link) never asks
+            // again and its Replicated tables stop following the hub until its shard set changes.
+            lock (_shardsLock)
+            {
+                _replicaSubscribedFrom = ulong.MaxValue;
+            }
+
             AdoptHubTimeout(auth.FailureTimeoutMs);
             RenewLease(authSent);
             StartPinger(link, ct);

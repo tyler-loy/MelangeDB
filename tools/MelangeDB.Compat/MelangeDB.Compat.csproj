@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <Description>The rolling-upgrade compatibility suite: runs the previous release's published packages and the current build in one cluster, upgrades it one process at a time, hub first and nodes first, and checks what a rolling upgrade can break. Runs nightly and before a release publishes, never per PR. See docs/road-to-0.6/plan-phase-35.md.</Description>
+  </PropertyGroup>
+
+  <!-- No MelangeDB reference on purpose: the driver only orchestrates processes. Every MelangeDB
+       it talks to runs in a process of its own, built from one version or the other. -->
+  <ItemGroup>
+    <Compile Include="..\MelangeDB.Compat.Host\CompatTokens.cs" Link="CompatTokens.cs" />
+  </ItemGroup>
+
+</Project>

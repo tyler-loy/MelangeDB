@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <Description>One MelangeDB cluster process, hub or shard node, for the rolling-upgrade compatibility suite (tools/MelangeDB.Compat). Built from this repository by default, or from a published release's packages with -p:MelangeVersion=X.Y.Z. See docs/road-to-0.6/plan-phase-35.md.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <!-- The current build: this repository's projects. This is the variant the solution builds. -->
+  <ItemGroup Condition="'$(MelangeVersion)' == ''">
+    <ProjectReference Include="..\..\src\MelangeDB.Cluster\MelangeDB.Cluster.csproj" />
+    <ProjectReference Include="..\..\src\MelangeDB.CodeGen\MelangeDB.CodeGen.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+  <!-- A published release, exactly as a consumer restores it from nuget.org. The same source
+       compiles against both, so the two sides differ only in what MelangeDB they run. -->
+  <ItemGroup Condition="'$(MelangeVersion)' != ''">
+    <PackageReference Include="MelangeDB.Cluster" Version="[$(MelangeVersion)]" />
+    <PackageReference Include="MelangeDB.CodeGen" Version="[$(MelangeVersion)]" PrivateAssets="all" />
+  </ItemGroup>
+
+</Project>

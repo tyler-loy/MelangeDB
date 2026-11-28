@@ -36,6 +36,43 @@ MelangeLog, as every start already did.
   `HotStore:Path`) are deleted at the first start, with EventId 1521. They were never read.
 - **A cluster** upgrades node by node; remove `HotStore:PagedEngine = Faster` from a node's
   configuration before upgrading it.
+- **From 0.5.x, upgrade the shard nodes before the hub, or move each 0.5.x node's shards once after
+  the hub restarts.** A 0.5.x node does not subscribe to the hub's Replicated tables again when its
+  hub link is replaced (see Fixed), so after the hub restarts, its shards keep serving with
+  Replicated tables frozen at the restart until the node's shard set changes: a drain onto or off
+  it, a restart of the node, or a new shard. Upgrading the nodes first avoids it, since this
+  release's nodes re-subscribe. This narrows the [upgrade window](docs/RELEASING.md#the-upgrade-window)
+  for this release only; the compatibility suite checks it in exactly that configuration.
+- **A rollback to 0.5.x after storing a primary key over about 1 KiB** needs
+  `HotStore:PagedEngine = Faster` put back on the 0.5.x nodes (this release refuses that setting,
+  so it goes back with the 0.5.x build), because 0.5.x's MelangeLog refuses such a key when it
+  rebuilds a shard from its log (#307). Otherwise a rollback inside the window works: the
+  compatibility suite rolls a node and then the hub back to 0.5.3 over what this release wrote.
+
+### Added
+
+- **Rolling upgrades are a tested contract** (road-to-0.6 phase 35). The 0.5.0 notes said mixed-version
+  clusters keep working; now a compatibility suite proves it, and the window it proves is written down
+  in [docs/RELEASING.md](docs/RELEASING.md#the-upgrade-window): a cluster may run two adjacent minor
+  versions at once in either order, and a client may be up to two minors behind the server.
+  - **What runs:** `tools/MelangeDB.Compat` starts a hub and two shard nodes as separate processes,
+    each built either from the previous release's packages restored from nuget.org (0.5.3) or from
+    this repository, and upgrades them one at a time, hub first and nodes first, then rolls back.
+    0.5.3 C# and TypeScript clients and the current C# client stay connected throughout.
+  - **What it checks after every step:** ownership, fencing tokens and AutoInc originators;
+    binary node-link frames negotiated, read off the wire; handoffs both ways between an old and a
+    new shard; border batches; Replicated tables; domain events; client caches; and every host's
+    log. A backup taken mid-upgrade is restored and booted by the other version. Clients 0.5.3 and
+    0.4.1 of both runtimes run against the upgraded cluster.
+  - **Where it runs:** nightly and before a release publishes (`.github/workflows/compat.yml`;
+    `publish` waits for it), never per PR. Locally:
+    `dotnet run --project tools/MelangeDB.Compat -c Release`. The previous release and the client
+    window are pinned in `tools/MelangeDB.Compat/Versions.props`, which the post-release bump moves.
+  - **What it found against 0.5.3:** the Replicated-table bug under Fixed, which is in 0.5.3 too and
+    shows on any hub restart, mixed or not; everything else crossed the versions in both orders.
+    Every 0.5.x node negotiates binary node-link frames, so phase 34 can drop the JSON-only path
+    without leaving a node in the window behind
+    ([plan](docs/road-to-0.6/plan-phase-35.md#results-against-053)).
 
 ### Removed
 
@@ -98,6 +135,15 @@ MelangeLog, as every start already did.
   - **Fix:** the engine refuses such a write before anything is appended, as an ordinary reducer
     error that names the table and the limit, and the record codec throws rather than truncate.
     65,535 bytes once encoded is the primary-key limit on every engine.
+- **A shard node stopped receiving Replicated-table writes after its hub link was replaced.**
+  - **What happened:** the hub runs one Replicated stream per node link, and it ends with the link.
+    A node remembered what it had subscribed from across links, so on a new link (a hub restart, or
+    a dropped link that reconnected) it never subscribed again. Its shards kept serving, and their
+    Replicated tables stopped changing until the node's shard set did. Found by the new
+    compatibility suite at its first hub restart; 0.5.3 does the same with no other version present.
+  - **Fix:** a node starts its subscription over on every new hub link, as the hub already expected
+    ("a reconnecting node re-subscribes from its persisted cursor"). 0.5.x nodes still behave the old
+    way; see Upgrading.
 
 ## [0.5.3] — 2026-11-28
 

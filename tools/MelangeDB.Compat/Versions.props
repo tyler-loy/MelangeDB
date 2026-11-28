@@ -1,0 +1,21 @@
+<Project>
+
+  <!--
+    The rolling-upgrade window the compatibility suite proves (road-to-0.6 phase 35; the window
+    itself is written down in docs/RELEASING.md, "The upgrade window"). This file is the one place
+    the versions are pinned: tools/MelangeDB.Compat reads it, and the post-release bump updates it
+    (docs/RELEASING.md, "Cutting a release", step 5, which gives the rule for both lists).
+  -->
+  <PropertyGroup>
+    <!-- Every release the one in development may share a cluster with, restored from nuget.org: the
+         newest patch of its own minor once that has shipped, and of the minor before. The suite runs
+         both upgrade orders against each, separated by semicolons. -->
+    <MelangeCompatPrevious>0.5.3</MelangeCompatPrevious>
+
+    <!-- The clients the current server must still serve, from nuget.org (MelangeDB.Client) and npm
+         (@melangedb/client): the newest patch of the release in development's own minor once that
+         has shipped, and of the two minors before it. -->
+    <MelangeCompatClients>0.5.3;0.4.1</MelangeCompatClients>
+  </PropertyGroup>
+
+</Project>
