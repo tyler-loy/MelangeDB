@@ -212,6 +212,13 @@ internal static class ClientEmitter
         builder.AppendLine($"            _cache = caches.GetOrAdd({table.TypeName}RowCodec.Instance);");
         builder.AppendLine("        }");
         builder.AppendLine();
+        builder.AppendLine("        /// <summary>");
+        builder.AppendLine("        /// Whether the server conflates this table (the manifest's <c>conflate</c>): a frame may carry");
+        builder.AppendLine("        /// several commits' net effect on its rows, each row as of the frame's LSN, rather than one frame");
+        builder.AppendLine("        /// per commit. Smooth such rows with an <c>InterpolationBuffer</c>.");
+        builder.AppendLine("        /// </summary>");
+        builder.AppendLine($"        public bool Conflated => {(table.Conflate ? "true" : "false")};");
+        builder.AppendLine();
         builder.AppendLine("        /// <summary>The merged cache under this handle, for advanced use.</summary>");
         builder.AppendLine($"        public global::MelangeDB.Client.ClientCache<{table.TypeName}> Cache => _cache;");
         builder.AppendLine();

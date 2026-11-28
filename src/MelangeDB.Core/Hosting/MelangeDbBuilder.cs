@@ -133,6 +133,20 @@ public sealed class MelangeDbBuilder
         return this;
     }
 
+    /// <summary>
+    /// Marks an already-registered table conflated without its attribute: the load tool's A/B
+    /// switch (road-to-0.6 phase 37), so one build measures both arms. Not product API; the schema
+    /// attribute is how a table declares conflation.
+    /// </summary>
+    internal MelangeDbBuilder ConflateTableForMeasurement(string tableName)
+    {
+        var index = _tables.FindIndex(table => string.Equals(table.Name, tableName, StringComparison.Ordinal));
+        if (index < 0)
+            throw new InvalidOperationException($"No table named '{tableName}' is registered.");
+        _tables[index] = _tables[index].WithConflate(true);
+        return this;
+    }
+
     private static IMelangeModel ModelOf(Assembly assembly)
     {
         var attribute = assembly.GetCustomAttribute<MelangeGeneratedModelAttribute>()

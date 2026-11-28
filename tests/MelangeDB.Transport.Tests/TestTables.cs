@@ -48,6 +48,22 @@ public partial struct EditedChunk
     public ulong Visits;
 }
 
+/// <summary>
+/// Position-shaped and conflated (road-to-0.6 phase 37): a subscriber that is behind receives each
+/// row's newest state, composed, rather than every move.
+/// </summary>
+[Table(Public = true, Conflate = true)]
+public partial struct Mover
+{
+    [PrimaryKey]
+    public long Id;
+
+    [Index]
+    public int Zone;
+
+    public int X;
+}
+
 /// <summary>Player-shaped: identity-keyed with an equality-indexed room.</summary>
 [Table(Public = true)]
 public partial struct PlayerState
@@ -325,6 +341,28 @@ public sealed class TransportReducers(ClaimsProbe claims)
 
     [Reducer]
     public void DeleteChunk(ReducerContext ctx, long id) => ctx.Db.Chunk.Id.Delete(id);
+
+    /// <summary>Inserts or moves a <see cref="Mover"/>: the conflated table's writes.</summary>
+    [Reducer]
+    public void PutMover(ReducerContext ctx, long id, int zone, int x)
+    {
+        var mover = new Mover { Id = id, Zone = zone, X = x };
+        if (ctx.Db.Mover.Id.Find(id) is not null)
+            ctx.Db.Mover.Update(mover);
+        else
+            ctx.Db.Mover.Insert(mover);
+    }
+
+    [Reducer]
+    public void DeleteMover(ReducerContext ctx, long id) => ctx.Db.Mover.Id.Delete(id);
+
+    /// <summary>One transaction touching the conflated table and a non-conflated one.</summary>
+    [Reducer]
+    public void PutMoverAndChunk(ReducerContext ctx, long id, int zone, int x, long chunkId)
+    {
+        PutMover(ctx, id, zone, x);
+        SetChunk(ctx, chunkId, x, [(byte)x]);
+    }
 
     /// <summary>Writes the counter and the flag together, the way a caller carrying both must.</summary>
     [Reducer]

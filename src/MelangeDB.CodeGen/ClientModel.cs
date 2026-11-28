@@ -22,7 +22,8 @@ internal sealed record ClientEnumModel(
 internal sealed record ClientTableModel(
     string TableName,
     string TypeName,
-    EquatableArray<ClientColumnModel> Columns)
+    EquatableArray<ClientColumnModel> Columns,
+    bool Conflate = false)
 {
     public ClientColumnModel PrimaryKey => Columns.Items.First(static c => c.IsPrimaryKey);
 }

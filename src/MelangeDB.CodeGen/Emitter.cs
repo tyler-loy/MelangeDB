@@ -196,7 +196,17 @@ internal static partial class Emitter
         builder.AppendLine($"                shardBy: {(table.ShardBy is null ? "null" : Literal(table.ShardBy))},");
         builder.AppendLine($"                scheduled: {(table.Scheduled is null ? "null" : Literal(table.Scheduled))},");
         builder.AppendLine("                codec: Instance,");
-        builder.AppendLine($"                keepKeys: {(table.KeepKeys ? "true" : "false")});");
+        // Emitted only when set, so a module that conflates nothing generates exactly what it did.
+        if (table.Conflate)
+        {
+            builder.AppendLine($"                keepKeys: {(table.KeepKeys ? "true" : "false")},");
+            builder.AppendLine("                conflate: true);");
+        }
+        else
+        {
+            builder.AppendLine($"                keepKeys: {(table.KeepKeys ? "true" : "false")});");
+        }
+
         builder.AppendLine();
     }
 

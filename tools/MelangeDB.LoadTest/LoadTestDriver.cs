@@ -202,6 +202,12 @@ internal static class LoadTestDriver
         output.WriteLine($"Delta traffic:   {metrics.DeltaRows / seconds:F0} rows/s aggregate " +
             $"({metrics.DeltaRows / seconds / options.Players:F1} rows/client/s); " +
             $"{bytes / seconds / 1024:F1} KiB/s aggregate ({bytes / seconds / options.Players:F0} B/client/s)");
+        long? conflated = measuredStats is not null && finalStats is not null ? finalStats.ConflatedRows - measuredStats.ConflatedRows : null;
+        if (conflated is { } composed)
+        {
+            output.WriteLine(Invariant(
+                $"Conflation:      {composed / seconds:F0} rows/s composed away before sending ({composed / seconds / options.Players:F1} rows/client/s)"));
+        }
         output.WriteLine(finalStats is null
             ? "Server process:  unreachable — memory not measured (drive the serve host locally or scrape its console)"
             : $"Server process:  working set {finalStats.WorkingSetBytes / (1024 * 1024)} MiB, GC heap " +
@@ -309,6 +315,7 @@ internal static class LoadTestDriver
             Invariant($"handoffs_aborted={handoffsAborted?.ToString(CultureInfo.InvariantCulture) ?? "unavailable"} ") +
             Invariant($"delta_rows_per_s={metrics.DeltaRows / seconds:F0} delta_bytes_per_s={bytes / seconds:F0} ") +
             Invariant($"disconnects={metrics.Disconnects} inconsistencies={metrics.InconsistencyCount}") +
+            (conflated is { } away ? Invariant($" conflated_rows_per_s={away / seconds:F0}") : string.Empty) +
             (options.AoiRadius is { } aoi ? Invariant($" aoi_radius={aoi} rescopes={metrics.Rescopes}") : string.Empty) +
             (finalStats is { } gc ? Invariant($" server_gc={(gc.ServerGc ? 1 : 0)}") : string.Empty) +
             (finalStats is { } live

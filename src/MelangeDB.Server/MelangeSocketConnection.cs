@@ -39,6 +39,7 @@ internal sealed class MelangeSocketConnection : IDeltaSink
     private bool _slotReserved;
     private long _bufferedDeltaBytes;
     private bool _resumeBuffering;
+    private ConflatedDelta? _openDelta; // Under the engine's write lock: the queue's tail while it may still merge (phase 37).
     private byte[]? _heldDelta; // Sender-loop only: a delta held back behind a fresh stream's first chunk.
     private long _lastReceivedTicks;
     private uint _nextPingId;
@@ -213,10 +214,29 @@ internal sealed class MelangeSocketConnection : IDeltaSink
     /// </summary>
     public void EnqueueDeltaQuietly(TransactionUpdateFrame frame) => QueueDelta(frame);
 
+    /// <summary>
+    /// A commit carrying a conflated table's ops (road-to-0.6 phase 37). It may merge into the
+    /// queue's open tail, unless it is this connection's own client's commit: a reducer's own
+    /// result is never conflated away, so that frame closes the tail and goes out as computed, at
+    /// its own LSN. See docs/road-to-0.6/plan-phase-37.md.
+    /// </summary>
+    public void EnqueueCommitQuietly(TransactionUpdateFrame frame, Identity caller) =>
+        QueueDelta(frame, mayMerge: caller != Caller && ConflatedDelta.IsMergeable(frame));
+
     public void Wake() => _sendSignal.Release();
 
-    /// <summary>Queues a delta, or applies backpressure; true when the sender has a new frame to send.</summary>
-    private bool QueueDelta(TransactionUpdateFrame frame)
+    /// <summary>
+    /// Queues a delta, or applies backpressure; true when the sender has a new frame to send.
+    /// <para>
+    /// Conflation (road-to-0.6 phase 37): a frame of only conflated subscriptions' ops merges into
+    /// the newest queued entry while the send loop has not taken it, and otherwise opens a new
+    /// entry that later ones may merge into. Any other frame closes the open entry first, so a
+    /// non-conflated table's frames, the caller's own commits and re-scope diffs are queued exactly
+    /// as they always were. The ledger is credited by the merge's change in length, which can be
+    /// negative, and the backpressure verdict is taken here, under the lock, either way.
+    /// </para>
+    /// </summary>
+    private bool QueueDelta(TransactionUpdateFrame frame, bool mayMerge = false)
     {
         if (_resumeBuffering)
         {
@@ -224,25 +244,65 @@ internal sealed class MelangeSocketConnection : IDeltaSink
             return false;
         }
 
+        var limits = _transport.Options.Subscriptions;
+        if (!mayMerge)
+        {
+            _openDelta = null;
+        }
+        else if (_openDelta is { } open && open.TryMerge(frame, out var change, RecordComposedAway))
+        {
+            var merged = Interlocked.Add(ref _bufferedDeltaBytes, change);
+            if (merged > limits.MaxBufferedBytes && limits.BackpressurePolicy != BackpressurePolicy.Buffer)
+                ApplyBackpressure(limits.BackpressurePolicy);
+
+            // The entry was already queued; its sender's wake-up is the fan-out's, as for any frame.
+            return false;
+        }
+
         var length = _serializer.Measure(frame);
         var buffered = Interlocked.Add(ref _bufferedDeltaBytes, length);
-        var limits = _transport.Options.Subscriptions;
         if (buffered > limits.MaxBufferedBytes && limits.BackpressurePolicy != BackpressurePolicy.Buffer)
         {
             ApplyBackpressure(limits.BackpressurePolicy);
             return false;
         }
 
-        _delta.Enqueue(new PendingDelta(frame, length));
+        if (mayMerge)
+        {
+            var entry = new ConflatedDelta(frame, length);
+            _openDelta = entry;
+            _delta.Enqueue(new PendingDelta(frame, length, entry));
+        }
+        else
+        {
+            _delta.Enqueue(new PendingDelta(frame, length));
+        }
+
         return true;
     }
+
+    /// <summary>Counts the ops a merge composed away, by table. Under the engine's write lock.</summary>
+    private void RecordComposedAway(uint subscriptionId, int rows)
+    {
+        if (_transport.Telemetry is { } telemetry && _subscriptions.TryGetValue(subscriptionId, out var subscription))
+            telemetry.RecordConflatedRows(subscription.Schema.Name, rows);
+    }
+
+    /// <summary>
+    /// Closes the open conflation entry: later commits start a new one. Called under the engine's
+    /// write lock whenever this connection's subscription set changes, so that inside one entry a
+    /// subscription id names one registration and an entry's LSN never crosses an anchor.
+    /// </summary>
+    private void CloseOpenDelta() => _openDelta = null;
 
     /// <summary>
     /// A queued delta: the frame as computed under the engine's write lock, plus the exact number
     /// of bytes it will occupy once the sender encodes it. The length rides along because the
     /// backpressure ledger is debited on dequeue and must be debited by what it was credited.
+    /// <see cref="Conflated"/> is set when the entry may still merge later commits; the sender then
+    /// takes the frame and its length from it instead.
     /// </summary>
-    private readonly record struct PendingDelta(TransactionUpdateFrame Frame, int Length);
+    private readonly record struct PendingDelta(TransactionUpdateFrame Frame, int Length, ConflatedDelta? Conflated = null);
 
     /// <summary>
     /// Queues a delta and credits the backpressure ledger, without encoding it. The resume paths
@@ -251,6 +311,7 @@ internal sealed class MelangeSocketConnection : IDeltaSink
     /// </summary>
     private void EnqueueMeasured(TransactionUpdateFrame frame)
     {
+        _openDelta = null;
         var length = _serializer.Measure(frame);
         Interlocked.Add(ref _bufferedDeltaBytes, length);
         _delta.Enqueue(new PendingDelta(frame, length));
@@ -279,6 +340,7 @@ internal sealed class MelangeSocketConnection : IDeltaSink
         }
 
         _resumeBuffer.Clear();
+        _openDelta = null;
         Interlocked.Exchange(ref _bufferedDeltaBytes, 0);
         UnregisterAllSubscriptionsUnderLock();
         EnqueuePriority(new ErrorFrame(
@@ -661,6 +723,7 @@ internal sealed class MelangeSocketConnection : IDeltaSink
                 // synthetic rather than commit-tied, so it carries LSN 0, which a client applies
                 // unconditionally instead of judging against its anchor.
                 var started = Stopwatch.GetTimestamp();
+                CloseOpenDelta();
                 var ops = _transport.Subscriptions.Rescope(existing, query, limits);
                 if (ops.Count > 0)
                     EnqueueDelta(new TransactionUpdateFrame(0, [new SubscriptionUpdate(existing.Id, ops)]) { Channel = MelangeChannels.Data });
@@ -685,6 +748,7 @@ internal sealed class MelangeSocketConnection : IDeltaSink
             {
                 var registered = _transport.Subscriptions.Register(
                     this, subscribe.SubscriptionId, query, limits, head, computeInitialSet: true, _transport.Policies, _policyContext);
+                CloseOpenDelta();
                 _subscriptions[subscribe.SubscriptionId] = registered.Subscription;
 
                 // The bulk stream is listed under the same lock hold as the registration, so any
@@ -764,6 +828,7 @@ internal sealed class MelangeSocketConnection : IDeltaSink
 
                 var current = subscriptions.CatchUpInitialSet(subscription, limits, collected, recorded, head);
                 subscriptions.Add(subscription);
+                CloseOpenDelta();
                 _subscriptions[subscriptionId] = subscription;
 
                 // Listed under the registration's lock hold, as on the locked path: the sender's
@@ -800,6 +865,7 @@ internal sealed class MelangeSocketConnection : IDeltaSink
         {
             if (_subscriptions.Remove(unsubscribe.SubscriptionId, out var subscription))
                 _transport.Subscriptions.Unregister(subscription);
+            CloseOpenDelta();
         });
         lock (_bulk)
         {
@@ -864,6 +930,7 @@ internal sealed class MelangeSocketConnection : IDeltaSink
             engine.ReadConsistent(head =>
             {
                 resumeHead = head;
+                CloseOpenDelta();
                 _resumeBuffering = true;
                 foreach (var request in resume.Subscriptions)
                 {
@@ -1050,8 +1117,12 @@ internal sealed class MelangeSocketConnection : IDeltaSink
         if (_priority.TryDequeue(out bytes!))
             return true;
         var delta = _heldDelta;
-        if (delta is null && _delta.TryDequeue(out var queued))
+        if (delta is null && !_delta.IsEmpty && !DeltaLaneHold.IsHeld(this) && _delta.TryDequeue(out var queued))
         {
+            // An entry that could still merge is closed now (road-to-0.6 phase 37): its frame and
+            // length are final from here, so the LSN the durability gate waits on is the one sent.
+            var (frame, length) = queued.Conflated is { } open ? open.Take() : (queued.Frame, queued.Length);
+
             // The durability gate (road-to-0.2 phase 17): fan-out enqueued this frame under the
             // write lock, possibly before its record's group fsync completed, and a client must
             // never apply an LSN a crash could untell — recovery truncates the torn tail without
@@ -1059,13 +1130,13 @@ internal sealed class MelangeSocketConnection : IDeltaSink
             // on the untold record would then silently diverge. The wait is bounded by one flush:
             // the record's own committer is parked on the same fsync. Synthetic re-scope frames
             // carry LSN 0 and gate on nothing.
-            if (queued.Frame.Lsn > 0)
-                _transport.Engine.Log.WaitDurable(queued.Frame.Lsn);
+            if (frame.Lsn > 0)
+                _transport.Engine.Log.WaitDurable(frame.Lsn);
 
             // The encode the engine thread did not do. Off the lock, on the connection that
             // actually wants these bytes.
-            Interlocked.Add(ref _bufferedDeltaBytes, -queued.Length);
-            delta = _serializer.Serialize(queued.Frame);
+            Interlocked.Add(ref _bufferedDeltaBytes, -length);
+            delta = _serializer.Serialize(frame);
         }
 
         if (delta is not null)
@@ -1146,6 +1217,7 @@ internal sealed class MelangeSocketConnection : IDeltaSink
 
     private void UnregisterAllSubscriptionsUnderLock()
     {
+        _openDelta = null;
         foreach (var subscription in _subscriptions.Values)
             _transport.Subscriptions.Unregister(subscription);
         _subscriptions.Clear();

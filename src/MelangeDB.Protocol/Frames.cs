@@ -265,6 +265,13 @@ public sealed record SubscriptionUpdate(uint SubscriptionId, IReadOnlyList<WireR
     /// server share it without a protocol change.
     /// </summary>
     internal ReadOnlyMemory<byte> EncodedOps { get; init; }
+
+    /// <summary>
+    /// Whether these ops are for a subscription on a conflated table (road-to-0.6 phase 37), which
+    /// a connection may merge with the same subscription's pending ops before sending. Server-side
+    /// bookkeeping only: never on the wire, so a conflated frame's bytes are an ordinary frame's.
+    /// </summary>
+    internal bool Conflated { get; init; }
 }
 
 /// <summary>

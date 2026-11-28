@@ -172,6 +172,7 @@ public static class LoadTestTool
                "--row-bytes", options.RowBytes.ToString(CultureInfo.InvariantCulture)]
             : Array.Empty<string>()),
         .. (options.LockSplit ? ["--lock-split"] : Array.Empty<string>()),
+        .. (options.ConflatePositions ? ["--conflate-positions"] : Array.Empty<string>()),
         .. (options.HeartbeatMs is { } heartbeat ? ["--heartbeat-ms", heartbeat.ToString(CultureInfo.InvariantCulture)] : Array.Empty<string>()),
         .. (options.FailureTimeoutMs is { } timeout ? ["--failure-timeout-ms", timeout.ToString(CultureInfo.InvariantCulture)] : Array.Empty<string>()),
     ];

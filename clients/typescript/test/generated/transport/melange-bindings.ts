@@ -24,7 +24,7 @@ import {
 } from "@melangedb/client";
 
 /** The schema these bindings were generated from: compare it to the server's to see drift. */
-export const schemaHash = "7b13f9862ca01eccca496ceda85f8a59c0e058a353ceccb52cd84af20b3497f8";
+export const schemaHash = "4d18b9ea65997ef01bedb536e813660a9ae968e9affc5f40b3a1a20d5743d311";
 export const moduleName = "MelangeDB.Transport.Tests";
 
 export const ContainerKind = {
@@ -685,6 +685,122 @@ export class InventoryItemOwnerIdAccessor {
   }
 }
 
+/** One row of table 'Mover', as the wire carries it to clients. */
+export interface Mover {
+  Id: bigint;
+  Zone: number;
+  X: number;
+}
+
+export const MoverCodec: TableCodec<Mover> = {
+  tableName: "Mover",
+  conflated: true,
+  columns: [
+    ["Id", ColumnKind.Int64],
+    ["Zone", ColumnKind.Int32],
+    ["X", ColumnKind.Int32],
+  ],
+  create: (values: Readonly<Record<string, ColumnValue>>) => ({
+    Id: values["Id"] as bigint,
+    Zone: values["Zone"] as number,
+    X: values["X"] as number,
+  }),
+  encodeKey: (row: Mover) => encodeKey(ColumnKind.Int64, row.Id),
+};
+
+/** Typed access to the 'Mover' merged cache: rows, events, lookups, subscriptions. */
+export class MoverTable {
+  readonly cache: TableCache<Mover>;
+  readonly Id: MoverIdAccessor;
+  readonly Zone: MoverZoneAccessor;
+
+  constructor(private readonly caches: TableCaches) {
+    this.cache = caches.getOrAdd(MoverCodec);
+    this.Id = new MoverIdAccessor(caches, this.cache);
+    this.Zone = new MoverZoneAccessor(caches, this.cache);
+  }
+
+  /** Rows the client's subscriptions cover, not the table's. */
+  get count(): number {
+    return this.cache.count;
+  }
+
+  rows(): Mover[] {
+    return this.cache.rows();
+  }
+
+  onInsert(listener: (row: Mover) => void): () => void {
+    return this.cache.onInsert(listener);
+  }
+
+  onUpdate(listener: (previous: Mover, current: Mover) => void): () => void {
+    return this.cache.onUpdate(listener);
+  }
+
+  onDelete(listener: (row: Mover) => void): () => void {
+    return this.cache.onDelete(listener);
+  }
+
+  subscribeAll(): Promise<TypedSubscription<Mover>> {
+    return this.caches.subscribe(MoverCodec, "SELECT * FROM Mover");
+  }
+}
+
+export class MoverIdAccessor {
+  constructor(private readonly caches: TableCaches, private readonly cache: TableCache<Mover>) {}
+
+  /** The cached row with this primary key, found by encoded key. */
+  find(value: bigint): Mover | undefined {
+    return this.cache.findByKey(encodeKey(ColumnKind.Int64, value));
+  }
+
+  subscribe(value: bigint): Promise<TypedSubscription<Mover>> {
+    return this.caches.subscribe(MoverCodec, "SELECT * FROM Mover WHERE Id = :p", { p: value as Parameters[string] });
+  }
+
+  rescope(subscription: TypedSubscription<Mover>, value: bigint): Promise<void> {
+    return subscription.rescope({ p: value as Parameters[string] });
+  }
+
+  subscribeRange(low: bigint, high: bigint): Promise<TypedSubscription<Mover>> {
+    return this.caches.subscribe(MoverCodec, "SELECT * FROM Mover WHERE Id BETWEEN :lo AND :hi", { lo: low as Parameters[string], hi: high as Parameters[string] });
+  }
+
+  rescopeRange(subscription: TypedSubscription<Mover>, low: bigint, high: bigint): Promise<void> {
+    return subscription.rescope({ lo: low as Parameters[string], hi: high as Parameters[string] });
+  }
+}
+
+export class MoverZoneAccessor {
+  constructor(private readonly caches: TableCaches, private readonly cache: TableCache<Mover>) {}
+
+  /** Cached rows whose value is in [low, high] (one value when high is left off), by key order. */
+  filter(low: number, high: number = low): Mover[] {
+    const lowKey = encodeKey(ColumnKind.Int32, low);
+    const highKey = encodeKey(ColumnKind.Int32, high);
+    return this.cache.rows().filter((row) => {
+      const candidate = encodeKey(ColumnKind.Int32, row.Zone);
+      return compareBytes(candidate, lowKey) >= 0 && compareBytes(candidate, highKey) <= 0;
+    });
+  }
+
+  subscribe(value: number): Promise<TypedSubscription<Mover>> {
+    return this.caches.subscribe(MoverCodec, "SELECT * FROM Mover WHERE Zone = :p", { p: value as Parameters[string] });
+  }
+
+  rescope(subscription: TypedSubscription<Mover>, value: number): Promise<void> {
+    return subscription.rescope({ p: value as Parameters[string] });
+  }
+
+  subscribeRange(low: number, high: number): Promise<TypedSubscription<Mover>> {
+    return this.caches.subscribe(MoverCodec, "SELECT * FROM Mover WHERE Zone BETWEEN :lo AND :hi", { lo: low as Parameters[string], hi: high as Parameters[string] });
+  }
+
+  rescopeRange(subscription: TypedSubscription<Mover>, low: number, high: number): Promise<void> {
+    return subscription.rescope({ lo: low as Parameters[string], hi: high as Parameters[string] });
+  }
+}
+
 /** One row of table 'PlayerState', as the wire carries it to clients. */
 export interface PlayerState {
   Id: Identity;
@@ -951,6 +1067,7 @@ export class MelangeDbView {
   readonly Creature: CreatureTable;
   readonly EditedChunk: EditedChunkTable;
   readonly InventoryItem: InventoryItemTable;
+  readonly Mover: MoverTable;
   readonly PlayerState: PlayerStateTable;
   readonly Skill: SkillTable;
 
@@ -960,6 +1077,7 @@ export class MelangeDbView {
     this.Creature = new CreatureTable(caches);
     this.EditedChunk = new EditedChunkTable(caches);
     this.InventoryItem = new InventoryItemTable(caches);
+    this.Mover = new MoverTable(caches);
     this.PlayerState = new PlayerStateTable(caches);
     this.Skill = new SkillTable(caches);
   }
@@ -987,6 +1105,10 @@ export class MelangeReducers {
 
   deleteChunk(id: bigint): Promise<bigint> {
     return this.client.callReducer("DeleteChunk", encodeArguments([arg.int64(id)]));
+  }
+
+  deleteMover(id: bigint): Promise<bigint> {
+    return this.client.callReducer("DeleteMover", encodeArguments([arg.int64(id)]));
   }
 
   editChunk(id: bigint, editCount: number, elevation: number): Promise<bigint> {
@@ -1019,6 +1141,14 @@ export class MelangeReducers {
 
   nudgeCreatureThink(id: bigint, nextThinkAt: bigint): Promise<bigint> {
     return this.client.callReducer("NudgeCreatureThink", encodeArguments([arg.uint64(id), arg.uint64(nextThinkAt)]));
+  }
+
+  putMover(id: bigint, zone: number, x: number): Promise<bigint> {
+    return this.client.callReducer("PutMover", encodeArguments([arg.int64(id), arg.int64(zone), arg.int64(x)]));
+  }
+
+  putMoverAndChunk(id: bigint, zone: number, x: number, chunkId: bigint): Promise<bigint> {
+    return this.client.callReducer("PutMoverAndChunk", encodeArguments([arg.int64(id), arg.int64(zone), arg.int64(x), arg.int64(chunkId)]));
   }
 
   recordClaims(): Promise<bigint> {

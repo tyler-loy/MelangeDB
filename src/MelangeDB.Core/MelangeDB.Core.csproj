@@ -37,6 +37,9 @@
     <!-- The commit-path benchmark measures LogRecordCodec on its own, because "which of the six
          allocation sites dominates" cannot be answered from the outside of a whole commit. -->
     <InternalsVisibleTo Include="MelangeDB.Benchmarks" />
+    <!-- The load tool's A/B switch for conflation (road-to-0.6 phase 37) marks a table conflated
+         without its attribute, so one build measures both arms. -->
+    <InternalsVisibleTo Include="MelangeDB.LoadTest" />
   </ItemGroup>
 
   <ItemGroup>

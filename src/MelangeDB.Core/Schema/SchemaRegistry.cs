@@ -141,7 +141,8 @@ public sealed class SchemaRegistry
             attribute.Placement,
             attribute.ShardBy,
             attribute.Scheduled,
-            keepKeys: attribute.KeepKeys);
+            keepKeys: attribute.KeepKeys,
+            conflate: attribute.Conflate);
     }
 
     private static ColumnKind KindOf(Type table, string column, Type type)

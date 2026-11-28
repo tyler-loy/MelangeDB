@@ -16,6 +16,7 @@ internal sealed class ServerTelemetry : IDisposable
     private readonly Func<TelemetryOptions> _options;
     private readonly Meter _meter;
     private readonly Counter<long> _deltaRows;
+    private readonly Counter<long> _conflatedRows;
     private readonly Counter<long> _rejected;
     private readonly Counter<long> _rowsFiltered;
     private readonly Counter<long> _backupBytes;
@@ -30,6 +31,10 @@ internal sealed class ServerTelemetry : IDisposable
         _options = options;
         _meter = new Meter("MelangeDB");
         _deltaRows = _meter.CreateCounter<long>("melange.subscription.delta_rows", "{row}", "Row deltas emitted to subscribed clients.");
+        _conflatedRows = _meter.CreateCounter<long>(
+            "melange.subscription.conflated_rows",
+            "{row}",
+            "Row deltas a conflated table's subscriber never received because a later op on the same row composed them into one before the frame was sent.");
         _rejected = _meter.CreateCounter<long>("melange.subscription.rejected", "{sub}", "Subscriptions rejected before execution.");
         _rowsFiltered = _meter.CreateCounter<long>("melange.policy.rows_filtered", "{row}", "Rows a row policy hid from a subscribed client.");
         _backupBytes = _meter.CreateCounter<long>("melange.backup.bytes", "By", "Archive bytes streamed by the online backup endpoint.");
@@ -72,6 +77,9 @@ internal sealed class ServerTelemetry : IDisposable
 
     public void RecordDeltaRows(string table, int rows) =>
         _deltaRows.Add(rows, new KeyValuePair<string, object?>("table", table));
+
+    public void RecordConflatedRows(string table, int rows) =>
+        _conflatedRows.Add(rows, new KeyValuePair<string, object?>("table", table));
 
     public void RecordRejected(string reason) =>
         _rejected.Add(1, new KeyValuePair<string, object?>("reason", reason));

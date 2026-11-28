@@ -17,7 +17,8 @@ public sealed class TableSchema
         string? shardBy = null,
         string? scheduled = null,
         RowCodec? codec = null,
-        bool keepKeys = false)
+        bool keepKeys = false,
+        bool conflate = false)
     {
         ArgumentNullException.ThrowIfNull(rowType);
         ArgumentException.ThrowIfNullOrEmpty(name);
@@ -130,7 +131,25 @@ public sealed class TableSchema
         Scheduled = scheduled;
         Codec = codec;
         KeepKeys = keepKeys;
+
+        // Inert on a table no client can subscribe to; the generator warns (MELANGE0033) and drops
+        // it, and the reflection path drops it the same way rather than refusing a harmless flag.
+        Conflate = conflate && isPublic && tier != StorageTier.Archive;
     }
+
+    /// <summary>
+    /// Whether a subscriber's pending updates to one of this table's rows merge before they are
+    /// sent (road-to-0.6 phase 37): a frame then carries each row's state as of its LSN rather than
+    /// one frame per commit. Only ever true on a public table.
+    /// </summary>
+    public bool Conflate { get; }
+
+    /// <summary>
+    /// This schema with <see cref="Conflate"/> set as given, everything else shared. The load tool's
+    /// A/B switch uses it; the schema attribute is the product's only way to declare conflation.
+    /// </summary>
+    internal TableSchema WithConflate(bool conflate) =>
+        new(RowType, Name, Columns, IsPublic, Tier, Residency, Placement, ShardBy, Scheduled, Codec, KeepKeys, conflate);
 
     /// <summary>For an archive table: whether a key-only set is kept in the hot store. See <see cref="ArchiveKeySet"/>.</summary>
     public bool KeepKeys { get; }

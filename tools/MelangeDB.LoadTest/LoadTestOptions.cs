@@ -155,6 +155,13 @@ public sealed class LoadTestOptions
     public bool StayInBlock { get; set; }
 
     /// <summary>
+    /// serve (and all): mark the game shape's position table, <c>PlayerPos</c>, conflated
+    /// (road-to-0.6 phase 37), as if it declared <c>[Table(Conflate = true)]</c>. The A/B switch:
+    /// one build, run with and without it.
+    /// </summary>
+    public bool ConflatePositions { get; set; }
+
+    /// <summary>
     /// all: start the serve process with workstation GC (DOTNET_gcServer=0) instead of the Server GC
     /// the tool is built with, which is what a Web SDK host runs. Reproduces the measurements
     /// taken before phase 31.
@@ -256,6 +263,9 @@ public sealed class LoadTestOptions
                     continue;
                 case "--stay-in-block":
                     options.StayInBlock = true;
+                    continue;
+                case "--conflate-positions":
+                    options.ConflatePositions = true;
                     continue;
             }
 
