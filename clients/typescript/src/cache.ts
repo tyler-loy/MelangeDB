@@ -2,6 +2,7 @@ import type { Parameters } from "./frames.js";
 import type { MelangeClient } from "./client.js";
 import { CachedRow, SchemaMismatchError, Subscription, type SubscriptionSink } from "./subscription.js";
 import { RowOpKind, bytesEqual, decodeRow, toHex, type ColumnValue, type WireDescriptor } from "./values.js";
+import type { InterpolationBuffer } from "./interpolation.js";
 
 /**
  * What generated bindings declare per table: the wire name, the columns they read (name and kind,
@@ -9,6 +10,11 @@ import { RowOpKind, bytesEqual, decodeRow, toHex, type ColumnValue, type WireDes
  */
 export interface TableCodec<T> {
   readonly tableName: string;
+  /**
+   * Whether the server conflates this table (the manifest's `conflate`, C7.4): one frame may carry
+   * several commits' net effect on its rows. Smooth such rows with an {@link InterpolationBuffer}.
+   */
+  readonly conflated?: boolean;
   readonly columns: readonly (readonly [name: string, kind: number])[];
   create(values: Readonly<Record<string, ColumnValue>>): T;
   encodeKey(row: T): Uint8Array;
