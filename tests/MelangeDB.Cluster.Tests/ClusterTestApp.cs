@@ -46,6 +46,19 @@ public partial struct Mob
     public int Hp;
 }
 
+/// <summary>A position-shaped partitioned table that conflates (road-to-0.6 phase 37).</summary>
+[Table(Public = true, Placement = Placement.Partitioned, ShardBy = nameof(InstanceId), Conflate = true)]
+public partial struct Drifter
+{
+    [PrimaryKey]
+    public long Id;
+
+    [Index]
+    public uint InstanceId;
+
+    public int X;
+}
+
 /// <summary>Player-owned partitioned state: follows the player between instances on handoff.</summary>
 [Table(Public = true, Placement = Placement.Partitioned, ShardBy = nameof(InstanceId))]
 public partial struct PlayerState
@@ -172,6 +185,19 @@ public sealed class ClusterReducers
     [Reducer]
     public void SpawnMob(ReducerContext ctx, uint instanceId, int hp) =>
         ctx.Db.Mob.Insert(new Mob { InstanceId = instanceId, Hp = hp });
+
+    [Reducer]
+    public void PutDrifter(ReducerContext ctx, uint instanceId, long id, int x)
+    {
+        var drifter = new Drifter { Id = id, InstanceId = instanceId, X = x };
+        if (ctx.Db.Drifter.Id.Find(id) is not null)
+            ctx.Db.Drifter.Update(drifter);
+        else
+            ctx.Db.Drifter.Insert(drifter);
+    }
+
+    [Reducer]
+    public void DeleteDrifter(ReducerContext ctx, long id) => ctx.Db.Drifter.Id.Delete(id);
 
     [Reducer]
     public void HitMob(ReducerContext ctx, ulong mobId, int damage)
