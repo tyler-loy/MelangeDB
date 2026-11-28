@@ -10,6 +10,24 @@ All packages ship together at one version; there is no per-package versioning. S
 
 ## [Unreleased]
 
+## [0.5.3] — 2026-11-28
+
+`melange inspect` arrives: read-only forensics over a data directory or a backup, answering what
+the log holds, who changed a row and when, and what the world looked like at a commit. Two cluster
+fixes ship with it. A cluster restarted on its kept data no longer refuses shards that changed
+owner, and a cluster restored from a backup no longer hands shards each other's AutoInc
+originators. Nothing changes in the client protocol or the log format. A custom `IMembershipStore` must
+implement two new members; see Upgrading.
+
+### Upgrading
+
+- **A custom `IMembershipStore` must implement `RaiseTerm` and `AdoptOriginators`.** The
+  in-memory, file and Postgres stores do. A hub with no Postgres store now keeps membership in
+  `melange.membership.json` beside its commit log instead of in memory.
+- **Upgrade a cluster with the hub's membership intact.** Shards record their AutoInc originator
+  (`melange.originator`) the first time they open under this release, and they trust the hub's
+  assignment when they do.
+
 ### Added
 
 - **A read-only reader for a world's history: `InspectSource`** (road-to-0.3 phase 21). It opens
@@ -66,8 +84,9 @@ All packages ship together at one version; there is no per-package versioning. S
 
 ### Changed
 
-- **`IMembershipStore` has a new member, `RaiseTerm`.** A custom store must implement it; the
-  in-memory, file and Postgres stores do. `StaleTermException` now carries the log's term and the
+- **`IMembershipStore` has two new members, `RaiseTerm` (#314) and `AdoptOriginators` (#335).** A
+  custom store must implement both; the in-memory, file and Postgres stores do, and
+  `OriginatorAdoption.Plan` computes an adoption for a custom store. `StaleTermException` now carries the log's term and the
   refused owner's term. `InMemoryMembershipStore` remains available for tests: register it
   yourself to keep the old behaviour.
 
