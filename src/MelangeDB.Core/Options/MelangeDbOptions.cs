@@ -223,8 +223,8 @@ public sealed class SchemaOptions
 public enum HotStoreEngine
 {
     /// <summary>
-    /// Picks <see cref="Faster"/> when a FASTER store provider is registered
-    /// (<c>UseFasterHotStore()</c>), else <see cref="InMemory"/> — selection by registration, not
+    /// Picks <see cref="Paged"/> when a paged store provider is registered
+    /// (<c>UsePagedHotStore()</c>), else <see cref="InMemory"/> — selection by registration, not
     /// by path, since <c>HotStore:Path</c> always has a default.
     /// </summary>
     Auto,
@@ -232,26 +232,23 @@ public enum HotStoreEngine
     /// <summary>The dictionary-backed store. A legitimate choice, not just a test double.</summary>
     InMemory,
 
-    /// <summary>The FASTER-backed paging store. Requires the MelangeDB.Storage.Faster package.</summary>
-    Faster,
-}
-
-/// <summary>
-/// The storage engine under the paged store (<c>HotStore:PagedEngine</c>), when <c>HotStore:Engine</c>
-/// selects it. The key directory, indexes, residency and read views are the same for each; only where
-/// a paged row's bytes live changes. The store is rebuilt from the commit log on every start, so
-/// switching engines is a restart, with nothing to migrate.
-/// </summary>
-public enum PagedEngine
-{
-    /// <summary>Microsoft.FASTER.Core, the default before 0.5.0. Unmaintained upstream since August 2026.</summary>
-    Faster,
+    /// <summary>
+    /// The paged store: MelangeLog under a key directory and indexes, spilling to disk past
+    /// <c>HotStore:MemoryBudgetBytes</c>. Requires the MelangeDB.Storage.Paged package. Keeps the
+    /// numeric value <c>Faster</c> had before 0.6, so a configuration that names the engine by
+    /// number means what it did.
+    /// </summary>
+    Paged,
 
     /// <summary>
-    /// MelangeDB's own append-only log: in-place updates in memory, blind appends otherwise, and reads
-    /// of flushed records through memory-mapped segments, compacted while the store runs. The default.
+    /// The paged store's name before 0.6, when it was named after the FASTER engine it no longer
+    /// contains. Selects <see cref="Paged"/>, and the engine logs EventId 1103 each time a store is
+    /// created under it, so a configuration still using the old name is visible without breaking.
+    /// Its own value rather than an alias of <see cref="Paged"/>, because otherwise the binder could
+    /// not tell the two apart and nothing could warn. Removed in 0.7.
     /// </summary>
-    MelangeLog,
+    [Obsolete("HotStore:Engine = Faster is the paged store's name before 0.6. Use HotStoreEngine.Paged; Faster is removed in 0.7.")]
+    Faster,
 }
 
 /// <summary>Options for the event bus (<c>MelangeDb:Events:*</c>).</summary>
@@ -762,18 +759,13 @@ public sealed class HotStoreOptions
 {
     /// <summary>
     /// Directory for the hot store's files. The in-memory engine persists nothing here — it is a
-    /// projection rebuilt from the log — while the FASTER engine keeps its hybrid log here.
+    /// projection rebuilt from the log — while the paged store keeps its MelangeLog segments here,
+    /// and deletes them on close.
     /// </summary>
     public string Path { get; set; } = "./data/hot";
 
     /// <summary>Which storage engine backs the hot tier; see <see cref="HotStoreEngine"/>.</summary>
     public HotStoreEngine Engine { get; set; } = HotStoreEngine.Auto;
-
-    /// <summary>
-    /// The engine under the paged store, when <see cref="Engine"/> selects it; see
-    /// <see cref="Core.PagedEngine"/>. Read once, when the store is created.
-    /// </summary>
-    public PagedEngine PagedEngine { get; set; } = PagedEngine.MelangeLog;
 
     /// <summary>
     /// Keeps the paged store's key directory and secondary indexes in native copy-on-write B+trees
@@ -792,13 +784,13 @@ public sealed class HotStoreOptions
     public long MemoryBudgetBytes { get; set; } = 128 * 1024 * 1024;
 
     /// <summary>
-    /// Hash buckets for the FASTER index, rounded up to a power of two. Zero derives it from
-    /// <see cref="MemoryBudgetBytes"/>.
+    /// The paged store's starting key-index size, in buckets, rounded up to a power of two. Zero
+    /// derives it from <see cref="MemoryBudgetBytes"/>.
     /// <para>
-    /// This was a fixed 65,536 regardless of budget or row count, which is fine for a small table
-    /// and lengthens hash chains — and so pending I/O completions — on a large paged one. Set it
-    /// when the row count is known and far from what the budget implies; otherwise leave it
-    /// derived. Ignored by the in-memory engine, which has no hash index.
+    /// MelangeLog's index grows by incremental rehash past 75% load, so a figure that is too small
+    /// costs growth steps while the table fills rather than long chains for good, as it did under
+    /// the FASTER engine before 0.6. Set it when the row count is known and far from what the budget
+    /// implies; otherwise leave it derived. Ignored by the in-memory engine, which has no hash index.
     /// </para>
     /// </summary>
     public long HashBuckets { get; set; }
@@ -806,7 +798,7 @@ public sealed class HotStoreOptions
     /// <summary>Reclaiming the paged tier's log space while the store runs (<c>HotStore:Compaction:*</c>).</summary>
     public HotStoreCompactionOptions Compaction { get; set; } = new();
 
-    /// <summary>Settings for the <see cref="PagedEngine.MelangeLog"/> engine (<c>HotStore:MelangeLog:*</c>).</summary>
+    /// <summary>Settings for MelangeLog, the paged store's engine (<c>HotStore:MelangeLog:*</c>).</summary>
     public MelangeLogOptions MelangeLog { get; set; } = new();
 }
 
@@ -838,7 +830,7 @@ public sealed class MelangeLogOptions
 /// Options for reclaiming paged log space (<c>MelangeDb:HotStore:Compaction:*</c>). An engine that
 /// appends a record per update keeps the superseded ones until they are reclaimed; compaction copies
 /// a segment's live records forward and deletes the segment, in short steps on a background thread
-/// that interleave with writes. Only the <see cref="PagedEngine.MelangeLog"/> engine compacts today.
+/// that interleave with writes. Only the paged store compacts; the in-memory store keeps no log.
 /// </summary>
 public sealed class HotStoreCompactionOptions
 {

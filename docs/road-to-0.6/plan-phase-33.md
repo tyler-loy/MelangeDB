@@ -183,10 +183,10 @@ save one interface call per engine call, next to a disk read.
 The `faster` adapter goes, and the default run compares `melangelog`, `lmdb`, `rocksdb` and
 `zonetree`. Following the Tsavorite precedent (removed before 0.5.0, `3b9c181`), the FASTER numbers
 stay in [design/hot-store-bakeoff.md](../design/hot-store-bakeoff.md) with a note naming the last
-commit that has the adapter, so a rerun is a checkout away:
+commit on `main` that has the adapter, `dc9eae7`, so a rerun is a checkout away:
 
 ```
-git worktree add ../melange-faster <the parent of the removal commit>
+git worktree add ../melange-faster dc9eae7
 dotnet run --project ../melange-faster/bench/MelangeDB.HotStoreBakeoff -c Release -- --engines faster,melangelog
 ```
 
@@ -239,8 +239,9 @@ with the forwarder registering nothing, its host test fails.
 CHANGELOG `[Unreleased]` with an **Upgrading** section (package, code, configuration) and
 Removed/Changed entries; CONFIGURATION.md rows (`HotStore:Engine`, `HotStore:PagedEngine` as
 removed, `HotStore:HashBuckets`, `HotStore:Path`); OBSERVABILITY.md for 1103 and 1521, and 1512's
-text; GLOSSARY entries for the paged store, MelangeLog and the forwarder package; RELEASING.md's
-package list (thirteen packages, plus the forwarder at 0.6 only) and the deprecation step;
+text; GLOSSARY entries for the paged store, the paged engine, MelangeLog and the forwarder package,
+and "FASTER store" among the retired terms; RELEASING.md's package list (thirteen packages, plus
+the forwarder at 0.6 only), the deprecation step and the test knobs;
 PERFORMANCE.md's switch-back section, README, DESIGN, ROADMAP, TESTING, LOAD-TESTING's flags and
 the bake-off record's status. Historical measurements that name FASTER stay as they were measured.
 

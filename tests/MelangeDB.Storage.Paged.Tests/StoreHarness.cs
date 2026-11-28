@@ -1,19 +1,19 @@
 using MelangeDB.Core;
 
-namespace MelangeDB.Storage.Faster.Tests;
+namespace MelangeDB.Storage.Paged.Tests;
 
 public enum StoreKind
 {
     InMemory,
-    Faster,
+    Paged,
 }
 
 /// <summary>
 /// One engine over a throwaway data directory, parameterized by hot-store engine — the fixture
 /// that runs the same suite against <see cref="InMemoryHotStore"/> and
-/// <see cref="FasterHotStore"/>. <see cref="Restart"/> simulates a process kill and restart: the
+/// <see cref="PagedHotStore"/>. <see cref="Restart"/> simulates a process kill and restart: the
 /// old engine is abandoned and a fresh one rebuilds from the snapshot and log alone, which for the
-/// FASTER engine is its entire recovery story.
+/// paged store is its entire recovery story.
 /// </summary>
 internal sealed class StoreHarness : IDisposable
 {
@@ -29,6 +29,7 @@ internal sealed class StoreHarness : IDisposable
     private readonly Type[] _tables;
     private readonly TimeProvider? _timeProvider;
     private readonly IHotStoreProvider? _provider;
+    private readonly Microsoft.Extensions.Logging.ILoggerFactory? _loggerFactory;
 
     public StoreHarness(
         StoreKind kind,
@@ -36,19 +37,21 @@ internal sealed class StoreHarness : IDisposable
         Type[]? tables = null,
         TimeProvider? timeProvider = null,
         IHotStoreProvider? provider = null,
-        bool directoryOverride = true)
+        bool directoryOverride = true,
+        Microsoft.Extensions.Logging.ILoggerFactory? loggerFactory = null)
     {
         Kind = kind;
+        _loggerFactory = loggerFactory;
         _tables = tables ?? DefaultTables;
         _timeProvider = timeProvider;
         _provider = provider;
-        Root = Directory.CreateTempSubdirectory("melange-faster-test-").FullName;
+        Root = Directory.CreateTempSubdirectory("melange-paged-test-").FullName;
         Options = new MelangeDbOptions
         {
             HotStore =
             {
                 Path = Path.Combine(Root, "hot"),
-                Engine = kind == StoreKind.Faster ? HotStoreEngine.Faster : HotStoreEngine.InMemory,
+                Engine = kind == StoreKind.Paged ? HotStoreEngine.Paged : HotStoreEngine.InMemory,
                 MemoryBudgetBytes = 8 * 1024 * 1024,
             },
             CommitLog = { Path = Path.Combine(Root, "log") },
@@ -56,8 +59,8 @@ internal sealed class StoreHarness : IDisposable
         configure?.Invoke(Options);
 
         // MELANGE_TEST_NATIVE_DIRECTORY=0 (or 1) runs every harness test with the managed (or native)
-        // directory and indexes, the way MELANGE_TEST_PAGED_ENGINE picks the paged engine. A test
-        // that sets both kinds itself opts out.
+        // directory and indexes; CI runs the suite once each way. A test that sets both kinds itself
+        // opts out.
         if (directoryOverride && Environment.GetEnvironmentVariable("MELANGE_TEST_NATIVE_DIRECTORY") is "0" or "1")
             Options.HotStore.NativeDirectory = Environment.GetEnvironmentVariable("MELANGE_TEST_NATIVE_DIRECTORY") == "1";
         Engine = CreateEngine();
@@ -71,7 +74,7 @@ internal sealed class StoreHarness : IDisposable
 
     public MelangeEngine Engine { get; private set; }
 
-    public static Identity Caller { get; } = Identity.Hash("faster-test-caller");
+    public static Identity Caller { get; } = Identity.Hash("paged-test-caller");
 
     public void Invoke(string reducerName, Action<ReducerContext> body) =>
         Engine.Invoke(reducerName, Caller, body);
@@ -116,7 +119,7 @@ internal sealed class StoreHarness : IDisposable
         new(
             Options,
             new SchemaRegistry(new MelangeDB.Generated.MelangeModel().Tables().Where(t => _tables.Contains(t.RowType))),
-            loggerFactory: null,
+            _loggerFactory,
             _timeProvider,
-            Kind == StoreKind.Faster ? _provider ?? TestEngine.Provider() : null);
+            Kind == StoreKind.Paged ? _provider ?? new PagedHotStoreProvider() : null);
 }

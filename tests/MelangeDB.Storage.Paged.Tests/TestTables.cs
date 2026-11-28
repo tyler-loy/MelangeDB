@@ -1,4 +1,4 @@
-namespace MelangeDB.Storage.Faster.Tests;
+namespace MelangeDB.Storage.Paged.Tests;
 
 [Table(Public = true)]
 public partial struct Creature

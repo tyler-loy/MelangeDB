@@ -1,7 +1,7 @@
 using System.Buffers.Binary;
 using BenchmarkDotNet.Attributes;
 using MelangeDB.Core;
-using MelangeDB.Storage.Faster;
+using MelangeDB.Storage.Paged;
 
 namespace MelangeDB.Benchmarks;
 

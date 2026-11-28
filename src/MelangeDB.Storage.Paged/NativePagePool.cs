@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
 
-namespace MelangeDB.Storage.Faster;
+namespace MelangeDB.Storage.Paged;
 
 /// <summary>
 /// The allocator behind <see cref="NativeTree"/>: fixed-size pages and variable-size out-of-line

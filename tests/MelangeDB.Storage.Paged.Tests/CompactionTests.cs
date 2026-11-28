@@ -2,12 +2,11 @@ using System.Diagnostics;
 using MelangeDB.Core;
 using Xunit;
 
-namespace MelangeDB.Storage.Faster.Tests;
+namespace MelangeDB.Storage.Paged.Tests;
 
 /// <summary>
 /// #287: a paged table rewritten over and over keeps its log, and its disk, within a multiple of its
-/// live data while the store runs. These run on MelangeLog whatever <c>MELANGE_TEST_PAGED_ENGINE</c>
-/// says, since it is the engine that compacts.
+/// live data while the store runs.
 /// </summary>
 [Trait("Category", "Slow")]
 public sealed class CompactionTests
@@ -142,14 +141,14 @@ public sealed class CompactionTests
     public void The_pread_read_mode_is_chosen_by_option()
     {
         using var harness = new StoreHarness(
-            StoreKind.Faster,
+            StoreKind.Paged,
             options =>
             {
                 options.Residency.Default = Residency.Paged;
                 options.HotStore.MelangeLog.ReadMode = MelangeLogReadMode.Pread;
             },
             tables: [typeof(TerrainBlob)],
-            provider: new FasterHotStoreProvider(PagedEngine.MelangeLog));
+            provider: new PagedHotStoreProvider());
         Rewrite(harness, 3);
         AssertRows(harness, 3);
         Assert.True(harness.Engine.HotStore.Statistics().Tables.Single().PageFaults > 0);
@@ -157,7 +156,7 @@ public sealed class CompactionTests
 
     private static StoreHarness MelangeLogHarness(bool compaction, Action<MelangeDbOptions>? configure = null) =>
         new(
-            StoreKind.Faster,
+            StoreKind.Paged,
             options =>
             {
                 options.HotStore.Compaction.Enabled = compaction;
@@ -165,7 +164,7 @@ public sealed class CompactionTests
                 configure?.Invoke(options);
             },
             tables: [typeof(TerrainBlob)],
-            provider: new FasterHotStoreProvider(new MelangeLogPagedKvFactory()));
+            provider: new PagedHotStoreProvider(new MelangeLogPagedKvFactory()));
 
     /// <summary>The trigger ratio over live bytes, plus the slack compaction never reclaims: the two segments of garbage it waits for, the ring, and the segment being filled.</summary>
     private static long Bound(HotStoreLogStatistics log) => (long)(2.0 * log.LiveBytes) + 4 * SegmentBytes;

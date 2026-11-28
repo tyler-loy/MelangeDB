@@ -1,12 +1,19 @@
 using BenchmarkDotNet.Attributes;
 using MelangeDB.Core;
-using MelangeDB.Storage.Faster;
+using MelangeDB.Storage.Paged;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace MelangeDB.Benchmarks;
 
 /// <summary>
-/// Measurement gap 6: what does the FASTER hash table's size cost when the row count outgrows it?
+/// Measurement gap 6: what does the paged engine's starting index size cost when the row count
+/// outgrows it?
+/// <para>
+/// Written against FASTER's hash table, whose size was fixed for the store's life; those results are
+/// in docs/design/performance-sweep.md. Since 0.6 it measures MelangeLog, whose index grows by
+/// incremental rehash, so an undersized start should cost growth steps while the table fills rather
+/// than a slower store for good.
+/// </para>
 /// <para>
 /// The size was a fixed 65,536 buckets regardless of the memory budget or the row count. A hash
 /// table does not fail when it is too small — it degrades, quietly, by lengthening chains, and on a
@@ -22,7 +29,7 @@ namespace MelangeDB.Benchmarks;
 /// </para>
 /// </summary>
 [MemoryDiagnoser]
-public class FasterHashBenchmarks : IDisposable
+public class HashBucketsBenchmarks : IDisposable
 {
     /// <summary>Deliberately small, so chains are long at the larger row counts.</summary>
     private const long Undersized = 1L << 12;
@@ -60,7 +67,7 @@ public class FasterHashBenchmarks : IDisposable
         };
         Directory.CreateDirectory(options.HotStore.Path);
 
-        _store = new FasterHotStoreProvider().Create(new HotStoreContext
+        _store = new PagedHotStoreProvider().Create(new HotStoreContext
         {
             Schema = _schema,
             Options = options,

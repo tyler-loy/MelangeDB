@@ -2,13 +2,14 @@ using System.Diagnostics;
 using MelangeDB.Core;
 using Xunit;
 
-namespace MelangeDB.Storage.Faster.Tests;
+namespace MelangeDB.Storage.Paged.Tests;
 
 /// <summary>
 /// Issue #307. MelangeLog held keys of at most 1 KiB, so a paged table with a longer primary key had
 /// to run on FASTER; 0.5.0 refused such a write before the commit log. Phase 32 moves a long key out
 /// of its record's first page instead, so MelangeLog takes any key the commit log can record (65,535
-/// bytes once encoded), and the guard before the log now refuses only past that limit, on every engine.
+/// bytes once encoded), and the guard before the log now refuses only past that limit. FASTER, the
+/// other engine these ran on until phase 33 removed it, took any key too.
 /// </summary>
 public sealed class LongKeyTests
 {
@@ -27,12 +28,10 @@ public sealed class LongKeyTests
         Text(CodecLimit, 4),
     ];
 
-    [Theory]
-    [InlineData(PagedEngine.MelangeLog)]
-    [InlineData(PagedEngine.Faster)]
-    public void A_key_at_the_codecs_limit_is_written_read_scanned_updated_deleted_and_rebuilt(PagedEngine engine)
+    [Fact]
+    public void A_key_at_the_codecs_limit_is_written_read_scanned_updated_deleted_and_rebuilt()
     {
-        using var harness = Harness(engine, typeof(LongKeyed));
+        using var harness = Harness(typeof(LongKeyed));
         var schema = harness.Engine.Schema.Get(typeof(LongKeyed));
         foreach (var key in Keys)
             harness.Invoke("insert", ctx => ctx.Db.Insert(new LongKeyed { Key = key, Tag = "first", Version = 1 }));
@@ -71,12 +70,10 @@ public sealed class LongKeyTests
         Verify();
     }
 
-    [Theory]
-    [InlineData(PagedEngine.MelangeLog)]
-    [InlineData(PagedEngine.Faster)]
-    public void A_key_past_the_codecs_limit_is_refused_before_the_log_and_the_database_carries_on(PagedEngine engine)
+    [Fact]
+    public void A_key_past_the_codecs_limit_is_refused_before_the_log_and_the_database_carries_on()
     {
-        using var harness = Harness(engine, typeof(LongKeyed));
+        using var harness = Harness(typeof(LongKeyed));
         Assert.Equal(int.MaxValue, harness.Engine.HotStore.MaxKeyBytes);
         var head = harness.Engine.Log.HeadLsn;
 
@@ -94,13 +91,14 @@ public sealed class LongKeyTests
 
     /// <summary>
     /// The deployment the 0.5.0 upgrade notes kept on FASTER: a log, snapshot included, that holds
-    /// long keys in both spaces. It rebuilds into MelangeLog on the next start, and restores from a
-    /// backup into MelangeLog, byte for byte.
+    /// long keys in both spaces. It rebuilds into a fresh MelangeLog directory, and restores from a
+    /// backup into MelangeLog, byte for byte. The log was written under FASTER until phase 33 removed
+    /// it; the log's records do not depend on the engine that projected them, so MelangeLog writes it now.
     /// </summary>
     [Fact]
     public void A_log_holding_long_keys_rebuilds_into_melangelog_after_a_restart_and_after_a_restore()
     {
-        using var harness = Harness(PagedEngine.Faster, typeof(LongKeyed), typeof(LongKeyedBlob));
+        using var harness = Harness(typeof(LongKeyed), typeof(LongKeyedBlob));
         for (var i = 0; i < Keys.Length; i++)
         {
             var (key, version) = (Keys[i], i);
@@ -159,7 +157,7 @@ public sealed class LongKeyTests
         static byte[] Data(int row, int version) => StoreContractTests.MakeBlob(row * 1_000 + version, 4_096 + ((row * 31 + version * 977) % 8_192));
 
         using var harness = new StoreHarness(
-            StoreKind.Faster,
+            StoreKind.Paged,
             options =>
             {
                 // 1 MiB a space and 2 MiB segments: a round (about 1.3 MB in each space) outgrows the
@@ -169,7 +167,7 @@ public sealed class LongKeyTests
                 options.HotStore.Compaction.Enabled = true;
             },
             tables: [typeof(LongKeyedBlob)],
-            provider: new FasterHotStoreProvider(PagedEngine.MelangeLog));
+            provider: new PagedHotStoreProvider());
         for (var round = 0; round < rounds; round++)
         {
             for (var start = 0; start < (round == 0 ? rows : hotRows); start += 30)
@@ -227,9 +225,9 @@ public sealed class LongKeyTests
     public void Long_keys_over_a_failed_flush_close_the_engine_and_a_restart_rebuilds_them()
     {
         var failing = true;
-        var provider = new FasterHotStoreProvider(new MelangeLogPagedKvFactory(failFlushForTest: page => Volatile.Read(ref failing) && page >= 4));
+        var provider = new PagedHotStoreProvider(new MelangeLogPagedKvFactory(failFlushForTest: page => Volatile.Read(ref failing) && page >= 4));
         using var harness = new StoreHarness(
-            StoreKind.Faster,
+            StoreKind.Paged,
             options => options.Residency.Default = Residency.Paged,
             tables: [typeof(LongKeyed)],
             provider: provider);
@@ -270,19 +268,19 @@ public sealed class LongKeyTests
     private static string Flatten(Exception exception) =>
         exception.InnerException is { } inner ? exception.Message + " | " + Flatten(inner) : exception.Message;
 
-    private static StoreHarness Harness(PagedEngine engine, params Type[] tables) =>
+    private static StoreHarness Harness(params Type[] tables) =>
         new(
-            StoreKind.Faster,
+            StoreKind.Paged,
             options => options.Residency.Default = Residency.Paged,
             tables: tables,
-            provider: new FasterHotStoreProvider(engine));
+            provider: new PagedHotStoreProvider());
 
     /// <summary>A MelangeLog engine over <paramref name="logPath"/>, with a fresh hot-store directory.</summary>
     private static MelangeEngine Open(MelangeDbOptions template, string logPath, string hotPath)
     {
         var options = new MelangeDbOptions
         {
-            HotStore = { Path = hotPath, Engine = HotStoreEngine.Faster, MemoryBudgetBytes = template.HotStore.MemoryBudgetBytes },
+            HotStore = { Path = hotPath, Engine = HotStoreEngine.Paged, MemoryBudgetBytes = template.HotStore.MemoryBudgetBytes },
             Residency = { Default = Residency.Paged },
             CommitLog = { Path = logPath },
         };
@@ -292,7 +290,7 @@ public sealed class LongKeyTests
                 .Where(static t => t.RowType == typeof(LongKeyed) || t.RowType == typeof(LongKeyedBlob))),
             loggerFactory: null,
             timeProvider: null,
-            new FasterHotStoreProvider(PagedEngine.MelangeLog));
+            new PagedHotStoreProvider());
     }
 
     private static List<string> Dump(MelangeEngine engine)

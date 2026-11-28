@@ -1,7 +1,7 @@
 using MelangeDB.Core;
 using Xunit;
 
-namespace MelangeDB.Storage.Faster.Tests;
+namespace MelangeDB.Storage.Paged.Tests;
 
 /// <summary>
 /// <c>HotStore:NativeDirectory</c>: the paged store's key directory and indexes in native
@@ -254,7 +254,7 @@ public sealed class NativeDirectoryTests
 
     private static StoreHarness Harness(bool native, Type? table = null) =>
         new(
-            StoreKind.Faster,
+            StoreKind.Paged,
             options =>
             {
                 options.Residency.Default = Residency.Paged;

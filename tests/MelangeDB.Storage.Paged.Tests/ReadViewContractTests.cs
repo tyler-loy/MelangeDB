@@ -1,19 +1,19 @@
 using MelangeDB.Core;
 using Xunit;
 
-namespace MelangeDB.Storage.Faster.Tests;
+namespace MelangeDB.Storage.Paged.Tests;
 
 /// <summary>
 /// The pinned-read contract: the same suite runs against both stores and both must answer
 /// identically, even though they pin by completely different means. The in-memory store versions
-/// every container; the FASTER store versions only what lives in managed memory and covers a paged
+/// every container; the paged store versions only what lives in managed memory and covers a paged
 /// row's payload with an undo overlay, because a hybrid-log upsert overwrites in place and leaves no
 /// old version to read. If those two ever diverge, a reducer's behaviour would depend on which
 /// storage engine was configured — which is the one thing the seam exists to prevent.
 /// </summary>
 public class ReadViewContractTests
 {
-    public static TheoryData<StoreKind> Stores => new(StoreKind.InMemory, StoreKind.Faster);
+    public static TheoryData<StoreKind> Stores => new(StoreKind.InMemory, StoreKind.Paged);
 
     [Theory]
     [MemberData(nameof(Stores))]
@@ -270,7 +270,7 @@ public class ReadViewContractTests
     [Fact]
     public void A_residency_change_while_a_view_is_open_fails_it_loudly_rather_than_answering_wrongly()
     {
-        using var harness = new StoreHarness(StoreKind.Faster);
+        using var harness = new StoreHarness(StoreKind.Paged);
         harness.Invoke("seed", ctx => ctx.Db.Insert(new Creature { ChunkId = 7, Name = "wolf" }));
 
         using var view = OpenView(harness);

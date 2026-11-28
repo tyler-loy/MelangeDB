@@ -2,7 +2,7 @@ using System.Collections;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 
-namespace MelangeDB.Storage.Faster;
+namespace MelangeDB.Storage.Paged;
 
 /// <summary>Builds a result from one entry's key and value, read in place.</summary>
 internal delegate T NativeEntryProjector<out T>(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value);

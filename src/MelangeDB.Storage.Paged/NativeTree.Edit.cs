@@ -2,7 +2,7 @@ using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 
-namespace MelangeDB.Storage.Faster;
+namespace MelangeDB.Storage.Paged;
 
 internal sealed unsafe partial class NativeTree
 {

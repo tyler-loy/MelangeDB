@@ -3,7 +3,7 @@
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <Description>The paged IHotStore: a hybrid log with spill-to-disk. HotStore:PagedEngine picks the engine: MelangeDB's own log (the default) or Microsoft.FASTER.Core. See docs/design/hot-store-bakeoff.md.</Description>
+    <Description>The paged IHotStore: MelangeDB's own append-only log (MelangeLog) under a native key directory and indexes, spilling to disk past a memory budget. Called MelangeDB.Storage.Faster before 0.6. See docs/PERFORMANCE.md.</Description>
   </PropertyGroup>
 
   <ItemGroup>
@@ -11,14 +11,13 @@
   </ItemGroup>
 
   <ItemGroup>
-    <InternalsVisibleTo Include="MelangeDB.Storage.Faster.Tests" />
+    <InternalsVisibleTo Include="MelangeDB.Storage.Paged.Tests" />
     <InternalsVisibleTo Include="MelangeDB.HotStoreBakeoff" />
     <!-- The native tree's suite measures internal types against Core's internal containers. -->
     <InternalsVisibleTo Include="MelangeDB.Benchmarks" />
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.FASTER.Core" Version="2.6.5" />
     <!-- XxHash3, for melangelog's index and record checksums. -->
     <PackageReference Include="System.IO.Hashing" Version="10.0.12" />
   </ItemGroup>

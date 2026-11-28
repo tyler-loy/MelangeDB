@@ -2,7 +2,7 @@ using System.Diagnostics;
 using MelangeDB.Core;
 using Xunit;
 
-namespace MelangeDB.Storage.Faster.Tests;
+namespace MelangeDB.Storage.Paged.Tests;
 
 /// <summary>
 /// The two numbers the phase's done-criteria demand recorded: bulk loading the reference
@@ -23,7 +23,7 @@ public class PerformanceTests(Xunit.ITestOutputHelper output)
         const int perRowSample = 300;
         const int blobSize = 1024;
 
-        using var harness = new StoreHarness(StoreKind.Faster, tables: [typeof(TerrainBlob)]);
+        using var harness = new StoreHarness(StoreKind.Paged, tables: [typeof(TerrainBlob)]);
 
         var stopwatch = Stopwatch.StartNew();
         const int batchSize = 4100;
@@ -78,9 +78,9 @@ public class PerformanceTests(Xunit.ITestOutputHelper output)
     {
         const int rowCount = 50_000;
         using var inMemory = new StoreHarness(StoreKind.InMemory, tables: [typeof(ItemDefinition)]);
-        using var faster = new StoreHarness(StoreKind.Faster, tables: [typeof(ItemDefinition)]);
+        using var paged = new StoreHarness(StoreKind.Paged, tables: [typeof(ItemDefinition)]);
 
-        foreach (var harness in new[] { inMemory, faster })
+        foreach (var harness in new[] { inMemory, paged })
         {
             var rows = new List<BulkRow>(rowCount);
             for (var i = 0; i < rowCount; i++)
@@ -100,16 +100,16 @@ public class PerformanceTests(Xunit.ITestOutputHelper output)
         // the machine is doing. Timed one after the other, best of five, the ratio of two millisecond
         // scans swung from 0.5x to 7x on CI runners with the code unchanged.
         var inMemoryMs = double.MaxValue;
-        var fasterMs = double.MaxValue;
+        var pagedMs = double.MaxValue;
         for (var round = 0; round < 10; round++)
         {
             inMemoryMs = Math.Min(inMemoryMs, TimeScan(inMemory));
-            fasterMs = Math.Min(fasterMs, TimeScan(faster));
+            pagedMs = Math.Min(pagedMs, TimeScan(paged));
         }
 
-        var factor = fasterMs / Math.Max(inMemoryMs, 0.001);
+        var factor = pagedMs / Math.Max(inMemoryMs, 0.001);
         output.WriteLine($"in-memory scan of {rowCount} rows: {inMemoryMs:F2}ms");
-        output.WriteLine($"FASTER resident scan of {rowCount} rows: {fasterMs:F2}ms");
+        output.WriteLine($"paged resident scan of {rowCount} rows: {pagedMs:F2}ms");
         output.WriteLine($"factor: {factor:F2}x");
         Assert.True(factor < 5, $"a resident scan must stay within a small factor of in-memory; measured {factor:F2}x");
     }

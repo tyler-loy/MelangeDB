@@ -1,17 +1,17 @@
 using MelangeDB.Core;
 using Xunit;
 
-namespace MelangeDB.Storage.Faster.Tests;
+namespace MelangeDB.Storage.Paged.Tests;
 
 /// <summary>
-/// Hot-tier schema migration under the FASTER store (road-to-0.2 phase 16). The store's files are
+/// Hot-tier schema migration under the paged store (road-to-0.2 phase 16). The store's files are
 /// a projection recovery rebuilds, so a migration boot is proof the whole paged pipeline — index
 /// re-extraction, directory entries, blob splitting — works from re-encoded bytes rather than the
 /// bytes the files were built from.
 /// </summary>
-public class SchemaShapeFasterTests : IDisposable
+public class SchemaShapePagedTests : IDisposable
 {
-    private readonly string _root = Directory.CreateTempSubdirectory("melange-shape-faster-").FullName;
+    private readonly string _root = Directory.CreateTempSubdirectory("melange-shape-paged-").FullName;
 
     public void Dispose()
     {
@@ -44,7 +44,7 @@ public class SchemaShapeFasterTests : IDisposable
         HotStore =
         {
             Path = Path.Combine(_root, "hot"),
-            Engine = HotStoreEngine.Faster,
+            Engine = HotStoreEngine.Paged,
             MemoryBudgetBytes = 8 * 1024 * 1024,
         },
         CommitLog = { Path = Path.Combine(_root, "log") },
@@ -52,7 +52,7 @@ public class SchemaShapeFasterTests : IDisposable
     };
 
     private static MelangeEngine Boot(MelangeDbOptions options, TableSchema table) =>
-        new(options, new SchemaRegistry([table]), null, null, TestEngine.Provider());
+        new(options, new SchemaRegistry([table]), null, null, new PagedHotStoreProvider());
 
     private static TableSchema Declare<TRow>() where TRow : struct
     {

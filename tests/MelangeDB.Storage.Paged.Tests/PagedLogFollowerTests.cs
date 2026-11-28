@@ -1,16 +1,16 @@
 using MelangeDB.Core;
 using Xunit;
 
-namespace MelangeDB.Storage.Faster.Tests;
+namespace MelangeDB.Storage.Paged.Tests;
 
 /// <summary>
-/// Phase 30 step 2c on the paged store: a follower bootstraps through FASTER's bulk recovery (the
+/// Phase 30 step 2c on the paged store: a follower bootstraps through the paged store's bulk recovery (the
 /// snapshot loaded into builders, published once) and then applies the tail record by record,
 /// ending with the same rows and the same secondary index as the owner.
 /// </summary>
-public class FasterLogFollowerTests : IDisposable
+public class PagedLogFollowerTests : IDisposable
 {
-    private readonly string _root = Directory.CreateTempSubdirectory("melange-faster-follower-").FullName;
+    private readonly string _root = Directory.CreateTempSubdirectory("melange-paged-follower-").FullName;
 
     public void Dispose()
     {
@@ -51,7 +51,7 @@ public class FasterLogFollowerTests : IDisposable
 
     private MelangeDbOptions Options(string hot) => new()
     {
-        HotStore = { Path = Path.Combine(_root, hot), Engine = HotStoreEngine.Faster, MemoryBudgetBytes = 8 * 1024 * 1024 },
+        HotStore = { Path = Path.Combine(_root, hot), Engine = HotStoreEngine.Paged, MemoryBudgetBytes = 8 * 1024 * 1024 },
         CommitLog = { Path = Path.Combine(_root, "log") },
         Resume = { RetentionWindowSeconds = 0 },
     };
@@ -61,7 +61,7 @@ public class FasterLogFollowerTests : IDisposable
     {
         var registry = new SchemaRegistry([Declare()]);
         var table = registry.Get(typeof(Mob));
-        using var owner = new MelangeEngine(Options("owner-hot"), registry, null, null, TestEngine.Provider());
+        using var owner = new MelangeEngine(Options("owner-hot"), registry, null, null, new PagedHotStoreProvider());
         for (var i = 0; i < 40; i++)
         {
             var id = i;
@@ -75,7 +75,7 @@ public class FasterLogFollowerTests : IDisposable
             owner.Invoke("tail", Identity.Hash("test"), ctx => ctx.Db.Insert(new Mob { Id = (ulong)(id + 1), ChunkId = id % 4, Name = $"mob{id}" }));
         }
 
-        using var follower = new LogFollower(Options("follower-hot"), registry, originator: 0, hotStoreProvider: TestEngine.Provider());
+        using var follower = new LogFollower(Options("follower-hot"), registry, originator: 0, hotStoreProvider: new PagedHotStoreProvider());
         follower.Ceiling = owner.Log.DurableLsn;
         while (follower.Poll() > 0)
         {

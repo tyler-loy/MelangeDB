@@ -1,5 +1,5 @@
 using LightningDB;
-using MelangeDB.Storage.Faster;
+using MelangeDB.Storage.Paged;
 
 namespace MelangeDB.HotStoreBakeoff;
 

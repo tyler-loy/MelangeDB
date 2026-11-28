@@ -1,20 +1,20 @@
 using MelangeDB.Core;
 using Xunit;
 
-namespace MelangeDB.Storage.Faster.Tests;
+namespace MelangeDB.Storage.Paged.Tests;
 
 /// <summary>
-/// The phase 01 kill-test pattern extended to the FASTER store: under the default OnCommit fsync
+/// The phase 01 kill-test pattern extended to the paged store: under the default OnCommit fsync
 /// policy every committed record is durable before the commit returns, so abandoning the engine
 /// and rebuilding from disk is equivalent to a mid-run kill for every committed transaction, and
-/// the torn-tail cases cover a kill mid-append. The FASTER store adds nothing to lose here by
-/// design — its hybrid log is a projection rebuilt from snapshot + log on every start, so there is
-/// no FASTER-side state to tear.
+/// the torn-tail cases cover a kill mid-append. The paged store adds nothing to lose here by
+/// design — its log is a projection rebuilt from snapshot + log on every start, so there is
+/// no engine-side state to tear.
 /// </summary>
 [Trait("Category", "Slow")]
 public class CrashConsistencyTests
 {
-    public static TheoryData<StoreKind> Stores => new(StoreKind.InMemory, StoreKind.Faster);
+    public static TheoryData<StoreKind> Stores => new(StoreKind.InMemory, StoreKind.Paged);
 
     [Theory]
     [MemberData(nameof(Stores))]

@@ -1,4 +1,4 @@
-using MelangeDB.Storage.Faster;
+using MelangeDB.Storage.Paged;
 using ZoneTree;
 using ZoneTree.Comparers;
 using ZoneTree.Options;

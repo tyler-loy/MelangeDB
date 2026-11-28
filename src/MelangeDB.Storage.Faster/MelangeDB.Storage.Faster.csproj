@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The package id the paged store had before 0.6, published once more at 0.6 so a consumer's
+       restore keeps working: it carries no assembly and depends on MelangeDB.Storage.Paged at the
+       same version, which is where the code went. The owner deprecates it on nuget.org after the
+       release (docs/RELEASING.md), and it is not published again. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Description>Renamed to MelangeDB.Storage.Paged in 0.6. This package is empty and depends on MelangeDB.Storage.Paged at the same version; reference that package instead. UseFasterHotStore() still compiles, with a warning, until 0.7.</Description>
+    <!-- No lib/ assembly: the package is its dependency alone. The empty `_._` marks lib/net10.0
+         as present and empty, so NuGet does not warn that the dependency group has no files
+         (NU5128, an error here under TreatWarningsAsErrors). -->
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\MelangeDB.Storage.Paged\MelangeDB.Storage.Paged.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="_._" Pack="true" PackagePath="lib/net10.0/" />
+  </ItemGroup>
+
+</Project>

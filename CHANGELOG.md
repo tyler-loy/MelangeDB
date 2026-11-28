@@ -10,7 +10,56 @@ All packages ship together at one version; there is no per-package versioning. S
 
 ## [Unreleased]
 
+### Upgrading
+
+The FASTER engine is removed, and the paged store is renamed for what it is: MelangeLog under a
+key directory, in `MelangeDB.Storage.Paged` (road-to-0.6 phase 33). Nothing on disk migrates: the
+hot store is rebuilt from the commit log on every start, so the first start rebuilds it into
+MelangeLog, as every start already did.
+
+- **Package.** Replace `MelangeDB.Storage.Faster` with `MelangeDB.Storage.Paged`. The old id is
+  published once more at this version as an empty package that depends on `MelangeDB.Storage.Paged`,
+  so a restore that only bumps the version keeps working; it is deprecated on nuget.org and gets no
+  later version.
+- **Code.** Replace `using MelangeDB.Storage.Faster;` with `using MelangeDB.Storage.Paged;` and
+  `UseFasterHotStore()` with `UsePagedHotStore()`. Both old names still compile, with an obsolete
+  warning at the call, until 0.7. `FasterHotStore` and `FasterHotStoreProvider` are renamed
+  `PagedHotStore` and `PagedHotStoreProvider`, with no forwarders. Delete any line that sets
+  `HotStoreOptions.PagedEngine`.
+- **Configuration.**
+  - **`HotStore:PagedEngine = Faster` refuses to start**, naming the key and the fix: remove the key.
+    Any value other than `MelangeLog` refuses the same way. `MelangeLog` is accepted and ignored.
+  - **`HotStore:Engine = Faster`** still selects the paged store through 0.6, and logs EventId 1103
+    (Warning) each time a store is created. Set it to `Paged`, or remove it (`Auto` picks the paged
+    store when it is registered). `Faster` stops being accepted in 0.7.
+- **Disk.** Files a killed 0.5 process left from FASTER (`main.hlog.N`, `blob.hlog.N` in
+  `HotStore:Path`) are deleted at the first start, with EventId 1521. They were never read.
+- **A cluster** upgrades node by node; remove `HotStore:PagedEngine = Faster` from a node's
+  configuration before upgrading it.
+
+### Removed
+
+- **The FASTER engine** (`HotStore:PagedEngine = Faster`) and the `Microsoft.FASTER.Core`
+  dependency. Microsoft.FASTER.Core has been unmaintained upstream since August 2026, and MelangeLog,
+  the default since 0.5.0, now holds any key FASTER did (phase 32). The bake-off's numbers for it
+  stay in [docs/design/hot-store-bakeoff.md](docs/design/hot-store-bakeoff.md), with how to rerun
+  them from a pre-0.6 commit.
+- **`HotStore:PagedEngine`** and the `PagedEngine` enum: one possible value is no setting.
+- **The load tool's `--paged-engine`** takes only `melangelog`, which changes nothing, and
+  `--hot-store` is `inmemory` or `paged` (`faster` is still read as `paged`).
+- **CI's per-engine store runs** (`MELANGE_TEST_PAGED_ENGINE`). The store suite runs once on the
+  native key directory and once on the managed one, on every platform. The cluster suite's switch to
+  paged stores is now `MELANGE_TEST_PAGED_STORE=1`.
+
 ### Changed
+
+- **The paged store is `MelangeDB.Storage.Paged`** (was `MelangeDB.Storage.Faster`), registered with
+  `UsePagedHotStore()` and selected with `HotStore:Engine = Paged` (`HotStoreEngine.Paged`, which
+  keeps the number `Faster` had). `PagedHotStore` and `PagedHotStoreProvider` replace the
+  `Faster`-named types. See Upgrading for what still accepts the old names.
+- **`HotStore:HashBuckets`** is documented as what it now is: MelangeLog's starting index size. The
+  index grows by itself, so a figure that is too small costs growth steps rather than long chains.
+- **EventId 1512** no longer names `HotStore:PagedEngine`; it still names the engine.
 
 - **MelangeLog holds any primary key the commit log can record (#307).** The 0.5 releases refused
   long keys under MelangeLog, before they reached the log, and the 0.5.0 upgrade notes kept

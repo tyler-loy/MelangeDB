@@ -2,7 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using MelangeDB.Core;
-using MelangeDB.Storage.Faster;
+using MelangeDB.Storage.Paged;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace MelangeDB.HotStoreBakeoff;

@@ -2,7 +2,7 @@ using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
-namespace MelangeDB.Storage.Faster;
+namespace MelangeDB.Storage.Paged;
 
 /// <summary>A reference to one encoded entry, wherever it lives: a page, or a scratch buffer.</summary>
 internal readonly unsafe struct EntryRef(byte* pointer, int size)

@@ -487,7 +487,9 @@ So the hot tier is staged:
 1. `InMemoryHotStore` — dictionary + log recovery. Trivially correct, fast to write, ideal for tests.
    Since the log is the source of truth, this is a *legitimate* projection, not a stub.
 2. `FasterHotStore` — `Microsoft.FASTER.Core` 2.6.5, published and versioned. Brings the hybrid log
-   and spill-to-disk, which is the property that actually answers the RAM complaint.
+   and spill-to-disk, which is the property that actually answers the RAM complaint. **Outcome:**
+   it shipped through 0.4 and stayed selectable in 0.5; 0.6 removed it, FASTER being unmaintained
+   upstream since August 2026, and renamed the store `PagedHotStore` in `MelangeDB.Storage.Paged`.
 3. Vendored Tsavorite, *if and only if* benchmarks justify the source dependency. **Outcome:** it was
    vendored and benchmarked ([design/hot-store-bakeoff.md](design/hot-store-bakeoff.md)), and lost to
    an engine of our own, `MelangeLog`, the paged store's default since 0.5.0; Tsavorite was removed
@@ -535,7 +537,7 @@ one large write set, rather than one transaction per row.
 src/MelangeDB.Abstractions      attributes, ReducerContext, Identity, core interfaces (no deps)
 src/MelangeDB.Core              schema model, write set, transactions, commit log, dispatcher, appliers
 src/MelangeDB.Protocol          wire format: frames, MessagePack codecs, reducer argument encoding
-src/MelangeDB.Storage.Faster    FASTER-backed IHotStore
+src/MelangeDB.Storage.Paged     the paged IHotStore: MelangeLog under a native key directory
 src/MelangeDB.Storage.Postgres  relational applier + reader
 src/MelangeDB.Server            websocket transport, subscription engine, auth
 src/MelangeDB.Client            C# client

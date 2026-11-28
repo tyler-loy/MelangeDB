@@ -2,7 +2,7 @@ using System.Linq;
 using MelangeDB.Core;
 using Xunit;
 
-namespace MelangeDB.Storage.Faster.Tests;
+namespace MelangeDB.Storage.Paged.Tests;
 
 /// <summary>
 /// Issue #137, the write that PRODUCED the unreadable row — not the forced-corruption path
@@ -24,7 +24,7 @@ public class BlobShrinkRepro137Tests
     [Fact]
     public void A_paged_blob_updated_smaller_reads_back_at_the_new_size()
     {
-        using var harness = new StoreHarness(StoreKind.Faster, tables: [typeof(TerrainBlob)]);
+        using var harness = new StoreHarness(StoreKind.Paged, tables: [typeof(TerrainBlob)]);
 
         harness.Invoke("v2", ctx =>
             ctx.Db.Insert(new TerrainBlob { ChunkId = 606596, Region = 1, Data = StoreContractTests.MakeBlob(2, V2) }));
@@ -47,7 +47,7 @@ public class BlobShrinkRepro137Tests
     [Fact]
     public void The_shrink_survives_a_restart()
     {
-        using var harness = new StoreHarness(StoreKind.Faster, tables: [typeof(TerrainBlob)]);
+        using var harness = new StoreHarness(StoreKind.Paged, tables: [typeof(TerrainBlob)]);
         harness.Invoke("v2", ctx =>
             ctx.Db.Insert(new TerrainBlob { ChunkId = 606596, Region = 1, Data = StoreContractTests.MakeBlob(2, V2) }));
         harness.Invoke("v3", ctx =>

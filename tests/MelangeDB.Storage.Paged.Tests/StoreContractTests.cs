@@ -1,16 +1,16 @@
 using Xunit;
 
-namespace MelangeDB.Storage.Faster.Tests;
+namespace MelangeDB.Storage.Paged.Tests;
 
 /// <summary>
-/// The store contract: the same suite runs against the in-memory store and the FASTER store, and
+/// The store contract: the same suite runs against the in-memory store and the paged store, and
 /// every operation must return identical results — point lookups, full scans, index scans, range
 /// scans, and byte-faithful recovery. The in-memory store is the reference implementation; the
-/// FASTER store earns its place by being indistinguishable through the seam.
+/// paged store earns its place by being indistinguishable through the seam.
 /// </summary>
 public class StoreContractTests
 {
-    public static TheoryData<StoreKind> Stores => new(StoreKind.InMemory, StoreKind.Faster);
+    public static TheoryData<StoreKind> Stores => new(StoreKind.InMemory, StoreKind.Paged);
 
     [Theory]
     [MemberData(nameof(Stores))]
@@ -298,7 +298,7 @@ public class StoreContractTests
     }
 
     /// <summary>
-    /// <c>ScanKeyRange</c> against both engines, and against both of the FASTER store's key
+    /// <c>ScanKeyRange</c> against both engines, and against both of the paged store's key
     /// directories — a paged table's is its directory of hybrid-log locations, a resident table's
     /// is its row map, and the two are different objects behind the same call.
     /// <para>

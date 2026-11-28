@@ -2,7 +2,7 @@ using System.Buffers.Binary;
 using MelangeDB.Core;
 using Xunit;
 
-namespace MelangeDB.Storage.Faster.Tests;
+namespace MelangeDB.Storage.Paged.Tests;
 
 /// <summary>
 /// A MelangeLog record whose bytes went bad, in memory or on disk: a point read refuses it rather
@@ -79,17 +79,17 @@ public sealed class IntegrityFaultTests
     public void A_corrupt_row_in_the_store_is_refused_by_a_read_skipped_by_a_scan_and_rebuilt_on_restart()
     {
         using var harness = new StoreHarness(
-            StoreKind.Faster,
+            StoreKind.Paged,
             options => options.Residency.Default = Residency.Paged,
             tables: [typeof(Creature)],
-            provider: new FasterHotStoreProvider(new MelangeLogPagedKvFactory()));
+            provider: new PagedHotStoreProvider(new MelangeLogPagedKvFactory()));
         harness.Invoke("seed", ctx =>
         {
             for (var i = 0; i < 100; i++)
                 ctx.Db.Insert(new Creature { ChunkId = i % 5, Name = $"c{i}", X = i });
         });
         var table = harness.Engine.Schema.Get(typeof(Creature)).Id;
-        var store = (FasterHotStore)harness.Engine.HotStore;
+        var store = (PagedHotStore)harness.Engine.HotStore;
         var victim = store.ScanKeys(table).First();
 
         store.CorruptPagedRowForTest(table, victim);

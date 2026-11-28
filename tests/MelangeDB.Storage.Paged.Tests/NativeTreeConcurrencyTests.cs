@@ -4,7 +4,7 @@ using System.IO.Hashing;
 using System.Runtime.CompilerServices;
 using Xunit;
 
-namespace MelangeDB.Storage.Faster.Tests;
+namespace MelangeDB.Storage.Paged.Tests;
 
 /// <summary>
 /// One writer committing continuously while readers walk the latest version and older ones they

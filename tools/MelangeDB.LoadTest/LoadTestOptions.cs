@@ -85,11 +85,11 @@ public sealed class LoadTestOptions
     /// </summary>
     public bool FastFailover { get; set; }
 
-    /// <summary>HotStore:Engine for every node: "inmemory" or "faster".</summary>
+    /// <summary>
+    /// HotStore:Engine for every node: "inmemory" or "paged". The flag's "faster", the paged store's
+    /// name before 0.6, is read as "paged", so recorded command lines still run.
+    /// </summary>
     public string HotStore { get; set; } = "inmemory";
-
-    /// <summary>HotStore:PagedEngine for every node, when <see cref="HotStore"/> is "faster": "faster" or "melangelog".</summary>
-    public string PagedEngine { get; set; } = "melangelog";
 
     /// <summary>HotStore:MemoryBudgetBytes for every node, in MiB; null keeps the library's 128 MiB.</summary>
     public int? BudgetMb { get; set; }
@@ -293,22 +293,23 @@ public sealed class LoadTestOptions
                     case "--heartbeat-ms": options.HeartbeatMs = int.Parse(value, CultureInfo.InvariantCulture); break;
                     case "--failure-timeout-ms": options.FailureTimeoutMs = int.Parse(value, CultureInfo.InvariantCulture); break;
                     case "--hot-store":
-                        if (value is not ("inmemory" or "faster"))
+                        if (value is not ("inmemory" or "paged" or "faster"))
                         {
-                            error.WriteLine($"--hot-store takes 'inmemory' or 'faster', not '{value}'.");
+                            error.WriteLine($"--hot-store takes 'inmemory' or 'paged', not '{value}'.");
                             return null;
                         }
 
-                        options.HotStore = value;
+                        options.HotStore = value == "faster" ? "paged" : value;
                         break;
                     case "--paged-engine":
-                        if (value is not ("faster" or "melangelog"))
+                        // HotStore:PagedEngine's flag. MelangeLog is the only engine since 0.6, so
+                        // naming it changes nothing, and naming FASTER is refused as the setting is.
+                        if (value != "melangelog")
                         {
-                            error.WriteLine($"--paged-engine takes 'faster' or 'melangelog', not '{value}'.");
+                            error.WriteLine($"--paged-engine '{value}' is not an engine: FASTER was removed in 0.6 and MelangeLog is the only one. Drop the flag.");
                             return null;
                         }
 
-                        options.PagedEngine = value;
                         break;
                     case "--budget-mb": options.BudgetMb = int.Parse(value, CultureInfo.InvariantCulture); break;
                     case "--rows":

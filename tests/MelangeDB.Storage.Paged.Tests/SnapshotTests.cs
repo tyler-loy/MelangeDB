@@ -1,7 +1,7 @@
 using MelangeDB.Core;
 using Xunit;
 
-namespace MelangeDB.Storage.Faster.Tests;
+namespace MelangeDB.Storage.Paged.Tests;
 
 /// <summary>
 /// Snapshots and log compaction: snapshot at an LSN, truncate the log behind it, and restart from
@@ -12,7 +12,7 @@ namespace MelangeDB.Storage.Faster.Tests;
 /// </summary>
 public class SnapshotTests
 {
-    public static TheoryData<StoreKind> Stores => new(StoreKind.InMemory, StoreKind.Faster);
+    public static TheoryData<StoreKind> Stores => new(StoreKind.InMemory, StoreKind.Paged);
 
     private static StoreHarness CreateHarness(StoreKind kind, FakeClock clock, Action<MelangeDbOptions>? configure = null) =>
         new(

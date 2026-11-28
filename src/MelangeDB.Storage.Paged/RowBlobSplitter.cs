@@ -1,7 +1,7 @@
 using System.Buffers.Binary;
 using MelangeDB.Core;
 
-namespace MelangeDB.Storage.Faster;
+namespace MelangeDB.Storage.Paged;
 
 /// <summary>
 /// Splits large <c>byte[]</c> column payloads out of a serialized row and splices them back —

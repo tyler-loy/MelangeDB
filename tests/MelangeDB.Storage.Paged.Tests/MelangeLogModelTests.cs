@@ -2,14 +2,14 @@ using System.Buffers.Binary;
 using MelangeDB.Core;
 using Xunit;
 
-namespace MelangeDB.Storage.Faster.Tests;
+namespace MelangeDB.Storage.Paged.Tests;
 
 /// <summary>
 /// melangelog against a dictionary, under randomized upserts, deletes, reads and batched reads. Tiny
 /// pages, ring and segments put every path under load: eviction, records spanning pages and segments,
 /// in-place shrink and regrow (#137), and blind appends over flushed records, with the live-byte
 /// accounting checked against the log at the end. The store suite runs the engine through the whole
-/// store (MELANGE_TEST_PAGED_ENGINE=melangelog); this drives the key-value space on its own.
+/// store; this drives the key-value space on its own.
 /// </summary>
 public sealed class MelangeLogModelTests
 {

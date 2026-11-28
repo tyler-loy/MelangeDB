@@ -1,11 +1,11 @@
 using MelangeDB.Core;
 using Xunit;
 
-namespace MelangeDB.Storage.Faster.Tests;
+namespace MelangeDB.Storage.Paged.Tests;
 
 /// <summary>
 /// Recovery's bulk mode (#51): the engine takes the whole replay through <see cref="IBulkRecovery"/>
-/// when the store offers it, so the FASTER store's managed state builds through builders and
+/// when the store offers it, so the paged store's managed state builds through builders and
 /// publishes one version per table rather than one structurally shared version per replayed op.
 /// These tests pin the equivalence: a store rebuilt through bulk mode answers exactly like the
 /// store that produced the log — rows, secondary indexes, counts, and residency included.
@@ -13,16 +13,16 @@ namespace MelangeDB.Storage.Faster.Tests;
 public class BulkRecoveryTests
 {
     [Fact]
-    public void The_faster_store_offers_bulk_recovery()
+    public void The_paged_store_offers_bulk_recovery()
     {
-        using var faster = new StoreHarness(StoreKind.Faster);
-        Assert.IsAssignableFrom<IBulkRecovery>(faster.Engine.HotStore);
+        using var paged = new StoreHarness(StoreKind.Paged);
+        Assert.IsAssignableFrom<IBulkRecovery>(paged.Engine.HotStore);
     }
 
     [Fact]
     public void Replay_through_bulk_mode_rebuilds_rows_indexes_and_counts_identically()
     {
-        using var harness = new StoreHarness(StoreKind.Faster);
+        using var harness = new StoreHarness(StoreKind.Paged);
 
         // A mixed history over both tiers: inserts, updates that move an indexed value (unindex +
         // reindex through the builders), and deletes (remove + unindex through the builders).
@@ -59,7 +59,7 @@ public class BulkRecoveryTests
     public void Auto_demotion_crossing_its_threshold_mid_replay_lands_paged_and_intact()
     {
         using var harness = new StoreHarness(
-            StoreKind.Faster,
+            StoreKind.Paged,
             options => options.Residency.AutoThresholdBytes = 64 * 1024);
 
         for (var i = 0; i <= 80; i++)

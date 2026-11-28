@@ -6,37 +6,39 @@ using MelangeDB.Core;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
-namespace MelangeDB.Storage.Faster;
+namespace MelangeDB.Storage.Paged;
 
 /// <summary>
-/// The paged hot store: paged tables live in a storage engine's key-value spaces (FASTER hybrid logs
-/// by default; <c>HotStore:PagedEngine</c> selects another, see <see cref="IPagedKv"/>) whose
+/// The paged hot store: paged tables live in a storage engine's key-value spaces (MelangeLog's
+/// append-only logs; the bake-off swaps in others through <see cref="IPagedKv"/>) whose
 /// in-memory portion is capped by <c>HotStore:MemoryBudgetBytes</c>, so the working set bounds memory instead of the
 /// dataset; resident tables are pinned wholly in managed memory outside that budget. Large
-/// <c>byte[]</c> payloads are stored out of line in a second hybrid log, so a blob table's main
+/// <c>byte[]</c> payloads are stored out of line in a second log, so a blob table's main
 /// records stay small and scanning by key faults no blobs. Store-owned indexes: the key directory
 /// and every secondary index (equality and range) are kept in managed memory beside the data, with
 /// each row's indexed values recorded on its directory entry so index maintenance never reads the
 /// old row back from disk.
 ///
-/// <para>Recovery is the engine's, not FASTER's — a settled phase 07 trade. The commit log (plus
-/// its snapshot) is the source of truth and this store is a projection, rebuilt through
-/// <see cref="LoadSnapshot"/> and log replay on <b>every</b> start, clean shutdown included:
-/// FASTER's checkpoint/recovery machinery stays entirely out of the picture, one recovery story
-/// covers both store engines, and crash consistency is inherited from the log. The cost is startup
-/// time proportional to snapshot size — sequential I/O, seconds at the reference scale.</para>
+/// <para>Recovery is <see cref="MelangeEngine"/>'s, not the storage engine's — a settled phase 07
+/// trade. The commit log (plus its snapshot) is the source of truth and this store is a
+/// projection, rebuilt through <see cref="LoadSnapshot"/> and log replay on <b>every</b> start,
+/// clean shutdown included: the storage engine keeps no checkpoints and recovers nothing of its
+/// own, one recovery story covers both stores, and crash consistency is inherited from the log.
+/// The cost is startup time proportional to snapshot size — sequential I/O, seconds at the
+/// reference scale.</para>
 ///
 /// <para><b>Pinned reads</b> (<see cref="IReadViewSource"/>) are split the way the store itself is.
 /// Everything in managed memory — the key directory, the secondary indexes, and a resident table's
 /// rows — is held in persistent containers, so a view captures those by reference exactly as the
 /// in-memory store does. A <em>paged</em> row's payload cannot be captured that way: it lives in the
-/// hybrid log, where an upsert overwrites in place and leaves no old version to read. Those are
-/// covered by an undo overlay instead — while any view is open, a write to a paged row first stashes
-/// the row's pre-image on every view that has not already recorded one. The cost is therefore
+/// engine's log, where an upsert overwrites in place while the record is in memory and leaves no
+/// old version to read. Those are covered by an undo overlay instead — while any view is open, a
+/// write to a paged row first stashes the row's pre-image on every view that has not already
+/// recorded one. The cost is therefore
 /// proportional to <em>writes during the window</em>, not to table size: a sweep scanning a million
 /// rows while fifty change pays for fifty.</para>
 /// </summary>
-public sealed class FasterHotStore : IHotStore, IResidencyControl, IReadViewSource, IBulkRecovery, IDisposable
+public sealed class PagedHotStore : IHotStore, IResidencyControl, IReadViewSource, IBulkRecovery, IDisposable
 {
     private readonly SchemaRegistry _registry;
     private readonly ILogger _logger;
@@ -71,21 +73,23 @@ public sealed class FasterHotStore : IHotStore, IResidencyControl, IReadViewSour
     private byte[] _keyScratch = new byte[64];
     private bool _disposed;
 
-    public FasterHotStore(HotStoreContext context)
-        : this(context, FasterPagedKvFactory.Instance)
+    /// <summary>The store on MelangeLog, configured from <c>HotStore:MelangeLog:*</c>.</summary>
+    public PagedHotStore(HotStoreContext context)
+        : this(context, PagedEngines.Default(context?.Options.HotStore, context?.LoggerFactory))
     {
     }
 
     /// <summary>
     /// The store over another engine's key-value spaces: everything but where the paged bytes live
-    /// is this class's own. FASTER is the shipped engine; the constructor is how a bake-off swaps it.
+    /// is this class's own. MelangeLog is the shipped engine; the constructor is how the tests
+    /// inject faults into it and how the bake-off swaps it.
     /// </summary>
-    internal FasterHotStore(HotStoreContext context, IPagedKvFactory engine)
+    internal PagedHotStore(HotStoreContext context, IPagedKvFactory engine)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(engine);
         _registry = context.Schema;
-        _logger = context.LoggerFactory.CreateLogger<FasterHotStore>();
+        _logger = context.LoggerFactory.CreateLogger<PagedHotStore>();
         EngineName = engine.EngineName;
         LogMessages.PagedEngine(_logger, engine.EngineName);
         _autoThresholdBytes = context.Options.Residency.AutoThresholdBytes;
@@ -98,9 +102,11 @@ public sealed class FasterHotStore : IHotStore, IResidencyControl, IReadViewSour
         var hashBuckets = HashBuckets(context.Options.HotStore);
 
         // The store is rebuilt from snapshot + log replay on every start, so files left by a
-        // previous run (clean or crashed) are stale projections; each space opens empty.
+        // previous run (clean or crashed) are stale projections; each space opens empty, and the
+        // engine sweeps its own files. 0.5's FASTER engine had other names, so they are swept here.
         var path = context.Options.HotStore.Path;
         Directory.CreateDirectory(path);
+        LegacyFasterFiles.Sweep(path, _logger);
         _main = engine.Open(path, PagedKvSpace.Main, 1L << mainMemoryBits, hashBuckets);
         if (anyBlobColumns)
             _blob = engine.Open(path, PagedKvSpace.Blob, 1L << blobMemoryBits, hashBuckets);
@@ -191,8 +197,8 @@ public sealed class FasterHotStore : IHotStore, IResidencyControl, IReadViewSour
 
     /// <summary>
     /// Enters recovery's bulk mode — see <see cref="IBulkRecovery"/>. The managed state (resident
-    /// rows, the key directory, secondary indexes) accumulates in builders; FASTER upserts are
-    /// unchanged, since the hybrid log was never the cost. Recovery replays 269MB logs one
+    /// rows, the key directory, secondary indexes) accumulates in builders; the engine's upserts are
+    /// unchanged, since its log was never the cost. Recovery replays 269MB logs one
     /// single-op record at a time, and each op was paying a path copy of its table's containers
     /// for a version no reader could observe.
     /// </summary>
@@ -252,7 +258,7 @@ public sealed class FasterHotStore : IHotStore, IResidencyControl, IReadViewSour
         if (!_tables.TryGetValue(table, out var state))
             return false;
 
-        // The key directory (paged) or the resident row map answers this — no FASTER read, no
+        // The key directory (paged) or the resident row map answers this — no engine read, no
         // out-of-line payload. The version is immutable, so no lock is needed, exactly as the
         // resident TryGetRow fast path reasons.
         var version = state.Acquire();
@@ -446,7 +452,7 @@ public sealed class FasterHotStore : IHotStore, IResidencyControl, IReadViewSour
     /// thread. Each condition warns when it starts (EventIds 1519, 1518), every five minutes while it
     /// lasts, and logs once when it clears.
     /// </summary>
-    private sealed class CompactionPressure(FasterHotStore store, IPagedKv[] spaces)
+    private sealed class CompactionPressure(PagedHotStore store, IPagedKv[] spaces)
     {
         private static readonly TimeSpan CheckEvery = TimeSpan.FromSeconds(1);
         private static readonly TimeSpan RepeatEvery = TimeSpan.FromMinutes(5);
@@ -749,12 +755,12 @@ public sealed class FasterHotStore : IHotStore, IResidencyControl, IReadViewSour
     /// A <b>resident</b> table reads entirely from the pinned version, with no lock and no overlay —
     /// which is the case worth optimising, since a table a sweep scans hot is exactly the one to
     /// declare <see cref="Residency.Resident"/>. A <b>paged</b> table's row payload lives in the
-    /// hybrid log behind a single FASTER session, so each row read takes the store lock for its own
-    /// duration. That still frees the engine's write lock for the whole body, which is the point;
-    /// it does not make paged reads concurrent with writers, which a per-view FASTER session would.
+    /// engine's log, which is called under the store lock only, so each row read takes the store lock
+    /// for its own duration. That still frees the engine's write lock for the whole body, which is
+    /// the point; it does not make paged reads concurrent with writers.
     /// </para>
     /// </summary>
-    private sealed class ReadView(FasterHotStore store, ulong lsn, Dictionary<TableId, PinnedTable> tables)
+    private sealed class ReadView(PagedHotStore store, ulong lsn, Dictionary<TableId, PinnedTable> tables)
         : IHotStoreReadView
     {
         private readonly Dictionary<UndoKey, byte[]?> _undo = [];
@@ -1145,7 +1151,7 @@ public sealed class FasterHotStore : IHotStore, IResidencyControl, IReadViewSour
     }
 
     /// <summary>
-    /// Reads a block of rows with their FASTER reads in flight together: every main record is
+    /// Reads a block of rows with their engine reads in flight together: every main record is
     /// issued, then completed in one wait, then every out-of-line payload the same way. A paged
     /// scan used to read one row at a time, each read a synchronous wait on a random disk read,
     /// which made a million-row snapshot or border reset take four to five minutes (#212). The
@@ -1474,14 +1480,14 @@ public sealed class FasterHotStore : IHotStore, IResidencyControl, IReadViewSour
     }
 
     /// <summary>
-    /// Hash buckets for the FASTER index: the operator's figure when set, else derived from the
+    /// The engine's starting index size: the operator's figure when set, else derived from the
     /// memory budget. A bucket holds several entries, so the target is roughly one per few
     /// expected records; the budget is the only proxy for record count the store has at
     /// construction, since the rows themselves arrive later by replay.
     /// <para>
     /// The previous fixed 65,536 sized the index for about a quarter of a million records whatever
-    /// the budget said. Past that, chains lengthen and a lookup that should be one probe becomes
-    /// several -- each one a candidate for a pending completion on a paged table.
+    /// the budget said. Under FASTER, before 0.6, chains then lengthened for good; MelangeLog grows
+    /// its index instead, so a good start saves the growth steps while the table fills.
     /// </para>
     /// </summary>
     private static long HashBuckets(HotStoreOptions options)
@@ -1918,7 +1924,7 @@ public sealed class FasterHotStore : IHotStore, IResidencyControl, IReadViewSour
             LoggerMessage.Define<string>(
                 LogLevel.Information,
                 new EventId(1512, "PagedEngine"),
-                "The paged hot store keeps paged rows in the {Engine} engine (HotStore:PagedEngine).");
+                "The paged hot store keeps paged rows in the {Engine} engine.");
 
         public static void PagedEngine(ILogger logger, string engine) => PagedEngineMessage(logger, engine, null);
 

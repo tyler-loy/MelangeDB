@@ -109,7 +109,7 @@ commit as a deployment that cannot lose an acknowledged write does.
 
 - **`WithSetting(key, value)`** sets any configuration key, as appsettings would.
 - **`ConfigureMelange(builder => ...)`** adds to the MelangeDB registration: event handlers, the
-  FASTER hot store (`UseFasterHotStore()`), anything the host's builder takes.
+  paged hot store (`UsePagedHotStore()`), anything the host's builder takes.
 - **`world.Engine`** is the engine itself, **an escape hatch rather than the intended path.** It
   reaches what the kit's surface does not, such as `Engine.Log` and `Engine.TakeSnapshot()`. Avoid
   `Engine.Invoke(...)` with an ad-hoc body: it skips argument decoding, validation and the

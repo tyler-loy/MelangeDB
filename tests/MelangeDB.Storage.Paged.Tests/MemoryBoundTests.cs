@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 using MelangeDB.Core;
 using Xunit;
 
-namespace MelangeDB.Storage.Faster.Tests;
+namespace MelangeDB.Storage.Paged.Tests;
 
 /// <summary>
 /// The phase's whole point: a dataset larger than the memory budget queried correctly with
@@ -26,7 +26,7 @@ public class MemoryBoundTests
         var datasetBytes = (long)RowCount * BlobSize;
         var (baselineWorkingSet, baselineHeap) = MeasureMemory();
 
-        using var harness = new StoreHarness(StoreKind.Faster, tables: [typeof(TerrainBlob)]);
+        using var harness = new StoreHarness(StoreKind.Paged, tables: [typeof(TerrainBlob)]);
         Assert.Equal(8 * 1024 * 1024, harness.Options.HotStore.MemoryBudgetBytes);
 
         // Loaded in batches, the shape a real world generator uses — one giant write set would
@@ -85,7 +85,7 @@ public class MemoryBoundTests
         const int rowCount = 500;
         const int blobSize = 200 * 1024; // 100 MiB of blobs.
 
-        using var harness = new StoreHarness(StoreKind.Faster, tables: [typeof(TerrainBlob)]);
+        using var harness = new StoreHarness(StoreKind.Paged, tables: [typeof(TerrainBlob)]);
         var rows = new List<BulkRow>(rowCount);
         for (var i = 0; i < rowCount; i++)
         {

@@ -2,7 +2,7 @@ using System.Diagnostics;
 using MelangeDB.Core;
 using Xunit;
 
-namespace MelangeDB.Storage.Faster.Tests;
+namespace MelangeDB.Storage.Paged.Tests;
 
 /// <summary>
 /// #199: what a long read over a paged store did to everything else, and what a read that
@@ -19,7 +19,7 @@ public class DisposedStoreReadTests(ITestOutputHelper output)
 
     private static StoreHarness Seeded()
     {
-        var harness = new StoreHarness(StoreKind.Faster, tables: [typeof(TerrainBlob)]);
+        var harness = new StoreHarness(StoreKind.Paged, tables: [typeof(TerrainBlob)]);
         for (var start = 0; start < Rows; start += 5_000)
         {
             var first = start;

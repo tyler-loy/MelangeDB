@@ -1,10 +1,10 @@
 using MelangeDB.Core;
 using Xunit;
 
-namespace MelangeDB.Storage.Faster.Tests;
+namespace MelangeDB.Storage.Paged.Tests;
 
 /// <summary>
-/// Paged scans read their rows a block at a time, with each block's FASTER reads in flight
+/// Paged scans read their rows a block at a time, with each block's engine reads in flight
 /// together, rather than one synchronous disk read per row (#212). The block boundary is new
 /// surface: a row at the edge of a block, the short last block, a read completed from disk rather
 /// than memory, a row overwritten after a view pinned it. These run with far more rows than the
@@ -17,7 +17,7 @@ public class BatchedScanTests
 
     private static StoreHarness Seeded()
     {
-        var harness = new StoreHarness(StoreKind.Faster, tables: [typeof(TerrainBlob)]);
+        var harness = new StoreHarness(StoreKind.Paged, tables: [typeof(TerrainBlob)]);
         var rows = new List<BulkRow>(Rows);
         for (var i = 0; i < Rows; i++)
         {

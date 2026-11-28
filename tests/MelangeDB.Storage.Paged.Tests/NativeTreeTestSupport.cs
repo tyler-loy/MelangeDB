@@ -1,7 +1,7 @@
 using System.Runtime.CompilerServices;
 using Xunit;
 
-namespace MelangeDB.Storage.Faster.Tests;
+namespace MelangeDB.Storage.Paged.Tests;
 
 /// <summary>Byte-wise ordering, exactly as the tree's plain order defines it.</summary>
 internal sealed class BytewiseComparer : IComparer<byte[]>

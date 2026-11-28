@@ -2,7 +2,7 @@ using System.Diagnostics.Metrics;
 using MelangeDB.Core;
 using Xunit;
 
-namespace MelangeDB.Storage.Faster.Tests;
+namespace MelangeDB.Storage.Paged.Tests;
 
 /// <summary>
 /// Residency behaviour: resolution (config over attribute over default), Auto's threshold
@@ -15,7 +15,7 @@ public class ResidencyTests
     [Fact]
     public void Attribute_residency_reaches_the_store()
     {
-        using var harness = new StoreHarness(StoreKind.Faster);
+        using var harness = new StoreHarness(StoreKind.Paged);
         var statistics = harness.Engine.HotStore.Statistics();
         Assert.Equal(Residency.Resident, statistics.Tables.Single(t => t.Name == "ItemDefinition").Residency);
         Assert.Equal(Residency.Paged, statistics.Tables.Single(t => t.Name == "TerrainBlob").Residency);
@@ -26,7 +26,7 @@ public class ResidencyTests
     public void Config_override_wins_over_the_attribute()
     {
         using var harness = new StoreHarness(
-            StoreKind.Faster,
+            StoreKind.Paged,
             options => options.Residency.PerTable["ItemDefinition"] = Residency.Paged);
         var statistics = harness.Engine.HotStore.Statistics();
         Assert.Equal(Residency.Paged, statistics.Tables.Single(t => t.Name == "ItemDefinition").Residency);
@@ -36,7 +36,7 @@ public class ResidencyTests
     public void Residency_default_applies_to_unannotated_tables()
     {
         using var harness = new StoreHarness(
-            StoreKind.Faster,
+            StoreKind.Paged,
             options => options.Residency.Default = Residency.Resident);
         var statistics = harness.Engine.HotStore.Statistics();
 
@@ -50,7 +50,7 @@ public class ResidencyTests
     public void Auto_table_demotes_to_paged_past_the_threshold_and_stays_correct()
     {
         using var harness = new StoreHarness(
-            StoreKind.Faster,
+            StoreKind.Paged,
             options => options.Residency.AutoThresholdBytes = 64 * 1024);
 
         harness.Invoke("small", ctx => ctx.Db.Insert(new AutoSized { Id = 0, Payload = StoreContractTests.MakeBlob(0, 1000) }));
@@ -80,7 +80,7 @@ public class ResidencyTests
     [Fact]
     public void Runtime_override_promotes_and_demotes_with_identical_results()
     {
-        using var harness = new StoreHarness(StoreKind.Faster);
+        using var harness = new StoreHarness(StoreKind.Paged);
         harness.Invoke("seed", ctx =>
         {
             for (var i = 0; i < 30; i++)
@@ -126,7 +126,7 @@ public class ResidencyTests
         var baseline = GC.GetTotalMemory(forceFullCollection: true);
 
         using var harness = new StoreHarness(
-            StoreKind.Faster,
+            StoreKind.Paged,
             options => options.Residency.PerTable["TerrainBlob"] = Residency.Resident,
             tables: [typeof(TerrainBlob)]);
 
@@ -169,7 +169,7 @@ public class ResidencyTests
     [Fact]
     public void Store_metrics_report_per_table_measurements()
     {
-        using var harness = new StoreHarness(StoreKind.Faster);
+        using var harness = new StoreHarness(StoreKind.Paged);
         harness.Invoke("seed", ctx =>
         {
             ctx.Db.Insert(new ItemDefinition { Id = 1, Name = "sword", Value = 5 });

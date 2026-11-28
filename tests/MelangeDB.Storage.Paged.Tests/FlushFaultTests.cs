@@ -1,7 +1,7 @@
 using MelangeDB.Core;
 using Xunit;
 
-namespace MelangeDB.Storage.Faster.Tests;
+namespace MelangeDB.Storage.Paged.Tests;
 
 /// <summary>
 /// A paged store whose disk fails. MelangeLog's flusher hits the error off the writer's thread; the
@@ -41,9 +41,9 @@ public sealed class FlushFaultTests
     public void A_store_that_cannot_flush_closes_the_engine_to_writes_and_a_restart_rebuilds_it()
     {
         var failing = true;
-        var provider = new FasterHotStoreProvider(new MelangeLogPagedKvFactory(failFlushForTest: page => Volatile.Read(ref failing) && page >= 4));
+        var provider = new PagedHotStoreProvider(new MelangeLogPagedKvFactory(failFlushForTest: page => Volatile.Read(ref failing) && page >= 4));
         using var harness = new StoreHarness(
-            StoreKind.Faster,
+            StoreKind.Paged,
             options => options.Residency.Default = Residency.Paged,
             tables: [typeof(TerrainBlob)],
             provider: provider);

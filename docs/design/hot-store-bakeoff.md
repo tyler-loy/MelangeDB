@@ -24,6 +24,17 @@ refused long keys under it, which made FASTER the only engine for a schema with 
 long key now runs across pages the way a large value does, and the record format is otherwise
 unchanged. The measurements below used 8-byte primary keys throughout.
 
+**Update, 0.6 (phase 33): FASTER was removed**, and `HotStore:PagedEngine` with it: with long keys
+on MelangeLog, nothing needed an unmaintained engine, which MelangeLog had measured ahead of on
+reads and level with or better on writes ([PERFORMANCE.md](../PERFORMANCE.md)). The store package is renamed
+`MelangeDB.Storage.Paged` ([road-to-0.6/plan-phase-33.md](../road-to-0.6/plan-phase-33.md)). FASTER's
+numbers below stay for comparison. The adapter is in the history up to `dc9eae7`
+(`git show dc9eae7:src/MelangeDB.Storage.Faster/FasterPagedKv.cs`); to rerun it, build the bake-off
+from that commit and name `faster` in `--engines`, for example
+`git worktree add ../melange-faster dc9eae7`, then the [Reproducing](#reproducing) commands with
+`--engines faster,melangelog` from that tree. The bake-off from 0.6 on compares `melangelog`,
+`lmdb`, `rocksdb` and `zonetree`.
+
 ## Why
 
 The paged hot store keeps paged rows in `Microsoft.FASTER.Core` 2.6.5. FASTER's repository has said
@@ -52,7 +63,7 @@ Tsavorite, which was.
 
 FASTER is used for one narrow job: key → bytes for paged rows (the main space) and for large
 bytes-column payloads (the blob space). The spike put exactly that behind an internal seam,
-`IPagedKv` (read, batched read, upsert, delete), in `src/MelangeDB.Storage.Faster/PagedKv.cs`.
+`IPagedKv` (read, batched read, upsert, delete), in `src/MelangeDB.Storage.Faster/PagedKv.cs` (`src/MelangeDB.Storage.Paged/` since 0.6).
 FASTER's implementation moved to `FasterPagedKv.cs`. Everything else in `FasterHotStore` stays
 shared: the key directory, secondary indexes, residency, read views and blob splitting. Each
 candidate is one adapter: LMDB, RocksDB and ZoneTree in `bench/MelangeDB.HotStoreBakeoff`, and the
@@ -63,8 +74,8 @@ A store is a projection rebuilt from the commit log on every start, so every ada
 with the engine's own durability off: no WAL (RocksDB, ZoneTree), `MDB_NOSYNC` and a write
 transaction committed every 1,024 writes (LMDB), no checkpoints (FASTER, Tsavorite).
 
-**Correctness.** `MELANGE_TEST_PAGED_ENGINE=<engine>` runs the whole store test suite against that
-engine (faster, tsavorite, melangelog; the bake-off-only engines were run through the same suite via
+**Correctness.** `MELANGE_TEST_PAGED_ENGINE=<engine>` ran the whole store test suite against that
+engine until 0.6 left one (faster, tsavorite, melangelog; the bake-off-only engines were run through the same suite via
 the spike's harness). That covers lookups, scans, index ranges, read views, residency moves, recovery, and the
 #137 blob-shrink case.
 

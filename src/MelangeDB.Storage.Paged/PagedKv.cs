@@ -1,7 +1,7 @@
 using MelangeDB.Core;
 using Microsoft.Extensions.Logging;
 
-namespace MelangeDB.Storage.Faster;
+namespace MelangeDB.Storage.Paged;
 
 /// <summary>
 /// Which of a paged store's two key-value spaces a <see cref="IPagedKv"/> holds: row records, or
@@ -14,10 +14,16 @@ internal enum PagedKvSpace
 }
 
 /// <summary>
-/// One key-value space of the paged hot store: the only part of <see cref="FasterHotStore"/> that
+/// One key-value space of the paged hot store: the only part of <see cref="PagedHotStore"/> that
 /// talks to a storage engine. Everything else the store does (the key directory, secondary
 /// indexes, residency, read views, blob splitting) is engine-agnostic and stays in the store, so a
 /// different engine is one implementation of this interface.
+/// <para>
+/// MelangeLog is the only engine shipped since 0.6, and the seam stays anyway: the bake-off's
+/// LMDB, RocksDB and ZoneTree adapters implement it, the tests inject flush faults through it, and
+/// a next engine would be measured through it the way MelangeLog was. Folding MelangeLog into the
+/// store would cost all three and save one interface call per engine call, beside a disk read.
+/// </para>
 /// <para>
 /// Every call is made under the store's own lock, one at a time, so an implementation need not be
 /// thread-safe. A key is a 4-byte big-endian table id and the encoded primary key, plus an ordinal
@@ -101,15 +107,12 @@ internal interface IPagedKvFactory
     IPagedKv Open(string directory, PagedKvSpace space, long memoryBudgetBytes, long hashBucketsHint);
 }
 
-/// <summary>The engine behind each <see cref="PagedEngine"/> value.</summary>
+/// <summary>The engine the paged store runs on.</summary>
 internal static class PagedEngines
 {
-    public static IPagedKvFactory For(PagedEngine engine, HotStoreOptions? options = null, ILoggerFactory? loggerFactory = null) => engine switch
-    {
-        PagedEngine.Faster => FasterPagedKvFactory.Instance,
-        PagedEngine.MelangeLog => new MelangeLogPagedKvFactory(
+    /// <summary>MelangeLog, configured from <c>HotStore:MelangeLog:*</c>.</summary>
+    public static IPagedKvFactory Default(HotStoreOptions? options = null, ILoggerFactory? loggerFactory = null) =>
+        new MelangeLogPagedKvFactory(
             MelangeLogTuning.Default with { ReadMode = options?.MelangeLog.ReadMode ?? MelangeLogReadMode.Mmap },
-            logger: loggerFactory?.CreateLogger<MelangeLogPagedKvFactory>()),
-        _ => throw new ArgumentOutOfRangeException(nameof(engine), engine, "Not a paged engine this build knows."),
-    };
+            logger: loggerFactory?.CreateLogger<MelangeLogPagedKvFactory>());
 }

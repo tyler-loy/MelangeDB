@@ -1,7 +1,7 @@
 using MelangeDB.Core;
 using Xunit;
 
-namespace MelangeDB.Storage.Faster.Tests;
+namespace MelangeDB.Storage.Paged.Tests;
 
 /// <summary>
 /// Issue #137: one paged row whose out-of-line payload disagreed with its main record's declared
@@ -12,7 +12,7 @@ namespace MelangeDB.Storage.Faster.Tests;
 /// The disagreement had one real cause — a shrinking overwrite of an out-of-line blob that did not
 /// truncate the stored payload (see <see cref="BlobShrinkRepro137Tests"/>, which guards the write
 /// path). With that fixed, the store no longer produces the disagreement through any path, so it is
-/// forced here through <see cref="FasterHotStore.CorruptBlobPayloadForTest"/>, which writes a
+/// forced here through <see cref="PagedHotStore.CorruptBlobPayloadForTest"/>, which writes a
 /// wrong-length payload the way it would appear on disk — the only way left to exercise resilience
 /// to a row that is unreadable for any reason (a future codec bug, a bad sector). What this half of
 /// the fix guarantees regardless of cause: a scan skips the row and keeps going, logging it; a
@@ -24,14 +24,14 @@ public class UnreadableBlobRowTests
     [Fact]
     public void A_scan_survives_a_row_whose_blob_disagrees_with_its_main_record()
     {
-        using var harness = new StoreHarness(StoreKind.Faster, tables: [typeof(TerrainBlob)]);
+        using var harness = new StoreHarness(StoreKind.Paged, tables: [typeof(TerrainBlob)]);
         harness.Invoke("seed", ctx =>
         {
             for (var id = 0; id < 8; id++)
                 ctx.Db.Insert(new TerrainBlob { ChunkId = id, Region = 1, Data = StoreContractTests.MakeBlob(id, 300) });
         });
 
-        var store = (FasterHotStore)harness.Engine.HotStore;
+        var store = (PagedHotStore)harness.Engine.HotStore;
         var table = harness.Engine.Schema.Tables.Single(t => t.RowType == typeof(TerrainBlob));
         var victim = SchemaKeyCodec.Encode(table.PrimaryKey, 4L);
 
@@ -61,11 +61,11 @@ public class UnreadableBlobRowTests
     [Fact]
     public void A_point_read_of_the_corrupt_row_still_surfaces_the_fault_with_its_key()
     {
-        using var harness = new StoreHarness(StoreKind.Faster, tables: [typeof(TerrainBlob)]);
+        using var harness = new StoreHarness(StoreKind.Paged, tables: [typeof(TerrainBlob)]);
         harness.Invoke("seed", ctx =>
             ctx.Db.Insert(new TerrainBlob { ChunkId = 42, Region = 1, Data = StoreContractTests.MakeBlob(42, 300) }));
 
-        var store = (FasterHotStore)harness.Engine.HotStore;
+        var store = (PagedHotStore)harness.Engine.HotStore;
         var table = harness.Engine.Schema.Tables.Single(t => t.RowType == typeof(TerrainBlob));
         var key = SchemaKeyCodec.Encode(table.PrimaryKey, 42L);
         store.CorruptBlobPayloadForTest(table.Id, key, ordinal: 0, StoreContractTests.MakeBlob(1, 339));
@@ -84,20 +84,20 @@ public class UnreadableBlobRowTests
     {
         // A corruption confined to the live projection — as this seam produces, writing a bad
         // payload into the blob store without a matching commit-log record — heals on restart,
-        // because recovery rebuilds the store from the log alone (deleteOnClose wipes the FASTER
+        // because recovery rebuilds the store from the log alone (the engine sweeps its own
         // files at startup; replay re-splits each committed row through the now-correct write path).
         // This is NOT the same as claiming the disagreement can never survive a restart: the write
         // path itself could poison the committed history's replay, which is exactly what issue #137
         // was — a shrinking overwrite reproduced deterministically on replay. That is fixed at its
         // source, and BlobShrinkRepro137Tests.The_shrink_survives_a_restart is the guard for it;
         // this test covers the narrower promise that a projection-only fault is not durable.
-        using var harness = new StoreHarness(StoreKind.Faster, tables: [typeof(TerrainBlob)]);
+        using var harness = new StoreHarness(StoreKind.Paged, tables: [typeof(TerrainBlob)]);
         harness.Invoke("seed", ctx =>
             ctx.Db.Insert(new TerrainBlob { ChunkId = 7, Region = 1, Data = StoreContractTests.MakeBlob(7, 300) }));
 
         var table = harness.Engine.Schema.Tables.Single(t => t.RowType == typeof(TerrainBlob));
         var key = SchemaKeyCodec.Encode(table.PrimaryKey, 7L);
-        ((FasterHotStore)harness.Engine.HotStore).CorruptBlobPayloadForTest(table.Id, key, ordinal: 0, StoreContractTests.MakeBlob(2, 339));
+        ((PagedHotStore)harness.Engine.HotStore).CorruptBlobPayloadForTest(table.Id, key, ordinal: 0, StoreContractTests.MakeBlob(2, 339));
         Assert.Empty(harness.Engine.HotStore.Scan(table.Id));
 
         harness.Restart();
@@ -112,11 +112,11 @@ public class UnreadableBlobRowTests
     [Fact]
     public void ContainsKey_is_true_for_a_corrupt_row_without_reading_it()
     {
-        using var harness = new StoreHarness(StoreKind.Faster, tables: [typeof(TerrainBlob)]);
+        using var harness = new StoreHarness(StoreKind.Paged, tables: [typeof(TerrainBlob)]);
         harness.Invoke("seed", ctx =>
             ctx.Db.Insert(new TerrainBlob { ChunkId = 5, Region = 1, Data = StoreContractTests.MakeBlob(5, 300) }));
 
-        var store = (FasterHotStore)harness.Engine.HotStore;
+        var store = (PagedHotStore)harness.Engine.HotStore;
         var table = harness.Engine.Schema.Tables.Single(t => t.RowType == typeof(TerrainBlob));
         var key = SchemaKeyCodec.Encode(table.PrimaryKey, 5L);
         store.CorruptBlobPayloadForTest(table.Id, key, ordinal: 0, StoreContractTests.MakeBlob(9, 339));
@@ -136,14 +136,14 @@ public class UnreadableBlobRowTests
         // — so a poisoned row is removable and re-insertable while the store is live, rather than
         // stuck until a restart. (The subscribed case, where the fan-out reads the pre-image, is
         // covered at the SubscriptionEngine layer.)
-        using var harness = new StoreHarness(StoreKind.Faster, tables: [typeof(TerrainBlob)]);
+        using var harness = new StoreHarness(StoreKind.Paged, tables: [typeof(TerrainBlob)]);
         harness.Invoke("seed", ctx =>
         {
             ctx.Db.Insert(new TerrainBlob { ChunkId = 1, Region = 1, Data = StoreContractTests.MakeBlob(1, 300) });
             ctx.Db.Insert(new TerrainBlob { ChunkId = 2, Region = 1, Data = StoreContractTests.MakeBlob(2, 300) });
         });
 
-        var store = (FasterHotStore)harness.Engine.HotStore;
+        var store = (PagedHotStore)harness.Engine.HotStore;
         var table = harness.Engine.Schema.Tables.Single(t => t.RowType == typeof(TerrainBlob));
         store.CorruptBlobPayloadForTest(table.Id, SchemaKeyCodec.Encode(table.PrimaryKey, 1L), ordinal: 0, StoreContractTests.MakeBlob(9, 339));
 

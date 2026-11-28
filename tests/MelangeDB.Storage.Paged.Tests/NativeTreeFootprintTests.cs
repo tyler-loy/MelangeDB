@@ -3,7 +3,7 @@ using System.Runtime.CompilerServices;
 using MelangeDB.Core;
 using Xunit;
 
-namespace MelangeDB.Storage.Faster.Tests;
+namespace MelangeDB.Storage.Paged.Tests;
 
 /// <summary>
 /// What a resident entry costs: native pool bytes per entry for a million-entry <see cref="NativeTree"/>,

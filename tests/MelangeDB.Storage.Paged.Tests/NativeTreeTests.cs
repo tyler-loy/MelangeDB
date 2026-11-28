@@ -3,7 +3,7 @@ using System.Runtime.CompilerServices;
 using MelangeDB.Core;
 using Xunit;
 
-namespace MelangeDB.Storage.Faster.Tests;
+namespace MelangeDB.Storage.Paged.Tests;
 
 /// <summary>
 /// <see cref="NativeTree"/> against ordinary in-memory models. Small pages (256 and 512 bytes) force

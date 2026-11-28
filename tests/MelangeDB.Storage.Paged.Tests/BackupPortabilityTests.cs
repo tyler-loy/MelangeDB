@@ -1,23 +1,23 @@
 using MelangeDB.Core;
 using Xunit;
 
-namespace MelangeDB.Storage.Faster.Tests;
+namespace MelangeDB.Storage.Paged.Tests;
 
 /// <summary>
 /// The archive's store-agnostic property, as a test rather than a claim (road-to-0.2 phase 15):
 /// a <c>.mbak</c> carries the truth — snapshot rows and log records — never store files, so a
-/// backup taken from a FASTER deployment restores under the in-memory engine and vice versa. The
+/// backup taken from a paged-store deployment restores under the in-memory engine and vice versa. The
 /// archive predates the projection choice by construction.
 /// </summary>
 public class BackupPortabilityTests
 {
     [Fact]
-    public void A_faster_written_archive_restores_under_the_in_memory_engine() =>
-        RoundTripAcrossEngines(source: StoreKind.Faster, destination: StoreKind.InMemory);
+    public void A_paged_written_archive_restores_under_the_in_memory_engine() =>
+        RoundTripAcrossEngines(source: StoreKind.Paged, destination: StoreKind.InMemory);
 
     [Fact]
-    public void An_in_memory_written_archive_restores_under_the_faster_engine() =>
-        RoundTripAcrossEngines(source: StoreKind.InMemory, destination: StoreKind.Faster);
+    public void An_in_memory_written_archive_restores_under_the_paged_engine() =>
+        RoundTripAcrossEngines(source: StoreKind.InMemory, destination: StoreKind.Paged);
 
     private static void RoundTripAcrossEngines(StoreKind source, StoreKind destination)
     {
@@ -66,7 +66,7 @@ public class BackupPortabilityTests
                 HotStore =
                 {
                     Path = Path.Combine(scratch, "hot"),
-                    Engine = destination == StoreKind.Faster ? HotStoreEngine.Faster : HotStoreEngine.InMemory,
+                    Engine = destination == StoreKind.Paged ? HotStoreEngine.Paged : HotStoreEngine.InMemory,
                     MemoryBudgetBytes = 8 * 1024 * 1024,
                 },
                 CommitLog = { Path = restoredDir },
@@ -78,7 +78,7 @@ public class BackupPortabilityTests
                         || t.RowType == typeof(ItemDefinition) || t.RowType == typeof(AutoSized) || t.RowType == typeof(NamedThing))),
                 loggerFactory: null,
                 timeProvider: null,
-                destination == StoreKind.Faster ? TestEngine.Provider() : null);
+                destination == StoreKind.Paged ? new PagedHotStoreProvider() : null);
 
             Assert.Equal(dumpBefore, DumpSorted(rebooted));
         }

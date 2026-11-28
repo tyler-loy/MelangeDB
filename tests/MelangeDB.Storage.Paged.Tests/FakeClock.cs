@@ -1,4 +1,4 @@
-namespace MelangeDB.Storage.Faster.Tests;
+namespace MelangeDB.Storage.Paged.Tests;
 
 /// <summary>
 /// A hand-cranked clock for the retention-window tests: time moves only when a test says so, which
