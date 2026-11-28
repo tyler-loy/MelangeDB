@@ -198,6 +198,8 @@ Running it:
 - **[OBSERVABILITY.md](docs/OBSERVABILITY.md)**: every span, metric and log EventId.
 - **[BACKUP.md](docs/BACKUP.md)**: the `.mbak` archive and the `melange backup`, `restore` and
   `backup verify` commands.
+- **[INSPECT.md](docs/INSPECT.md)**: `melange inspect`, reading a data directory or an archive as a
+  record of who called what, when, and what it wrote.
 - **[THREAT-MODEL.md](docs/THREAT-MODEL.md)**: what a server can enforce against an untrusted
   client, and what it deliberately doesn't. To *report* a vulnerability, see
   [SECURITY.md](SECURITY.md).
@@ -230,7 +232,7 @@ The project:
 | `src/MelangeDB.Cluster` | Hub and shard roles, placement routing, handoff, HA. |
 | `src/MelangeDB.CodeGen` | The Roslyn generator: registrations, serializers, typed clients. |
 | `src/MelangeDB.OpenTelemetry` | Registers MelangeDB's signal names with OpenTelemetry. |
-| `src/MelangeDB.Cli` | The `melange` tool: schema export, binding generation, backup and restore. |
+| `src/MelangeDB.Cli` | The `melange` tool: schema export, binding generation, backup and restore, and `inspect`. |
 | `src/MelangeDB.Mcp` | The MCP endpoint for agents, in the host's own pipeline. |
 | `src/MelangeDB.Testing` | The reducer test kit: a real engine on a hand-cranked clock. |
 | `clients/typescript` | `@melangedb/client`, the TypeScript client. |

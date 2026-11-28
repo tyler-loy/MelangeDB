@@ -10,6 +10,33 @@ All packages ship together at one version; there is no per-package versioning. S
 
 ## [Unreleased]
 
+### Added
+
+- **A read-only reader for a world's history: `InspectSource`** (road-to-0.3 phase 21). It opens
+  a data directory or one engine of a `.mbak` archive and reads the commit log's records by LSN,
+  across every segment a change of owner left, plus the snapshot's rows. It decodes rows and
+  primary keys from the shape sidecar, each under the shape that governed its LSN, and reducer
+  arguments from their own tags. No application assemblies are needed (`RowDecoder`). It never
+  writes and takes no lock, so it reads a directory a live engine or another node owns. It reads
+  only up to the head it found at open, and reports what moved since (`CheckForChanges`). Its
+  facts (epoch, lineage, provenance, truncation base, snapshot LSN, head, torn tail) and
+  `ExplainUnreachable` say why an LSN cannot be read. The `melange inspect` verbs are built on it.
+- **`melange inspect log` and `melange inspect record`**: the commit log as a readable record
+  ([docs/INSPECT.md](docs/INSPECT.md)). `log` lists commits (LSN, time, caller, reducer, writes,
+  events) in an LSN window, filtered by reducer, caller or table. `record` shows one commit in
+  full: its decoded arguments, every row it wrote with its key, and its events. `--manifest` names
+  the arguments of client-callable reducers. Both print the source's facts before the answer,
+  take `--json`, and read a live server's directory safely.
+- **`melange inspect row --table <t> --key <k>`**: who mutated this row, and when. Every commit
+  that touched one key, with the reducer and caller that did it, and what each version changed
+  from the one before. An archive starts from the row's version in its snapshot.
+- **`melange inspect at --at-lsn <n>`** shows the world as of a commit: every table's row count, a
+  table's rows (stopping at 10,000 unless `--all` is given), or one row by key. It is rebuilt in
+  memory from the snapshot or from empty. A state the log cannot be run back to is refused with the
+  reason. Archive-tier tables are left out and named. `record --diff` and `log --diff` show each
+  write beside what it replaced, with one replay across the window. `InspectProjection` is the
+  same replay as an API.
+
 ### Fixed
 
 - **A cluster restarted on its kept data refused every shard that had changed owner**
