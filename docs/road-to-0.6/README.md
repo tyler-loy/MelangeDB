@@ -42,7 +42,7 @@ Each phase gets its own `plan-phase-NN.md` when it starts; until then this secti
 
 | | Phase | Status |
 | --- | --- | --- |
-| 32 | MelangeLog holds any key the codec can encode | Planned |
+| [32](plan-phase-32.md) | MelangeLog holds any key the codec can encode | **Built** 2026-11-28: any key up to the commit log's 65,535 bytes, on every engine; no short-key regression |
 | 33 | One paged engine: remove FASTER, and name the paged store for what it is | Planned |
 | 34 | Keep the promises: finish the 0.4 deprecation, and retire the compatibility paths 0.6 no longer needs | Planned |
 | 35 | Rolling upgrades, tested | Planned |

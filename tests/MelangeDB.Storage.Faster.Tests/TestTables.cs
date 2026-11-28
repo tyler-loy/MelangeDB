@@ -70,3 +70,15 @@ public partial struct LongKeyed
 
     public int Version;
 }
+
+/// <summary>Long string keys with a large bytes column: long keys in both the main and the blob space (#307).</summary>
+[Table]
+public partial struct LongKeyedBlob
+{
+    [PrimaryKey]
+    public string Key;
+
+    public int Version;
+
+    public byte[] Data;
+}

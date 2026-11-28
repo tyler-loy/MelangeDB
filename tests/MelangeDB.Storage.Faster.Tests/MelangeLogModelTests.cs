@@ -27,7 +27,21 @@ public sealed class MelangeLogModelTests
 
     [Theory]
     [MemberData(nameof(Modes))]
-    public void Every_read_returns_what_the_model_holds(string readMode, bool pointPread, bool compact, int ringPageBits)
+    public void Every_read_returns_what_the_model_holds(string readMode, bool pointPread, bool compact, int ringPageBits) =>
+        RunModel(readMode, pointPread, compact, ringPageBits, Key);
+
+    /// <summary>
+    /// The same run with a quarter of the keys short and the rest out of line (#307): just past the
+    /// 1 KiB threshold, longer than a 4 KiB page, and some longer than a 16 KiB segment, with keys of
+    /// exactly the threshold among them. Long keys go through in-place and appended upserts, deletes,
+    /// point and batched reads, eviction, and compaction copying them forward.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Modes))]
+    public void Long_keys_beside_short_ones_read_back_what_the_model_holds(string readMode, bool pointPread, bool compact, int ringPageBits) =>
+        RunModel(readMode, pointPread, compact, ringPageBits, MixedKey);
+
+    private static void RunModel(string readMode, bool pointPread, bool compact, int ringPageBits, Func<int, byte[]> keyOf)
     {
         var mode = Enum.Parse<MelangeLogReadMode>(readMode);
         const int keySpace = 600;
@@ -53,7 +67,7 @@ public sealed class MelangeLogModelTests
                 }
 
                 var id = random.Next(keySpace);
-                var key = Key(id);
+                var key = keyOf(id);
                 switch (random.Next(10))
                 {
                     case < 5:
@@ -69,7 +83,7 @@ public sealed class MelangeLogModelTests
                         var ids = new int[random.Next(1, 40)];
                         var keys = new byte[ids.Length][];
                         for (var i = 0; i < ids.Length; i++)
-                            keys[i] = Key(ids[i] = random.Next(keySpace));
+                            keys[i] = keyOf(ids[i] = random.Next(keySpace));
                         var values = new byte[]?[ids.Length];
                         _ = kv.ReadMany(keys, values);
                         for (var i = 0; i < ids.Length; i++)
@@ -82,13 +96,13 @@ public sealed class MelangeLogModelTests
             }
 
             for (var id = 0; id < keySpace; id++)
-                Expect(model, id, kv.Read(Key(id), out _), ops);
+                Expect(model, id, kv.Read(keyOf(id), out _), ops);
             Assert.Equal(model.Count, kv.Addresses.IndexEntries);
             AssertAccounting(kv);
 
             // Every live byte is some current record's: delete them all and nothing is left counted.
             foreach (var id in model.Keys)
-                kv.Delete(Key(id));
+                kv.Delete(keyOf(id));
             AssertAccounting(kv);
             Assert.Equal(0, kv.Statistics.LiveBytes);
             Assert.All(kv.SegmentAccounting, static segment => Assert.Equal(0, segment.Live));
@@ -215,6 +229,67 @@ public sealed class MelangeLogModelTests
         Directory.Delete(directory, recursive: true);
     }
 
+    /// <summary>
+    /// The same forced collision between two out-of-line keys of one length that differ only in their
+    /// last bytes, three 4 KiB pages in: the comparison has to read the key piece by piece to the end,
+    /// in the ring (a read and an in-place upsert) and from disk, through the map or the file.
+    /// </summary>
+    [Theory]
+    [InlineData("Mmap")]
+    [InlineData("Pread")]
+    public void A_forced_collision_between_long_keys_that_differ_only_at_the_end_is_detected(string readMode)
+    {
+        var directory = Directory.CreateTempSubdirectory("melange-mlog-collision-").FullName;
+        static byte[] LongKey(int variant)
+        {
+            var key = new byte[9_000];
+            BinaryPrimitives.WriteInt32BigEndian(key, 42);
+            key.AsSpan(4).Fill(0x5A);
+            BinaryPrimitives.WriteUInt16BigEndian(key.AsSpan(key.Length - 2), (ushort)variant);
+            return key;
+        }
+
+        bool Collides(MelangeLogPagedKv kv, byte[] key)
+        {
+            try
+            {
+                return kv.Read(key, out _) is not null;
+            }
+            catch (InvalidDataException)
+            {
+                return true;
+            }
+        }
+
+        using (var kv = new MelangeLogPagedKv(
+                   Path.Combine(directory, "check.mlog"), 12, 3, 14, 16,
+                   MelangeLogTuning.Default with { ReadMode = Enum.Parse<MelangeLogReadMode>(readMode) }, 512, hashMaskForTest: 0x7UL))
+        {
+            kv.Upsert(LongKey(0), [1, 2, 3]);
+            var other = Enumerable.Range(1, 60_000).First(variant => Collides(kv, LongKey(variant)));
+            Assert.Throws<InvalidDataException>(() => kv.Read(LongKey(other), out _));
+            Assert.Throws<InvalidDataException>(() => kv.Upsert(LongKey(other), [4]));
+            Assert.Equal(new byte[] { 1, 2, 3 }, kv.Read(LongKey(0), out var inRing));
+            Assert.False(inRing);
+
+            // Out of the 8-page ring: values under short keys of their own hashes, a page each.
+            var written = 0;
+            for (var id = 1_000; written < 16; id++)
+            {
+                if (Collides(kv, Key(id)))
+                    continue;
+                kv.Upsert(Key(id), new byte[4000]);
+                written++;
+            }
+
+            Assert.Throws<InvalidDataException>(() => kv.Read(LongKey(other), out _));
+            Assert.Equal(new byte[] { 1, 2, 3 }, kv.Read(LongKey(0), out var faulted));
+            Assert.True(faulted);
+        }
+
+        Directory.Delete(directory, recursive: true);
+    }
+
     /// <summary>The segments' live counts add up to the space's, and none is negative.</summary>
     private static void AssertAccounting(MelangeLogPagedKv kv)
     {
@@ -241,6 +316,31 @@ public sealed class MelangeLogModelTests
         key[4] = (byte)id;
         for (var i = 5; i < key.Length; i++)
             key[i] = (byte)(id >> 8);
+        return key;
+    }
+
+    /// <summary>
+    /// A quarter short; the rest out of line, just past the 1 KiB threshold, longer than a 4 KiB page,
+    /// or (one in ten of the last quarter) longer than a 16 KiB segment; and the rest of the last
+    /// quarter exactly at the threshold, so still inline. Keys of one length differ only in their last
+    /// four bytes, so telling them apart means reading them to the end.
+    /// </summary>
+    private static byte[] MixedKey(int id)
+    {
+        var length = (id % 4) switch
+        {
+            0 => 0,
+            1 => MelangeLogPagedKv.InlineKeyLength + 1 + (id % 200),
+            2 => 4096 + (id % 1000),
+            _ => id % 40 == 3 ? 16_400 + (id % 3000) : MelangeLogPagedKv.InlineKeyLength,
+        };
+        if (length == 0)
+            return Key(id);
+
+        var key = new byte[length];
+        BinaryPrimitives.WriteInt32BigEndian(key, 42);
+        key.AsSpan(4).Fill(0x5A);
+        BinaryPrimitives.WriteInt32BigEndian(key.AsSpan(length - 4), id);
         return key;
     }
 

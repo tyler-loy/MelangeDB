@@ -20,15 +20,13 @@ internal enum PagedKvSpace
 /// different engine is one implementation of this interface.
 /// <para>
 /// Every call is made under the store's own lock, one at a time, so an implementation need not be
-/// thread-safe. Keys are short: a 4-byte big-endian table id and the encoded primary key, plus an
-/// ordinal byte in the blob space.
+/// thread-safe. A key is a 4-byte big-endian table id and the encoded primary key, plus an ordinal
+/// byte in the blob space. Most are short, but an engine must take any length the commit log can
+/// record (#307): a key it refused would reach the log first and then fail on every replay.
 /// </para>
 /// </summary>
 internal interface IPagedKv : IDisposable
 {
-    /// <summary>The longest key the engine accepts; unlimited unless the engine says otherwise.</summary>
-    int MaxKeyBytes => int.MaxValue;
-
     /// <summary>
     /// Reads a value, or null when absent. <paramref name="faulted"/> says the read waited on
     /// storage rather than being served from memory, as best the engine can tell.

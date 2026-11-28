@@ -150,7 +150,7 @@ client-side interpolation buffer that the "no UDP" refusal has always pointed to
 
 | Phase | Title | Status |
 | --- | --- | --- |
-| 32 | MelangeLog holds any key the codec can encode ([#307](https://github.com/tyler-loy/MelangeDB/issues/307)'s option 1), so removing FASTER strands no one | Planned |
+| [32](road-to-0.6/plan-phase-32.md) | MelangeLog holds any key the codec can encode ([#307](https://github.com/tyler-loy/MelangeDB/issues/307)), so removing FASTER strands no one | **Built**: keys up to the commit log's 65,535 bytes on every engine, no short-key regression |
 | 33 | One paged engine: remove FASTER, and name the paged store for what it is | Planned |
 | 34 | Keep the promises: refuse out-of-contract subscription parameters, delete `StorageTier.Relational`, and retire protocol 2 and JSON-only node links inside 35's window | Planned |
 | 35 | Rolling upgrades, tested: the previous release's packages and the current build in one cluster | Planned |

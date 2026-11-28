@@ -1019,22 +1019,25 @@ public sealed partial class MelangeEngine : IDisposable
     }
 
     /// <summary>
-    /// Refuses a write whose primary key is longer than the hot store can hold, before anything is
-    /// appended. Applied, such a record failed in the store after it was durable, closing the
-    /// database to writes, and failed again on every replay, so the database could not start (#307).
+    /// Refuses a write whose primary key is longer than the commit log can record, or than the hot
+    /// store declares it holds, before anything is appended (#307). The log's limit is a 16-bit key
+    /// length (<see cref="LogRecordCodec.MaxKeyBytes"/>): past it a record would not read back. A
+    /// store's limit matters because a record it cannot apply fails after it is durable, closing the
+    /// database to writes, and fails again on every replay, so the database cannot start. No built-in
+    /// store declares one; a custom store may.
     /// </summary>
     private void CheckKeyLengths(IReadOnlyList<RowOp> ops)
     {
-        var limit = HotStore.MaxKeyBytes;
-        if (limit == int.MaxValue)
-            return;
+        var storeLimit = HotStore.MaxKeyBytes;
+        var limit = Math.Min(storeLimit, LogRecordCodec.MaxKeyBytes);
         foreach (var op in ops)
         {
             if (op.Key.Length > limit)
             {
+                var holder = limit == storeLimit ? "the hot store holds" : "the commit log records";
                 throw new ArgumentException(
-                    $"Table '{Schema.Get(op.Table).Name}': a primary key of {op.Key.Length} bytes is longer than the hot store holds ({limit} bytes; " +
-                    "HotStore:PagedEngine MelangeLog limits keys to about 1 KiB). Nothing was written.");
+                    $"Table '{Schema.Get(op.Table).Name}': a primary key of {op.Key.Length} bytes is longer than {holder} " +
+                    $"({limit} bytes once encoded). Nothing was written.");
             }
         }
     }

@@ -82,3 +82,13 @@ public sealed class DecayReducers
     {
     }
 }
+
+/// <summary>A string primary key, for keys as long as the commit log can record (#307).</summary>
+[Table]
+public partial struct LongNamed
+{
+    [PrimaryKey]
+    public string Name;
+
+    public int Version;
+}
