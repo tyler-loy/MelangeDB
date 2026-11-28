@@ -78,7 +78,7 @@ carry its address, as the native directory does with a pointer. That was weighed
   update, and the commit log rewrites the whole key on every update anyway.
 
 So "out of line" means out of the record's first page, not out of the record. This is the
-implementer's call, recorded below as decision 3 for the owner to confirm.
+implementer's call, recorded below as decision 3; the owner confirmed it.
 
 ### The limit, and the pre-commit guard
 
