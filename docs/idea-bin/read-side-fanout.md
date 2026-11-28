@@ -3,10 +3,12 @@
 **Shape:** move subscription fan-out out of the engine's write lock, so the number of subscribers on
 a shard stops being a cost the write path pays.
 
-**Status:** **trigger fired, 2026-11-20** ([phase 20](../road-to-0.3/plan-phase-20.md)); undecided,
-and still the one idea in this bin that trades away a stated guarantee. Read the consistency section
-before treating it as a throughput knob. The trigger reopens the question; it doesn't settle it, as
-[the bin's rule](README.md#what-this-directory-must-not-do) says.
+**Status:** **trigger fired, 2026-11-20** ([phase 20](../road-to-0.3/plan-phase-20.md)), then
+**answered the other way, 2026-11-22** ([phase 31](../road-to-0.4/plan-phase-31.md) step 2): shared
+fan-out, still under the lock, cut a subscriber's cost to the lock by about a factor of ten, so this
+stays undecided and unneeded at measured densities. See [after phase 31](#after-phase-31) below. It is
+still the one idea in this bin that trades away a stated guarantee. Read the consistency section
+before treating it as a throughput knob.
 
 ## What exists today
 
@@ -80,3 +82,35 @@ What the profile does **not** say:
 
 The argument against stands unchanged. What changed is the second paragraph of it: the problem
 exists, and it is the dominant cost of a crowded shard's write lock.
+
+## After phase 31
+
+The profile's first caveat was the right one. [Phase 31](../road-to-0.4/plan-phase-31.md) step 2
+took the cheaper lever it named and left the lock where it is:
+
+- **Shared fan-out (0.4).** Subscriptions with the same table, predicate and projection, and no row
+  policy, form a group. The fan-out evaluates a group once per op, encodes its rows once, and gives
+  every member the shared bytes under its own subscription id. The wire bytes are unchanged. Woken
+  send loops are released once per commit, not once per frame. Column-policy masks and a row
+  policy's own-row reads are shared too (0.5.1, [#315](https://github.com/tyler-loy/MelangeDB/issues/315)).
+- **Most of the "fan-out" cost was the gateway's garbage.** The cluster gateway allocated a 64 KiB
+  buffer per node message and decoded every row it relayed, and GC pauses stop the thread holding the
+  write lock too. With that fixed, a subscriber costs the lock about **0.5 µs per commit**, against
+  phase 20's 5.5 µs. One shard at 750 commits/s carries **1,600 subscribers with the lock 69% busy**,
+  where phase 20's run saturated at about 200.
+- **In the reference game's shape, no shard's write lock is more than 18% busy** (16 shards, a 5x5
+  view, 1,200 players). The game's limits are now handoffs and the gateway, not the lock
+  ([LOAD-TESTING.md](../LOAD-TESTING.md#where-the-games-shape-breaks-phase-31-2026-11-22)).
+
+What this leaves:
+
+- **Fan-out is still the largest part of a crowded shard's lock time;** it is just roughly ten times
+  cheaper per subscriber. A shard far denser than 1,600 subscribers at 750 commits/s, or with many
+  per-subscriber row policies (which cannot be grouped), would find the wall again.
+- **Conflation comes first** ([phase 31](../road-to-0.4/plan-phase-31.md#steps-3-to-5) step 3). It
+  coalesces position-like updates, so it cuts fan-out work and delivered rows without touching the
+  consistency story. Phase 31 orders it before this idea.
+
+**Revised reopening trigger:** a shard's write lock measured busy most of each second in a real or
+load-tested shape, with post-commit fan-out the majority of it, after conflation if that has shipped.
+The figures to beat are phase 31's, not phase 20's.
