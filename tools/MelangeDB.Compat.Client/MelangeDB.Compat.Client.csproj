@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <Description>A C# client agent for the rolling-upgrade compatibility suite (tools/MelangeDB.Compat): one MelangeDB.Client connection driven over JSON lines on standard input. Built from this repository by default, or from a published MelangeDB.Client with -p:MelangeVersion=X.Y.Z. See docs/road-to-0.6/plan-phase-35.md.</Description>
+  </PropertyGroup>
+
+  <!-- The untyped client API only (calls by name, subscriptions by SQL, rows by column name), so the
+       same source compiles against every client release in the window. -->
+  <ItemGroup Condition="'$(MelangeVersion)' == ''">
+    <ProjectReference Include="..\..\src\MelangeDB.Client\MelangeDB.Client.csproj" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(MelangeVersion)' != ''">
+    <PackageReference Include="MelangeDB.Client" Version="[$(MelangeVersion)]" />
+  </ItemGroup>
+
+</Project>
