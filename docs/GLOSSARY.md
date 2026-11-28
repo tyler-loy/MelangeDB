@@ -568,9 +568,11 @@ its kept data remembers every term and originator it minted. In-memory for tests
 **Node link** — The one mutually authenticated TCP connection between a shard node and the hub: registration
 and heartbeats, replication of `Replicated` write sets, event forwarding, and handoff saga steps. Both ends
 prove possession of the cluster secret over exchanged nonces at connect. Cluster-internal traffic only — the
-client plane is websockets through the gateway. Frames are length-prefixed JSON; row data (border batches,
-replica batches, handoff rows, event payloads, bulk rows) rides after the JSON in a binary attachment once
-both ends have said at authentication that they read one, and as base64 inside the JSON otherwise.
+client plane is websockets through the gateway. Frames are length-prefixed JSON envelopes; row data (border
+batches, replica batches, handoff rows, event payloads, bulk rows) rides after the JSON in a binary
+attachment. Only the authentication exchange travels as plain JSON, so a peer of any version can read it,
+and a node or hub that does not offer binary frames (one from before 0.5.0) is refused there. Until 0.6 such
+a peer kept a JSON link, with row data as base64 inside the JSON.
 
 **Node-local engine** — The ordinary DI-registered engine on a shard node, which owns no shard and therefore
 holds only `Local` tables. Shard state lives in the per-shard engines the node opens and closes as
@@ -727,7 +729,8 @@ Postgres*, not *instead of the hot store* — so reducer reads, the overlay, uni
 tables) subscriptions work unchanged, and memory stays bounded by phase 07's paging. Postgres is the extra
 projection that serves SQL tooling and aggregates, and can always be rebuilt from the log. Called the
 *relational tier*, with the enum value `StorageTier.Relational`, until 0.3 renamed both for what they are
-(see [MIGRATION.md](MIGRATION.md#upgrading-to-03-the-relational-backplane-rename)).
+(see [MIGRATION.md](MIGRATION.md#upgrading-to-03-the-relational-backplane-rename)); the old enum name was a
+compile error from 0.3 and is gone in 0.6.
 
 **Relational tier** — The 0.2 name for the *relational backplane*, above.
 

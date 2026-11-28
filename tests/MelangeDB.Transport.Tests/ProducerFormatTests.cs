@@ -34,17 +34,28 @@ public class ProducerFormatTests
 
     [Theory]
     [InlineData(2, 3, 3)]
-    [InlineData(2, 2, 2)]
+    [InlineData(3, 3, 3)]
     [InlineData(3, 9, 3)]
-    [InlineData(1, 2, 2)]
     public void The_handshake_settles_on_the_highest_common_version(int min, int max, int expected) =>
         Assert.Equal(expected, MessagePackFrameSerializer.Negotiate(min, max));
 
+    /// <summary>Version 2 is refused from 0.6, like version 1 before it: 2 to 2 is what a 0.2 client offers.</summary>
     [Theory]
     [InlineData(1, 1)]
+    [InlineData(2, 2)]
+    [InlineData(1, 2)]
     [InlineData(4, 5)]
     public void A_range_with_no_common_version_is_refused(int min, int max) =>
         Assert.Null(MessagePackFrameSerializer.Negotiate(min, max));
+
+    [Theory]
+    [InlineData(2, 2, "This server speaks protocol 3 (MelangeDB 0.3 and later); the client offered 2 (MelangeDB 0.2). Upgrade the client to MelangeDB 0.3 or later.")]
+    [InlineData(1, 2, "This server speaks protocol 3 (MelangeDB 0.3 and later); the client offered 1-2 (MelangeDB 0.1 to 0.2). Upgrade the client to MelangeDB 0.3 or later.")]
+    [InlineData(1, 1, "This server speaks protocol 3 (MelangeDB 0.3 and later); the client offered 1 (MelangeDB 0.1). Upgrade the client to MelangeDB 0.3 or later.")]
+    [InlineData(4, 5, "This server speaks protocol 3 (MelangeDB 0.3 and later); the client offered 4-5 (a MelangeDB release newer than this one). Connect with a client that offers protocol 3, or upgrade the server.")]
+    [InlineData(3, 1, "This server speaks protocol 3 (MelangeDB 0.3 and later); the client offered 3-1 (no MelangeDB release). Upgrade the client to MelangeDB 0.3 or later.")]
+    public void A_refusal_names_the_releases_on_both_sides(int min, int max, string expected) =>
+        Assert.Equal(expected, MessagePackFrameSerializer.Refusal("server", min, max));
 
     [Fact]
     public void What_the_server_writes_the_client_reads()

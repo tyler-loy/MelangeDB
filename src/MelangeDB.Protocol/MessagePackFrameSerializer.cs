@@ -1,7 +1,7 @@
 namespace MelangeDB.Protocol;
 
 /// <summary>
-/// Protocol version 2 and 3 framing: every frame is one MessagePack array of
+/// Protocol version 3 framing: every frame is one MessagePack array of
 /// <c>[type, channel, ...fields]</c>. Parameter maps use native MessagePack types;
 /// <see cref="Identity"/> travels as 32-byte binary and <see cref="Timestamp"/> as its microsecond
 /// integer.
@@ -18,6 +18,11 @@ namespace MelangeDB.Protocol;
 /// the handshake with <see cref="MelangeErrorCodes.UnsupportedVersion"/> rather than allowed to
 /// fail later on a row it cannot read.
 /// </para>
+/// <para>
+/// Version 3 is version 2 plus the producer frames. Version 2 was accepted beside it until 0.6,
+/// which refuses it like version 1: the last clients that spoke only version 2 were 0.2's, and the
+/// upgrade window serves clients two minors behind the server (docs/RELEASING.md).
+/// </para>
 /// </summary>
 public sealed class MessagePackFrameSerializer : IMelangeSerializer
 {
@@ -25,10 +30,10 @@ public sealed class MessagePackFrameSerializer : IMelangeSerializer
     public const int ProtocolVersion = 3;
 
     /// <summary>
-    /// The oldest version still accepted. Version 2 is version 3 without the producer frames, so a
-    /// version-2 peer is served exactly as before and refused only if it sends one.
+    /// The oldest version still accepted, and the lowest a client offers. 3 since 0.6; 0.3 to 0.5
+    /// also accepted 2.
     /// </summary>
-    public const int MinProtocolVersion = 2;
+    public const int MinProtocolVersion = 3;
 
     /// <summary>
     /// The version a handshake settles on: the highest both sides speak, or null when the offered
@@ -38,6 +43,48 @@ public sealed class MessagePackFrameSerializer : IMelangeSerializer
     {
         var version = Math.Min(offeredMax, ProtocolVersion);
         return version >= MinProtocolVersion && version >= offeredMin ? version : null;
+    }
+
+    /// <summary>
+    /// The message an <see cref="MelangeErrorCodes.UnsupportedVersion"/> refusal carries, naming the
+    /// releases on both sides, not only the protocol numbers: "This server speaks protocol 3
+    /// (MelangeDB 0.3 and later); the client offered 2 (MelangeDB 0.2). Upgrade the client to
+    /// MelangeDB 0.3 or later." <paramref name="speaker"/> is what refuses ("server", "gateway").
+    /// For people; programs branch on the code.
+    /// </summary>
+    public static string Refusal(string speaker, int offeredMin, int offeredMax)
+    {
+        var advice = offeredMin > ProtocolVersion
+            ? $"Connect with a client that offers protocol {ProtocolVersion}, or upgrade the {speaker}."
+            : $"Upgrade the client to MelangeDB {FirstRelease[MinProtocolVersion]} or later.";
+        return $"This {speaker} speaks protocol {Range(MinProtocolVersion, ProtocolVersion)} ({Releases(MinProtocolVersion, ProtocolVersion)}); " +
+            $"the client offered {Range(offeredMin, offeredMax)} ({Releases(offeredMin, offeredMax)}). {advice}";
+    }
+
+    /// <summary>
+    /// The first release that spoke each protocol version, indexed by version. A new version adds a
+    /// row, and the current one reads as "and later".
+    /// </summary>
+    private static readonly string[] FirstRelease = ["", "0.1", "0.2", "0.3"];
+
+    private static string Range(int min, int max) => min == max ? $"{min}" : $"{min}-{max}";
+
+    /// <summary>The releases that speak any version from <paramref name="min"/> to <paramref name="max"/>.</summary>
+    private static string Releases(int min, int max)
+    {
+        if (max < min || max < 1)
+            return "no MelangeDB release";
+        if (min > ProtocolVersion)
+            return "a MelangeDB release newer than this one";
+
+        var low = Math.Max(min, 1);
+        var high = Math.Min(max, ProtocolVersion);
+        var newer = max > ProtocolVersion ? ", or a newer release" : string.Empty;
+        return low == high
+            ? $"MelangeDB {Label(low)}{newer}"
+            : $"MelangeDB {FirstRelease[low]} to {Label(high)}{newer}";
+
+        static string Label(int version) => version == ProtocolVersion ? $"{FirstRelease[version]} and later" : FirstRelease[version];
     }
 
     public string Name => "MessagePack";

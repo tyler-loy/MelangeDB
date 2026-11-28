@@ -70,9 +70,10 @@ public sealed class TableShape
 
 /// <summary>
 /// The sidecar's names for <see cref="StorageTier"/> values. Explicit rather than the enum's own
-/// names on purpose: <c>Relational</c> and <c>HotWithRelationalBackplane</c> share a value, and
-/// which of two aliased names <see cref="Enum.ToString()"/> returns is unspecified — a persisted
-/// name has to be the same on every runtime that will ever read it.
+/// names on purpose: until 0.6, <c>Relational</c> and <c>HotWithRelationalBackplane</c> shared a
+/// value, and which of two aliased names <see cref="Enum.ToString()"/> returns is unspecified. A
+/// persisted name has to be the same on every runtime that will ever read it, whatever the enum
+/// is later called.
 /// </summary>
 public static class ShapeTiers
 {

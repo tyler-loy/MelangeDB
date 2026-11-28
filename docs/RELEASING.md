@@ -148,7 +148,12 @@ every night ([plan](road-to-0.6/plan-phase-35.md)).
 - **A client may be up to two minors behind the server.** A 0.6 server serves 0.5 and 0.4 clients,
   C# (`MelangeDB.Client`) and TypeScript (`@melangedb/client`), connected through every step of a
   rolling upgrade. A client older than that is refused by protocol version when the server retires
-  the version it speaks, with an `unsupported_version` error naming both sides' versions.
+  the version it speaks, with an `unsupported_version` error naming both sides' protocol versions
+  and the releases that speak them. 0.6 retired version 2, so it refuses 0.2 clients.
+- **A node or hub outside the window is refused at authentication**, with a message naming the
+  releases on both sides. From 0.6 a hub refuses a node from before 0.5.0 (EventId 1774) and a node
+  refuses a hub from before 0.5.0, then stops connecting until it is restarted (EventId 1775): neither
+  offers binary node-link frames.
 - **A rollback inside the window works.** The previous release opens what the current one wrote: a
   shard's log and snapshot, its `melange.originator` and `borrowed.sidecar`, the hub's log and its
   `melange.membership.json`.

@@ -301,11 +301,6 @@ internal sealed class ClusterFixture : IAsyncDisposable
 
         foreach (var (key, value) in _extraSettings ?? new Dictionary<string, string?>())
             settings[key] = value;
-        if (role == ClusterRole.Shard)
-        {
-            foreach (var (key, value) in ShardNodeSettings ?? new Dictionary<string, string?>())
-                settings[key] = value;
-        }
 
         if (role == ClusterRole.Hub)
         {
@@ -315,6 +310,14 @@ internal sealed class ClusterFixture : IAsyncDisposable
         {
             settings["MelangeDb:Cluster:HubAddress"] = $"127.0.0.1:{_nodeListenPort}";
             settings["MelangeDb:Cluster:PublicAddress"] = $"http://127.0.0.1:{httpPort}";
+        }
+
+        // Last, so a test can point a node somewhere else than the fixture's hub (a fake hub of
+        // another version, say).
+        if (role == ClusterRole.Shard)
+        {
+            foreach (var (key, value) in ShardNodeSettings ?? new Dictionary<string, string?>())
+                settings[key] = value;
         }
 
         var builder = WebApplication.CreateBuilder();

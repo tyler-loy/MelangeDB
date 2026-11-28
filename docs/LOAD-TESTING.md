@@ -44,8 +44,8 @@ A fourth, `failover`, is a different measurement: it kills the node that owns a 
 times the reassignment window. See [The reassignment window](#the-reassignment-window).
 
 A fifth, `link-bench`, measures the node link alone over loopback: per message shape (a border batch
-of 500 rows of 1 KiB, one of 50 rows of 64 B, a heartbeat), from one sender and from 32, in both
-frame formats, it reports the round trip, bytes allocated across both ends, gen-0 collections,
+of 500 rows of 1 KiB, one of 50 rows of 64 B, a heartbeat), from one sender and from 32, in binary
+frames (until 0.6 it also ran JSON frames, which 0.6 no longer sends row data in), it reports the round trip, bytes allocated across both ends, gen-0 collections,
 payload bytes on the wire, and managed heap still held after a full collection. `--repeat` sets the
 rounds. See [The node link's framing](#the-node-links-framing--json-against-binary-2026-11-24).
 

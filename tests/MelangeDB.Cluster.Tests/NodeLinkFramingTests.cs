@@ -6,10 +6,10 @@ using Xunit;
 namespace MelangeDB.Cluster.Tests;
 
 /// <summary>
-/// The node link's two frame formats. Row data on a binary link rides in an attachment beside the
-/// JSON instead of as base64 inside it; everything a message holds must come out the other end
-/// identical either way, a reader must take both kinds from the same peer, and a malformed
-/// attachment must fail the frame, never decode into different rows.
+/// The node link's frames. Row data rides in a binary frame's attachment beside the JSON; everything
+/// a message holds must come out the other end identical, and a malformed attachment must fail the
+/// frame, never decode into different rows. Since 0.6 a JSON frame carries no row data at all: the
+/// base64 path that served nodes and hubs from before 0.5.0 is gone, in both directions.
 /// </summary>
 public sealed class NodeLinkFramingTests
 {
@@ -22,14 +22,10 @@ public sealed class NodeLinkFramingTests
         new(1, 0, Bytes(64, 4), Bytes(65, 5)),
     ];
 
-    [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, true)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    public async Task Every_row_byte_arrives_identical_in_either_format_and_across_them(bool senderBinary, bool receiverBinary)
+    [Fact]
+    public async Task Every_row_byte_arrives_identical()
     {
-        await using var pair = await LinkPair.OpenAsync(senderBinary, receiverBinary);
+        await using var pair = await LinkPair.OpenAsync(senderBinary: true, receiverBinary: true);
         pair.Receiver.Handler = (_, type, body) => Task.FromResult<object?>(type switch
         {
             "border-apply" => body!.Value.Read<BorderBatch>(),
@@ -65,21 +61,59 @@ public sealed class NodeLinkFramingTests
     }
 
     [Fact]
-    public async Task A_binary_frame_carries_rows_without_base64()
+    public async Task A_binary_frame_carries_rows_at_about_their_own_size()
     {
-        await using var json = await LinkPair.OpenAsync(senderBinary: false, receiverBinary: false);
         await using var binary = await LinkPair.OpenAsync(senderBinary: true, receiverBinary: true);
         var rows = Enumerable.Range(0, 500).Select(static i => new WireOp(1, 7, BitConverter.GetBytes((long)i), Bytes(1024, i))).ToArray();
-        var batch = new BorderBatch(1, 2, "epoch", 1, rows);
 
-        await json.Sender.NotifyAsync("border-apply", batch, TestContext.Current.CancellationToken);
-        await binary.Sender.NotifyAsync("border-apply", batch, TestContext.Current.CancellationToken);
+        await binary.Sender.NotifyAsync("border-apply", new BorderBatch(1, 2, "epoch", 1, rows), TestContext.Current.CancellationToken);
 
         var raw = 500L * (1024 + 8);
-        var jsonBytes = json.SenderMetrics.SentBytesByType["border-apply"];
-        var binaryBytes = binary.SenderMetrics.SentBytesByType["border-apply"];
-        Assert.True(jsonBytes > raw * 4 / 3, $"JSON frame {jsonBytes} B for {raw} B of rows");
-        Assert.InRange(binaryBytes, raw, raw + 500 * 16 + 512);
+        Assert.InRange(binary.SenderMetrics.SentBytesByType["border-apply"], raw, raw + 500 * 16 + 512);
+    }
+
+    /// <summary>
+    /// Before authentication a link sends JSON frames, which a peer of any version reads; they carry
+    /// control messages only. Row data in one is refused at the sender, the frame is not sent, and
+    /// the link stays up.
+    /// </summary>
+    [Fact]
+    public async Task A_json_frame_refuses_row_data_and_the_link_stays_up()
+    {
+        await using var pair = await LinkPair.OpenAsync(senderBinary: false, receiverBinary: false);
+        pair.Receiver.Handler = static (_, _, body) => Task.FromResult<object?>(body?.Read<int[]>());
+
+        var rows = await Assert.ThrowsAsync<NodeLinkException>(() =>
+            pair.Sender.RequestAsync("border-apply", new BorderBatch(1, 2, "epoch", 1, Ops), TestContext.Current.CancellationToken));
+        Assert.Contains("before 0.5.0", rows.Message);
+        var bytes = await Assert.ThrowsAsync<NodeLinkException>(() =>
+            pair.Sender.RequestAsync("events-forward", new EventsForward(9, 3, [new WireEvent("Gift", 1, [1, 2])], [10], [8]), TestContext.Current.CancellationToken));
+        Assert.Contains("binary frame's attachment", bytes.Message);
+        Assert.False(pair.SenderMetrics.SentByType.ContainsKey("border-apply"));
+
+        var echoed = await pair.Sender.RequestAsync("echo", new[] { 1, 2, 3 }, TestContext.Current.CancellationToken);
+        Assert.Equal([1, 2, 3], echoed!.Value.Read<int[]>()!);
+        Assert.True(pair.Sender.IsAlive && pair.Receiver.IsAlive);
+    }
+
+    /// <summary>What a node or hub from before 0.5.0 sent: rows as JSON objects with base64 bytes. A reader refuses both shapes.</summary>
+    [Theory]
+    [InlineData("""{"OwnerShard":1,"ObserverShard":2,"Epoch":"e","UpToLsn":1,"Ops":[{"Kind":1,"Table":7,"Key":"AQI=","Row":"AwQ="}]}""")]
+    [InlineData("""{"OwnerShard":1,"ObserverShard":2,"Epoch":"e","UpToLsn":1,"Ops":[]}""")]
+    public void A_json_body_with_rows_inside_is_refused(string json)
+    {
+        var body = new LinkBody(JsonDocument.Parse(json).RootElement);
+
+        var refused = Assert.Throws<JsonException>(() => body.Read<BorderBatch>());
+        Assert.Contains("before 0.5.0", refused.Message);
+    }
+
+    [Fact]
+    public void A_base64_byte_array_in_json_is_refused()
+    {
+        var body = new LinkBody(JsonDocument.Parse("""{"Table":"T","Row":"AQID","Supplied":[]}""").RootElement);
+
+        Assert.Throws<JsonException>(() => body.Read<BulkRowDto>());
     }
 
     [Fact]

@@ -1,50 +1,40 @@
-using System.Collections.Concurrent;
 using MelangeDB.Core;
+using MelangeDB.Protocol;
 
 namespace MelangeDB.Server;
 
 /// <summary>
-/// The client contract's closed set of subscription parameter shapes (C15.2), and the check for a
-/// value outside it. The server still coerces wider shapes (C15.3: a float rounded into an integer
-/// column, a decimal string read as an integer, base64 read as bytes, hex read as an identity), so
-/// a client leaning on one works today. 0.4 warns; 0.5 refuses. The warning is how a deployment
-/// finds out before the refusal does.
+/// The client contract's closed set of subscription parameter shapes (C15.2), held to every
+/// parameter a <c>Subscribe</c> or <c>Resume</c> frame binds. 0.4 and 0.5 coerced wider shapes (a
+/// float rounded into an integer column, a decimal string read as an integer, base64 read as
+/// bytes, hex read as an identity) and logged a warning; 0.6 refuses them, as the 0.4 changelog
+/// said 0.5 would.
 /// </summary>
 internal static class ParameterShapes
 {
     /// <summary>
-    /// The first parameter the query bound whose value is outside the closed set for the column it
-    /// is compared against, as <c>(name, shape)</c>; null when every one is inside it. Literals in
-    /// the query text are not parameters and are not checked.
+    /// Refuses, with <see cref="MelangeErrorCodes.InvalidArguments"/>, the first parameter the query
+    /// bound whose value is outside the closed set for <paramref name="column"/>. Does nothing for
+    /// a query whose operands are not held to the contract (ad-hoc SQL binds JSON, which has no
+    /// <c>bin</c>), and for literals in the query text, which are not parameters. A null value is
+    /// left for the operand encoder, which refuses it as <c>parse</c> (C15.2).
     /// </summary>
-    public static (string Name, string Shape)? FindWidened(
-        TableSchema schema, SubscriptionQuery query, IReadOnlyDictionary<string, object?>? parameters)
+    public static void Require(TableSchema schema, ColumnSchema column, SubscriptionQuery query)
     {
-        if (query.ParameterNames.Count == 0 || parameters is null || query.Column is null)
-            return null;
-        var column = schema.Columns.FirstOrDefault(c => string.Equals(c.Name, query.Column, StringComparison.Ordinal));
-        if (column is null)
-            return null;
+        if (query.ContractParameters is not { } parameters || query.ParameterNames.Count == 0)
+            return;
 
         foreach (var name in query.ParameterNames)
         {
-            if (!parameters.TryGetValue(name, out var value) || value is null)
+            if (!parameters.TryGetValue(name, out var value) || value is null || InClosedSet(column.Kind, value))
                 continue;
-            if (!InClosedSet(column.Kind, value))
-                return (name, ShapeOf(value));
+            throw new SubscriptionRejectedException(
+                MelangeErrorCodes.InvalidArguments,
+                $"Table '{schema.Name}': parameter :{name} for column '{column.Name}' ({column.Kind}) is {ShapeOf(value)}, " +
+                $"but a parameter compared against this column must be {ExpectedShape(column.Kind)} " +
+                "(C15.2 in docs/CLIENT-CONFORMANCE.md). MelangeDB 0.4 and 0.5 coerced this shape; 0.6 refuses it.");
         }
-
-        return null;
     }
-
-    /// <summary>
-    /// Whether this (table, column, shape) is being reported for the first time, recorded in
-    /// <paramref name="reported"/> (one per transport). One warning per combination is enough to
-    /// find the caller; one per subscribe would bury it.
-    /// </summary>
-    public static bool FirstReport(
-        ConcurrentDictionary<(string Table, string Column, string Shape), byte> reported, TableSchema schema, string column, string shape) =>
-        reported.TryAdd((schema.Name, column, shape), 0);
 
     internal static bool InClosedSet(ColumnKind kind, object value) => kind switch
     {
@@ -61,13 +51,26 @@ internal static class ParameterShapes
         _ => true,
     };
 
-    private static string ShapeOf(object value) => value switch
+    /// <summary>What C15.2 says a parameter compared against <paramref name="kind"/> is.</summary>
+    internal static string ExpectedShape(ColumnKind kind) => kind switch
     {
-        bool => "bool",
-        long or ulong => "integer",
-        float or double => "float",
-        string => "string",
-        byte[] bytes => $"bin of {bytes.Length} bytes",
-        _ => value.GetType().Name,
+        ColumnKind.Bool => "a MessagePack bool",
+        ColumnKind.Int8 or ColumnKind.Int16 or ColumnKind.Int32 or ColumnKind.Int64 => "a MessagePack integer in the column's range",
+        ColumnKind.UInt8 or ColumnKind.UInt16 or ColumnKind.UInt32 or ColumnKind.UInt64 => "a non-negative MessagePack integer in the column's range",
+        ColumnKind.Timestamp => "a MessagePack integer of microseconds since the Unix epoch",
+        ColumnKind.String => "a MessagePack str",
+        ColumnKind.Bytes => "a MessagePack bin",
+        ColumnKind.Identity => "a MessagePack bin of exactly 32 bytes",
+        _ => "a value of the column's own shape",
+    };
+
+    internal static string ShapeOf(object value) => value switch
+    {
+        bool => "a bool",
+        long or ulong => "an integer",
+        float or double => "a float",
+        string => "a string",
+        byte[] bytes => $"a bin of {bytes.Length} bytes",
+        _ => $"a {value.GetType().Name}",
     };
 }

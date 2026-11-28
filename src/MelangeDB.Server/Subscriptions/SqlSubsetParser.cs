@@ -45,6 +45,14 @@ internal sealed record SubscriptionQuery(
     /// the query text are not.
     /// </summary>
     public IReadOnlyList<string> ParameterNames { get; init; } = [];
+
+    /// <summary>
+    /// The parameter map the operands were bound from, when they are held to the client contract's
+    /// closed set of value shapes (C15.2): set by the socket for a <c>Subscribe</c> or
+    /// <c>Resume</c> frame, and refused at compile time when a value is outside the set. Null for
+    /// ad-hoc SQL, whose JSON parameters have no <c>bin</c> and keep their coercion.
+    /// </summary>
+    public IReadOnlyDictionary<string, object?>? ContractParameters { get; init; }
 }
 
 /// <summary>One item of an aggregate query's select or group-by list.</summary>

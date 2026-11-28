@@ -176,8 +176,8 @@ Rows are `partial struct`s with the server's field names; enums are re-declared 
 A producer's result types are re-declared as `record`s (`record struct` for a server struct) with
 `init` properties, so a decoded result compares by value; `conn.Producers` exists only when the
 module has producers, and a stub's defaults are the server method's own. A producer needs protocol
-version 3 — a connection that negotiated 2 (an older server, or a gateway that does not route
-producers yet) throws `unsupported_version` rather than sending a frame the other side would refuse.
+version 3, which is the only version a client from 0.6 on offers, so every connection it makes can
+call one.
 The caches are **merged per table and refcounted per key** across every subscription — a row
 matching two subscriptions is one cached row and one event, and the server deliberately sends it
 once per subscription (the engine deduplicates nothing across subscriptions on a connection; the

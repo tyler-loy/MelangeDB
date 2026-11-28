@@ -127,7 +127,7 @@ public static class CorpusRecorder
         await using var session = await RecordingSession.OpenAsync(
             server,
             "call-and-subscribe-failures",
-            "A reducer that rejects, an unknown reducer, wrong arguments, and subscriptions the server refuses. Call failures are ReducerResult frames with ok=false; a refused subscription is an Error frame carrying its subscription id.",
+            "A reducer that rejects, an unknown reducer, wrong arguments, and subscriptions the server refuses, one of them for a parameter outside the contract's value shapes. Call failures are ReducerResult frames with ok=false; a refused subscription is an Error frame carrying its subscription id.",
             ct).ConfigureAwait(false);
 
         await session.CallAsync(1, "Refuse", ReducerArgs.Encode("refused by design"), ct).ConfigureAwait(false);
@@ -144,6 +144,12 @@ public static class CorpusRecorder
 
         session.Note("Subscribe 7 naming a parameter it does not supply.");
         await session.SendAsync(new SubscribeFrame(7, "SELECT * FROM Sample WHERE Group = :g", null) { Channel = MelangeChannels.Data }, ct).ConfigureAwait(false);
+        await session.ReceiveAsync(static frames => frames.Any(static f => f is ErrorFrame), ct).ConfigureAwait(false);
+
+        session.Note("Subscribe 8 binding a float to an integer column: outside C15.2's value shapes, refused as invalid_args since 0.6.");
+        await session.SendAsync(
+            new SubscribeFrame(8, "SELECT * FROM Sample WHERE Group = :g", new Dictionary<string, object?> { ["g"] = 1.0 }) { Channel = MelangeChannels.Data },
+            ct).ConfigureAwait(false);
         await session.ReceiveAsync(static frames => frames.Any(static f => f is ErrorFrame), ct).ConfigureAwait(false);
         return session.ToJson();
     }
