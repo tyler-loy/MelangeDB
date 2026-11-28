@@ -254,4 +254,17 @@ As designed above: `HandoffScheduler`, `NodeLink.DedicatedTypes` / `DedicatedSch
   second thread, and the late freeze is aborted by the origin's reconciler.
 - The cluster tests pass (205).
 
-What remains is the measurement above, which decides whether phase 36 is done.
+## Measured (2026-11-28)
+
+Done: across the B runs, saga time no longer rises with the pool's queue. The full table is in
+[LOAD-TESTING.md](../LOAD-TESTING.md#handoffs-off-the-shared-thread-pool-phase-36-2026-11-28).
+In the order A B B A at each size:
+
+- **1,200 players:** saga mean 262 and 198 ms (A) against 60 and 78 ms (B). Sagas over a second:
+  359 and 18 against none. The pool's mean queue was 1,655–2,048 in both arms.
+- **1,600 players:** saga mean 269 and 282 ms against 96 and 68 ms. The gateway's mean hold was
+  521 ms and 3.6 s against 206 and 294 ms. Rate-limited calls were 6,093 and 260,896 against
+  1,319 and 1,567. One A run failed, and both B runs passed.
+- **Each round trip** (freeze, import, release) averaged 10–45 ms in B against 54–108 ms in A.
+
+The handoff threads used about 0.1 of a core.

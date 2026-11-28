@@ -154,7 +154,7 @@ client-side interpolation buffer that the "no UDP" refusal has always pointed to
 | 33 | One paged engine: remove FASTER, and name the paged store for what it is | Planned |
 | 34 | Keep the promises: refuse out-of-contract subscription parameters, delete `StorageTier.Relational`, and retire protocol 2 and JSON-only node links inside 35's window | Planned |
 | 35 | Rolling upgrades, tested: the previous release's packages and the current build in one cluster | Planned |
-| 36 | Handoffs off the shared thread pool | Planned |
+| [36](road-to-0.6/plan-phase-36.md) | Handoffs off the shared thread pool | **Built**: saga mean 60–96 ms against 197–282 ms at 1,200–1,600 players |
 | 37 | Smooth motion: conflation for position-like tables, and a client interpolation buffer | Planned |
 
 ## What's left
