@@ -65,6 +65,37 @@ unsubscribing one subscription removes only the rows nothing else covers.
 
 LSNs are `bigint` throughout: a resume cursor must never round.
 
+## Smoothing motion
+
+A table the server conflates (its codec says `conflated: true`) delivers each row's newest state to
+a client that is behind, rather than every intermediate one. `InterpolationBuffer` is a delay line
+over row states for smoothing such rows. It never blends values: the curve, the gap policy, and the
+snap threshold are yours.
+
+```ts
+import { InterpolationBuffer } from "@melangedb/client";
+
+const buffer = new InterpolationBuffer<string, PlayerPos>({ delayMs: 100 });
+const stop = buffer.feedFrom(conn.db.PlayerPos.cache, (p) => p.PlayerId.toString());
+
+function frame(): void {
+  for (const id of buffer.keys()) {
+    const s = buffer.sample(id); // the two states around now - 100 ms, or undefined
+    if (s === undefined) continue; // not shown yet, or deleted by render time
+    const t = s.pastNewest ? 1 : s.fraction; // across a gap: hold, extrapolate, or snap
+    draw(id, s.from.row.X + (s.to.row.X - s.from.row.X) * t);
+  }
+  requestAnimationFrame(frame);
+}
+```
+
+`sample` answers with `from` (the newest state at or before render time) and `to` (the next one),
+each `{ row, at }`, and an unclamped `fraction`: in [0, 1) between them, above 1 when nothing newer
+has arrived for longer than the delay. A row is not sampled until a delay after it arrived, and a
+deleted row is sampled until render time reaches its deletion. `feedFrom` also takes an untyped
+`Subscription`; `push` and `remove` feed it by hand. See
+[CLIENT-BINDINGS.md](https://github.com/tyler-loy/MelangeDB/blob/main/docs/CLIENT-BINDINGS.md#smoothing-motion-the-interpolation-buffer).
+
 ## Without bindings
 
 `client.subscribe(query, params)` returns a `Subscription` whose rows expose `.columns` by name.

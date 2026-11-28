@@ -1,6 +1,6 @@
 # Phase 37: smooth motion, conflation and an interpolation buffer
 
-**Status:** in progress, 2026-11-28. The decisions are the README's
+**Status:** built 2026-11-28 ([below](#built-2026-11-28)); the measurement is the owner's to run. The decisions are the README's
 ([37](README.md#37-smooth-motion)), all settled on 2026-11-28 when the owner took every leaning.
 This plan says where each one lands in the code, what it costs, and how it is tested and measured.
 
@@ -83,7 +83,7 @@ An entry stays open only while merging cannot change what a non-conflated table 
 | A new commit's frame for this connection | What happens |
 | --- | --- |
 | Only conflated subscriptions' ops | Merges into the open entry, or opens a new one |
-| Ops for a non-conflated subscription too | Merges its conflated ops into the open entry, adds the non-conflated ones verbatim, and **closes** the entry: a frame that carries a non-conflated table's ops carries exactly that commit's ops at that commit's LSN, as before |
+| Ops for a non-conflated subscription too | **Closes** the open entry without merging and is queued as it is: a frame that carries a non-conflated table's ops carries exactly that commit's ops at that commit's LSN, byte for byte as before |
 | The caller's own commit (decision 3) | Closes the open entry without merging, and goes out as its own closed frame at its own LSN, with its ops exactly as computed |
 | A re-scope diff (LSN 0) | Closes the open entry; the diff is queued as its own frame, as today |
 
@@ -388,7 +388,7 @@ serve process, and passes the switch through.
 | Number | Where in the summary | What B should show |
 | --- | --- | --- |
 | Delivered rows per viewer | `Delta traffic:` rows/client/s, and rows/s aggregate | Lower than A: the done-when number |
-| Rows composed away | `Server stats:` `conflated_rows` | Zero in A; in B, about the gap between A's and B's delivered rows |
+| Rows composed away | `Conflation:` rows/s and rows/client/s; `conflated_rows_per_s=` in the result line | Zero in A; in B, about the gap between A's and B's delivered rows |
 | Call-to-delta | `Call-to-delta` p50 / p99 | No worse than A (it reads the caller's own row, which is never merged) |
 | Rejections | `Rejected calls:` by code | No higher than A |
 | Resyncs | resync errors, `overflow_resync` | No higher than A; fewer if A's slow clients tripped backpressure |
@@ -421,3 +421,44 @@ The four settled ones are above. Taken here, within them:
 4. *The attribute's misuse.* A warning (`MELANGE0033`), and the flag dropped on such a table.
 5. *The buffer's time.* Local arrival time, monotonic: the wire carries LSNs, not commit times, and
    the delay line smooths arrival jitter, which is what the player sees.
+
+## Built (2026-11-28)
+
+As designed above, with these specifics:
+
+- **The connection** (`MelangeSocketConnection.QueueDelta`) holds `_openDelta`, a `ConflatedDelta`
+  queued as the tail of `_delta`. The fan-out marks a conflated subscription's update
+  (`SubscriptionUpdate.Conflated`, never on the wire) and hands the sink the commit's caller
+  (`IDeltaSink.EnqueueCommitQuietly`). A frame merges only when every update in it is conflated, its
+  LSN is not 0, and its caller is not the connection's identity; any other frame closes the open
+  entry and is queued exactly as before. So a commit touching a conflated and a non-conflated table
+  goes out as its own frame (simpler than merging its conflated part first, which a draft of this
+  plan described, and it keeps such a frame byte-identical to an unconflated build). Subscribe (both
+  paths), unsubscribe, rescope, resume and a backpressure drop close the entry.
+- **The ledger** is exact: `ConflatedDelta.Length` is maintained from per-op and header measures
+  (`MessagePackFrameSerializer.MeasureOp`, `MeasureUpdate`, `MeasureUpdateHeader`,
+  `MeasureTransactionHeader`), and a test checks it against `Measure` and the encoded bytes across
+  every MessagePack width boundary.
+- **The test seam** is `DeltaLaneHold.Hold(identity)`: it holds the delta lane of every connection
+  authenticated as that identity, on any node, so the transport tests, the gateway test and the
+  corpus recorder make merges deterministic. It costs a send loop one volatile read per delta.
+- **The load tool's switch** uses an internal builder hook (`ConflateTableForMeasurement`) over
+  `TableSchema.WithConflate`, not a product setting. No configuration item was added.
+- **No EventId** was added. One metric: `melange.subscription.conflated_rows`.
+
+**Tests.** `ConflationTests` (10, one node over real sockets: each composition case, the LSN
+guarantee, the caller's own commits, a non-conflated table and a mixed commit unchanged, a
+re-registration under the same id, a rescope, staying under `MaxBufferedBytes`, drop-and-resync
+with an open entry, and a client cache with no inconsistency); `ConflatedDeltaTests` (6: exact
+length, a shared `EncodedOps` kept, an unmerged entry sent as the very frame, no merge after take,
+what composition removed, which frames are mergeable); `ConflationGatewayTests` (a merged frame
+through the gateway, the node's lane held); `ConflateTests` in CodeGen (registration, manifest,
+both emitters, `MELANGE0033`); `InterpolationBufferTests` (9, C#) and `interpolation.test.ts` (10,
+TypeScript). Both clients pass all 16 live scenarios, the two new ones included, and the existing
+corpus sessions are byte-identical (the new `conflation` session is appended last).
+
+**Mutation checks** (file copies, restored after): composing disabled (every op appended) fails 6
+transport tests and the gateway test; dropping the caller rule fails the caller test; letting a
+non-conflated update merge fails the non-conflated and mergeable tests; skipping the close on a
+subscription-set change fails the re-registration test; sampling at now instead of now minus the
+delay fails 5 of the C# buffer tests.

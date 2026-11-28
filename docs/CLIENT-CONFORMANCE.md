@@ -260,7 +260,8 @@ still name the id; ignore deltas for an id the client no longer holds.
 
 ## 7. Deltas
 
-**C7.1 — One `TransactionUpdate` is one commit.** It carries the commit's LSN and one entry per
+**C7.1 — One `TransactionUpdate` is one commit**, except for a conflated table's subscriptions
+(C7.4). It carries the commit's LSN and one entry per
 matching subscription, each a list of ops: kind `1` insert, `2` update, `3` delete. A delete's row
 bytes are empty. Apply the whole frame, every subscription in it, before the next. *Fails if:* a
 client applies a frame partially (one subscription's ops, say) and raises events in between.
@@ -276,6 +277,49 @@ and the moving-range pattern (terrain streaming) silently stops moving.
 for a key not held as an insert, and a delete for a key not held as nothing. A resume's replay
 emits the last kind legitimately. The C# client counts the first two as `Inconsistencies`, a
 diagnostic that is zero unless the anchor boundary leaked.
+
+**C7.4 — A conflated table's frames compose commits** (road-to-0.6 phase 37). For a table the
+manifest marks `"conflate": true` (declared `[Table(Conflate = true)]`), one `TransactionUpdate` may
+carry the net effect of several commits for that table's subscriptions, and its LSN is the last of
+them. The server merges only while a frame waits to be sent, so a client that keeps up rarely sees
+it, and one that is behind receives each row's newest state instead of every step. What a merged
+frame guarantees:
+
+- **Every row in it shows its state as of the frame's LSN.**
+- **Ops compose the way a cache composes them**, per subscription and row key, in the order keys
+  first appeared:
+
+  | First op on the key | Last op on the key | Sent |
+  | --- | --- | --- |
+  | insert (the client did not hold it) | insert or update | one insert, with the last row |
+  | update or delete (it did) | update or insert | one update, with the last row |
+  | update or delete | delete | one delete |
+  | insert | delete | nothing |
+
+  So applying the composed ops reaches exactly the cache applying every op would have, with no
+  insert for a held key and no update for a missing one (C7.3's diagnostic stays zero). A frame can
+  carry no ops at all for a subscription, or no updates at all, and still advances the cursor.
+- **The caller's own commits are never merged.** A commit made by a reducer the connection's
+  identity called closes the frame being merged and arrives as its own frame, at the call's LSN,
+  with exactly that commit's ops.
+- **Tables without `conflate` keep one frame per commit, byte for byte.** A commit that touches a
+  conflated table and another one arrives as its own frame, as before.
+
+A client needs no change to be correct: apply the frame whole, in order, and advance the cursor to
+its LSN (C10.1), as for any frame. The bytes are an ordinary frame's; no frame type or protocol
+version is involved. *Fails if:* a client counts frames as commits or derives speed from frame rate
+for such a table, or waits for a frame at an LSN other than its own call's: a commit merged into a
+later frame never has one of its own. The suite's `conflation` scenario holds a client's frames on
+the server while another identity commits, so they merge.
+
+**C7.5 — The interpolation buffer** (both shipped clients; optional for any other). A delay line
+over a row's states: each state is recorded with the time it arrived, and a sample at render time
+(now minus a fixed delay) answers with `from`, the newest state at or before it, and `to`, the next
+one, plus `fraction` = (render time − from) / (to − from), unclamped. Past the newest state the pair
+is the two newest and `fraction` exceeds 1; with one state both ends are it and `fraction` is 0. A row
+is not sampled before a delay after it arrived, nor at or after a render time its deletion has
+reached. It never blends values: the curve, the gap policy and the snap threshold are the caller's.
+The `interpolation-buffer` scenario drives it on a clock the adapter owns.
 
 ## 8. The merged cache
 
@@ -491,6 +535,9 @@ subscriptions: replay that session first to hold its descriptors. `normalized` l
 not exactly as sent: each `Welcome`'s per-run `connectionId` and `epochId` are rewritten to fixed
 values so the file is deterministic.
 
+The `conflation` session records a merged frame on a conflated table (C7.4), and a caller's own
+commit arriving unmerged beside other identities' commits. It needs nothing new to decode.
+
 **To use it**, replay each session's frames through your decoder, carrying descriptors per
 subscription id (C4.1), and compare your decode to `expect` exactly. Then check `columnVectors`
 (one column value's row bytes per kind, including `ScheduleAt`), `keyVectors` (C5.2), and
@@ -537,6 +584,8 @@ merged cache.
 | `reauthenticate` | a same-identity refresh is accepted; a different identity is refused and reported |
 | `resume-new-epoch` | after the server restarts over a fresh log, the resume is rejected and the cache reconciles by diff |
 | `overflow-resync` | one delta larger than `Subscriptions:MaxBufferedBytes` drops the subscriptions; the client re-establishes them on its own |
+| `conflation` | a merged frame on a conflated table (C7.4) raises one event per row's net change and leaves the cache where the server is |
+| `interpolation-buffer` | the buffer's delay, its two states around render time, a gap past the newest, a new row's wait, and a deletion (C7.5) |
 | `heartbeat` | the server's clock runs through more than its heartbeat timeout; a client that answers every `Ping` survives |
 
 ## The adapter protocol
@@ -584,6 +633,9 @@ after the response to a later request it preceded. That is what makes `sync` a b
 | `drop` | | the socket is aborted with no close frame; the client reports `disconnected` |
 | `reconnect` | | `resumed`: whether the server accepted a resume (true) or the client fully resynced (false), once done |
 | `reauthenticate` | `token` | once the server accepts it; an error when it refuses |
+| `bufferCreate` | `table`, `delayMs` | `buffer`: a handle to an interpolation buffer (C7.5) over the table's merged cache, keyed by encoded primary key, on the adapter's clock |
+| `bufferClock` | `ms` | sets the adapter's clock, which every buffer reads, to `ms` milliseconds |
+| `bufferSample` | `buffer`, `key` (hex) | `present`; when true, `from` and `to` (each `{row, at}`), `renderTime` and `fraction`, times in the clock's milliseconds |
 | `close` | | the connection is closed and forgotten |
 
 Tagged values are the corpus's argument form: `{"tag": "Int64", "value": "-5"}`, with

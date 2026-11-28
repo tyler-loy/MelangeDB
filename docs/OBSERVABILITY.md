@@ -10,7 +10,9 @@ MelangeDB is instrumented with OpenTelemetry from the first commit, not retrofit
 Each row lands with its phase. The phase 01 spans and metrics are implemented and asserted by tests over a
 collecting `ActivityListener` / `MeterListener`. The phase 03 rows — `melange.subscription.initial`, the
 sampled `melange.subscription.delta` (ratio: `Telemetry:DeltaSpanSampleRatio`), `melange.subscriptions.active`,
-`melange.subscription.delta_rows`, `melange.subscription.rejected` (dimension: the wire error code), and
+`melange.subscription.delta_rows`, `melange.subscription.conflated_rows` (ops a conflated table's
+merge composed away before sending, road-to-0.6 phase 37: `delta_rows` minus this is what reached
+the wire), `melange.subscription.rejected` (dimension: the wire error code), and
 `melange.connections.active` — shipped with the transport, emitted on the same `MelangeDB` source and meter.
 `CallReducer`'s `traceparent` shipped as specified below: the server parses it into an `ActivityContext` that
 parents the `melange.reducer` span directly. The phase 04 rows — `melange.ratelimit.rejected` (dimension:
@@ -302,6 +304,7 @@ Meter name: `MelangeDB`.
 | `melange.store.compaction.lock_time` | counter | `s` | `space` | 0.5.0 |
 | `melange.subscriptions.active` | gauge | `{sub}` | `table` | 03 |
 | `melange.subscription.delta_rows` | counter | `{row}` | `table` | 03 |
+| `melange.subscription.conflated_rows` | counter | `{row}` | `table` | 37 |
 | `melange.subscription.rejected` | counter | `{sub}` | `reason` | 03 |
 | `melange.subscription.rescope.duration` | histogram | `ms` | `table` | 31 |
 | `melange.connections.active` | gauge | `{conn}` | — | 03 |
