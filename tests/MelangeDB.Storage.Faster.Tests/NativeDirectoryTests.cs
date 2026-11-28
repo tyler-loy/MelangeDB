@@ -180,7 +180,7 @@ public sealed class NativeDirectoryTests
         var table = TableId.FromName("LongKeyed");
         var random = new Random(11);
         string Text(int length, int seed) => new string((char)('a' + seed % 26), length) + seed;
-        // Row keys stay under MelangeLog's 1 KiB key limit; index values are directory data only, so may run longer.
+        // Row keys of 300-800 bytes and index values of 250-1,250: both past what a directory page holds inline.
         var keys = Enumerable.Range(0, 150).Select(i => Text(300 + random.Next(500), i)).ToArray();
         var tags = Enumerable.Range(0, 6).Select(i => Text(250 + random.Next(1_000), 1_000 + i)).ToArray();
 

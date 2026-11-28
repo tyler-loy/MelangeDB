@@ -35,7 +35,6 @@ between cluster nodes allocates about a quarter as much and takes a fraction of 
 - **MelangeLog is the only engine here that MelangeDB maintains itself.** That is the point of
   switching, and it also means the engine is younger than FASTER. The store test suite runs against
   both engines in CI.
-- **MelangeLog primary keys are limited to about 1 KiB.** See [Limits](#limits-and-behaviour-changes).
 
 ## Throughput and latency
 
@@ -259,12 +258,14 @@ for how it is measured.
 
 ## Limits and behaviour changes
 
-**Primary keys are limited to about 1 KiB under MelangeLog.** The engine stores keys of at most
-1,024 bytes, and the store prefixes each with 4–5 bytes, so the usable limit is about 1,019 bytes.
-A new longer key is refused before it reaches the commit log
-([#307](https://github.com/tyler-loy/MelangeDB/issues/307)), so nothing durable is lost. **A log
-written under FASTER that already holds such a row cannot be rebuilt into MelangeLog**: start that
-deployment with `HotStore:PagedEngine = Faster`.
+**Primary keys have no engine limit.** Both engines hold any primary key the commit log can record:
+65,535 bytes once encoded, the same on every engine. A longer key is refused before it reaches the
+log, as an ordinary reducer error, so nothing durable is lost. MelangeLog stores a long key across
+pages, the way it stores a large value, and short keys keep the layout they always had. The 0.5
+releases refused long keys under MelangeLog ([#307](https://github.com/tyler-loy/MelangeDB/issues/307)),
+so a deployment with long keys that stays on 0.5 keeps `HotStore:PagedEngine = Faster`. A log
+written under FASTER that holds long keys rebuilds into MelangeLog from 0.6 on, with nothing to
+migrate.
 
 **Segments are preallocated.** Each 64 MiB segment file is reserved when it is created, one ahead
 of the one being written. A fresh store therefore shows disk use before it holds much data, and disk
@@ -293,8 +294,9 @@ the paged store's directory. A container's memory limit still does.
 ## Upgrading to 0.5.0
 
 Before:
-- [ ] **Check primary key lengths** on paged tables. Any row whose encoded key exceeds about 1 KiB
-  keeps you on `HotStore:PagedEngine = Faster` until it is gone.
+- [ ] **Check primary key lengths** on paged tables if you stop at 0.5. Its MelangeLog refuses long
+  keys (see [Limits](#limits-and-behaviour-changes)); a deployment with them stays on
+  `HotStore:PagedEngine = Faster` until it reaches 0.6.
 - [ ] **Check disk headroom** against the [sizing rule](#sizing-rule-of-thumb). A FASTER deployment
   that restarts often may never have shown its unbounded growth; MelangeLog's steady state is about
   twice the live data per copy, plus segments.
@@ -336,9 +338,11 @@ dotnet run -c Release --project bench/MelangeDB.HotStoreBakeoff -- \
 ```
 
 `--engines` takes a comma-separated list (`faster,melangelog`) and runs each in its own process,
-then prints the comparison table. Run it inside a memory-capped container for numbers like the ones
-above; without a cap the OS file cache holds everything and cold reads become memory reads. The
-container commands are under [Reproducing](design/hot-store-bakeoff.md#reproducing).
+then prints the comparison table. `--long-key-bytes N` adds a run over rows whose encoded primary
+keys are N bytes (`--long-key-rows`, default 50,000), in a store of its own after the other phases.
+Run it inside a memory-capped container for numbers like the ones above; without a cap the OS file
+cache holds everything and cold reads become memory reads. The container commands are under
+[Reproducing](design/hot-store-bakeoff.md#reproducing).
 
 **The paging soak.** A cluster that really pages, under constant rewrites:
 

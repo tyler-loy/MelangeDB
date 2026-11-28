@@ -18,6 +18,12 @@ files, 5.5 MB of Garnet's native devices in the package, and a third CI pass per
 numbers below stay for comparison; the adapter and the vendored source are in the history up to
 `a466dc2` (`git show a466dc2:src/MelangeDB.Storage.Faster/TsavoritePagedKv.cs`) for a rerun.
 
+**Update, 0.6:** `MelangeLog` holds any primary key the commit log can record
+([#307](https://github.com/tyler-loy/MelangeDB/issues/307), road-to-0.6 phase 32). The 0.5 releases
+refused long keys under it, which made FASTER the only engine for a schema with long string keys. A
+long key now runs across pages the way a large value does, and the record format is otherwise
+unchanged. The measurements below used 8-byte primary keys throughout.
+
 ## Why
 
 The paged hot store keeps paged rows in `Microsoft.FASTER.Core` 2.6.5. FASTER's repository has said

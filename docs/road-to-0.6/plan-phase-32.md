@@ -23,11 +23,12 @@ records what exists, the design, the tests, and the measurements the owner runs.
   long key reached the commit log, failed in the store, closed the database to writes, and failed
   again on every replay.
 - **The commit log's own limit.** `LogRecordCodec` writes each op's key length as a 16-bit field,
-  with an unchecked cast. An encoded primary key over 65,535 bytes is therefore written with a
-  truncated length and the record does not read back. No guard checks this today, under any
-  engine. It is the real limit the README's decision 1 refers to: the row codec itself (strings
-  and bytes with 32-bit lengths), snapshots (32-bit key lengths) and node links (varints) all take
-  longer keys.
+  with an unchecked cast. An encoded primary key over 65,535 bytes is therefore acknowledged,
+  written with a truncated length, and the next start fails replaying it (`EndOfStreamException`,
+  confirmed on `main` with a 65,536-byte key on the in-memory store). No guard checks this today,
+  under any engine. It is the real limit the README's decision 1 refers to: the row codec itself
+  (strings and bytes with 32-bit lengths), snapshots (32-bit key lengths) and node links (varints)
+  all take longer keys.
 - **The native key directory** already holds long keys: a part longer than a page entry allows
   moves to a separate allocation, and the entry keeps a pointer. FASTER takes any key.
 
@@ -97,6 +98,13 @@ implementer's call, recorded below as decision 3 for the owner to confirm.
   `HeaderSize + KeyLength + Capacity`, which already holds for any key length. A long key is copied
   out in pieces and hashed to probe the index, then the record is appended again in one piece. A
   record that spans into the victim from the segment before is handled as today.
+- **A dead record's long key may run into a deleted segment.** Compaction hashes a key to learn
+  whether its record is live, so it reads the key before it knows. An inline key never leaves the
+  record's first page, but an out-of-line key of a dead record can run into a later segment that
+  compaction already deleted. Such a record is dead by construction (a live record's bytes count as
+  live in every segment they touch, and a segment is deleted only at zero), so compaction checks
+  the segments the key covers first and skips the record without reading it. The model test found
+  this on its first run.
 - **Recovery** is replay into an empty store, which is just writes. A log holding long keys,
   whichever engine wrote it, now rebuilds into MelangeLog. That is the deployment the 0.5.0 upgrade
   notes sent to FASTER.
@@ -132,8 +140,8 @@ In `tests/MelangeDB.Storage.Faster.Tests`:
 - **Mixed short and long keys under compaction**: a paged table with keys on both sides of the
   threshold rewritten until compaction reclaims segments, then every row checked, before and after
   a restart.
-- **A long key over a failed flush** (`FlushFaultTests`' injection): the space refuses writes, and
-  a restart rebuilds the row.
+- **Long keys over a failed flush** (the flush-fault injection `FlushFaultTests` uses): the engine
+  closes to writes, and a restart rebuilds every acknowledged long-keyed row.
 
 In `tests/MelangeDB.Core.Tests`, for the guard's move: on the in-memory store, a key of 65,535
 bytes is accepted and replays after a restart, and a key of 65,536 is refused before the log, with
