@@ -267,4 +267,4 @@ In the order A B B A at each size:
   1,319 and 1,567. One A run failed, and both B runs passed.
 - **Each round trip** (freeze, import, release) averaged 10–45 ms in B against 54–108 ms in A.
 
-The handoff threads used about 0.1 of a core.
+The handoff threads used 0.1–0.2 of a core.
