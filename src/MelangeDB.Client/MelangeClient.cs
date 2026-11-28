@@ -200,19 +200,11 @@ public sealed class MelangeClient : IAsyncDisposable
     /// Calls a producer and awaits its encoded result: one tagged value in the reducer-argument
     /// encoding, which the generated bindings decode against the producer's return type (see
     /// <see cref="ProducerResultReader"/>). Failures throw <see cref="MelangeCallException"/> with
-    /// the server's error code. Needs protocol version 3; a server or gateway that settled on 2 has
-    /// no producers to call.
+    /// the server's error code.
     /// </summary>
     public async Task<ProducerReply> CallProducerAsync(string producer, object?[]? arguments = null, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(producer);
-        if (ProtocolVersion < 3)
-        {
-            throw new MelangeCallException(
-                MelangeErrorCodes.UnsupportedVersion,
-                $"This connection negotiated protocol version {ProtocolVersion}, which has no producer calls.");
-        }
-
         var requestId = Interlocked.Increment(ref _nextRequestId);
         var pending = new TaskCompletionSource<ProducerResultFrame>(TaskCreationOptions.RunContinuationsAsynchronously);
         _pendingProducerCalls[requestId] = pending;

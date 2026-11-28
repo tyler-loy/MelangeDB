@@ -136,6 +136,9 @@ internal sealed partial class HubRuntime : IDisposable
     /// what <see cref="Cluster"/>'s <c>FastFailoverOnLinkLoss</c> reads.
     /// </summary>
     private readonly ConcurrentDictionary<string, long> _linkLostTimestamps = new(StringComparer.Ordinal);
+
+    /// <summary>Node names refused for a JSON-only link (EventId 1774), so a node retrying every half second is logged once.</summary>
+    private readonly ConcurrentDictionary<string, byte> _formatRefusedNodes = new(StringComparer.Ordinal);
     private ITimer? _rebalanceTimer;
     private int _rebalanceMoveInFlight;
     private readonly ConcurrentDictionary<ShardKey, long> _lastShardMoveTicks = new();
@@ -1703,21 +1706,12 @@ internal sealed partial class HubRuntime : IDisposable
                 return null;
             }
 
-            case "border-reset":
-            {
-                var reset = body!.Value.Read<BorderReset>()!;
-                RequireOwnedBy(session, reset.OwnerShard, type);
-                var observer = _membership.GetAssignment(new ShardKey(reset.ObserverShard));
-                if (observer?.NodeName is not { } observerNode || LinkOf(observerNode) is not { } observerLink)
-                    throw new InvalidOperationException($"Shard {reset.ObserverShard}'s owner is unreachable; the owner retries.");
-                await observerLink.RequestAsync("border-reset-apply", reset, _stopped.Token).ConfigureAwait(false);
-                return null;
-            }
-
             case "border-reset-part":
             {
                 // Relayed part by part, unchanged: the hub holds no staging, and a part that
-                // cannot be delivered fails back to the owner, which starts the reset over.
+                // cannot be delivered fails back to the owner, which starts the reset over. Every
+                // node from 0.5.0 on sends a reset in parts; the whole-reset message, which only
+                // older nodes sent, went with them in 0.6.
                 var part = body!.Value.Read<BorderResetPart>()!;
                 RequireOwnedBy(session, part.Reset.OwnerShard, type);
                 var observer = _membership.GetAssignment(new ShardKey(part.Reset.ObserverShard));
@@ -1775,6 +1769,20 @@ internal sealed partial class HubRuntime : IDisposable
             throw new InvalidOperationException("Node authentication failed: the proof does not verify against the cluster secret.");
         }
 
+        // Before the node is registered or assigned anything: a node that cannot read binary frames
+        // is from before 0.5.0, two minors or more from this hub. The refusal goes back on a JSON
+        // frame (this end has not switched), which a node of any version reads and logs.
+        if (request.LinkFormat < LinkCodec.BinaryFormat)
+        {
+            var refusal =
+                $"Node '{request.NodeName}' offered {LinkCodec.DescribeFormat(request.LinkFormat)}, and this hub needs " +
+                $"{LinkCodec.RequiredFormat}. Upgrade the node to MelangeDB 0.5.0 or later; {LinkCodec.WindowNote}.";
+            if (_formatRefusedNodes.TryAdd(request.NodeName, 0))
+                LogNodeLinkFormatRefused(_logger, request.NodeName, refusal);
+            throw new InvalidOperationException(refusal);
+        }
+
+        link.SendsBinary = true;
         session.NodeName = request.NodeName;
         _heardTimestamps[request.NodeName] = _time.GetTimestamp();
         _linkLostTimestamps.TryRemove(request.NodeName, out _);
@@ -1788,16 +1796,11 @@ internal sealed partial class HubRuntime : IDisposable
         _membership.AssignUnowned(_time.GetUtcNow());
         LogNodeRegistered(_logger, request.NodeName, request.PublicAddress);
         OnNodeRegistered(request.NodeName);
-
-        // Binary frames only to a node that said it reads them, and only once it has proved itself;
-        // an older node never says so and keeps getting JSON.
-        var binary = request.LinkFormat >= LinkCodec.BinaryFormat;
-        link.SendsBinary = binary;
         return new AuthReply(
             LinkProof.Compute(cluster.Secret, request.NodeNonce, "hub"),
             AssignmentsDto(request.NodeName),
             cluster.FailureTimeoutMs,
-            binary ? LinkCodec.BinaryFormat : 0);
+            LinkCodec.BinaryFormat);
     }
 
     private async Task<HandoffQueryReply> HandleHandoffQueryAsync(HandoffQuery query)
@@ -2347,6 +2350,10 @@ internal sealed partial class HubRuntime : IDisposable
     [LoggerMessage(EventId = 1703, EventName = "ClusterLinkAuthFailed", Level = LogLevel.Warning,
         Message = "A node link claiming to be '{NodeName}' failed cluster-secret authentication and was refused.")]
     private static partial void LogLinkAuthFailed(ILogger logger, string nodeName);
+
+    [LoggerMessage(EventId = 1774, EventName = "NodeLinkFormatRefused", Level = LogLevel.Error,
+        Message = "Refused node '{NodeName}' at authentication: {Refusal} Logged once per node name; the node logs the same reason each time it retries.")]
+    private static partial void LogNodeLinkFormatRefused(ILogger logger, string nodeName, string refusal);
 
     [LoggerMessage(EventId = 1705, EventName = "HandoffCompleted", Level = LogLevel.Information,
         Message = "Handoff {HandoffId}: player {Player} moved shard {FromShard} -> {ToShard}.")]

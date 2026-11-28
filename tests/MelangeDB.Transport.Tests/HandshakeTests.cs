@@ -56,6 +56,49 @@ public class HandshakeTests
         socket.Dispose();
     }
 
+    /// <summary>
+    /// A 0.2 client offers 2 to 2. 0.3 to 0.5 served it; 0.6 refuses it, and the message says which
+    /// releases are on each side rather than only the protocol numbers, so the person reading it
+    /// knows what to upgrade.
+    /// </summary>
+    [Fact]
+    public async Task A_version_2_client_is_refused_with_a_message_naming_the_releases()
+    {
+        await using var host = await TransportTestHost.StartAsync();
+        var socket = new ClientWebSocket();
+        await socket.ConnectAsync(host.WsUri, TestContext.Current.CancellationToken);
+        var serializer = new MessagePackFrameSerializer();
+        await socket.SendAsync(
+            serializer.Serialize(new HelloFrame(2, 2, TestTokens.Default)),
+            WebSocketMessageType.Binary,
+            endOfMessage: true,
+            TestContext.Current.CancellationToken);
+
+        var buffer = new byte[4096];
+        var result = await socket.ReceiveAsync(buffer, TestContext.Current.CancellationToken);
+        var error = Assert.IsType<ErrorFrame>(serializer.Deserialize(buffer.AsSpan(0, result.Count)));
+        Assert.Equal(MelangeErrorCodes.UnsupportedVersion, error.Code);
+        Assert.Equal((0u, 0u), (error.RequestId, error.SubscriptionId));
+        Assert.Equal(
+            "This server speaks protocol 3 (MelangeDB 0.3 and later); the client offered 2 (MelangeDB 0.2). " +
+            "Upgrade the client to MelangeDB 0.3 or later.",
+            error.Message);
+
+        // Connection-scoped (C3.4): the server closes after it.
+        var closed = await socket.ReceiveAsync(buffer, TestContext.Current.CancellationToken);
+        Assert.Equal(WebSocketMessageType.Close, closed.MessageType);
+        socket.Dispose();
+    }
+
+    [Fact]
+    public async Task The_client_offers_version_3_alone_and_settles_on_it()
+    {
+        await using var host = await TransportTestHost.StartAsync();
+        await using var client = host.CreateClient();
+        await client.ConnectAsync(TestContext.Current.CancellationToken);
+        Assert.Equal((3, 3), (MessagePackFrameSerializer.MinProtocolVersion, client.ProtocolVersion));
+    }
+
     [Fact]
     public async Task A_protocol_v1_client_is_turned_away_at_the_handshake_not_at_the_first_row()
     {
@@ -77,7 +120,7 @@ public class HandshakeTests
         var result = await socket.ReceiveAsync(buffer, TestContext.Current.CancellationToken);
         var error = Assert.IsType<ErrorFrame>(serializer.Deserialize(buffer.AsSpan(0, result.Count)));
         Assert.Equal(MelangeErrorCodes.UnsupportedVersion, error.Code);
-        Assert.Contains("1-1", error.Message);
+        Assert.Contains("offered 1 (MelangeDB 0.1)", error.Message);
         socket.Dispose();
     }
 

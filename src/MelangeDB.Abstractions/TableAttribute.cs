@@ -11,13 +11,10 @@ public enum StorageTier
     /// write them, and the Postgres applier projects a copy for SQL access. The copy is eventually
     /// consistent with the log by design and can always be rebuilt from it. Requires
     /// <c>AddPostgres(...)</c> for the copy to exist; without it the table is an ordinary hot table.
+    /// Called <c>Relational</c> in 0.2; that name was an error-level obsolete alias from 0.3 and is
+    /// gone in 0.6. The value is the same, so an assembly built against 0.2 means the same thing.
     /// </summary>
     HotWithRelationalBackplane = 1,
-
-    /// <summary>The 0.2 name for <see cref="HotWithRelationalBackplane"/>; same value, same behaviour.</summary>
-    [Obsolete("Renamed to StorageTier.HotWithRelationalBackplane in 0.3: rows live in the hot store and Postgres " +
-        "holds a copy. Nothing on disk changes. See docs/MIGRATION.md.", error: true)]
-    Relational = 1,
 
     /// <summary>
     /// Postgres only. Rows ride the commit log like any write and the Postgres applier projects

@@ -33,7 +33,8 @@ internal sealed record ShardAssignmentDto(ulong Shard, string? NodeName, long Fe
 
 /// <summary>
 /// A node's authentication. <see cref="LinkFormat"/> is the highest node-link frame format it reads
-/// (<see cref="LinkCodec.BinaryFormat"/>); a node from before binary frames sends none, which reads as 0.
+/// (<see cref="LinkCodec.BinaryFormat"/>); a node from before binary frames (0.5.0) sends none, which
+/// reads as 0, and the hub refuses it. Sent as a JSON frame, so a hub of any version can read it.
 /// <para>
 /// <see cref="Originators"/> is every AutoInc originator recorded under the node's
 /// <c>Cluster:ShardDataPath</c> (#335), so a hub that forgot its membership learns them back before
@@ -50,7 +51,10 @@ internal sealed record RecordedOriginatorDto(ulong Shard, ushort Originator)
     public RecordedOriginator ToRecorded() => new(new ShardKey(Shard), Originator);
 }
 
-/// <summary>The hub's answer. <see cref="LinkFormat"/> is the frame format the hub will send and accepts back (0: JSON only).</summary>
+/// <summary>
+/// The hub's answer. <see cref="LinkFormat"/> is the frame format the hub will send and accepts back:
+/// 0 (JSON only) from a hub before 0.5.0, which the node refuses.
+/// </summary>
 internal sealed record AuthReply(string Proof, ShardAssignmentDto[] Assignments, int FailureTimeoutMs, int LinkFormat = 0);
 
 /// <summary>

@@ -374,7 +374,8 @@ public sealed class LivenessGaps
 
 /// <summary>
 /// One authenticated TCP connection between a shard node and the hub: length-prefixed frames,
-/// JSON or JSON with a binary attachment for row data (<see cref="LinkCodec"/>), duplex
+/// JSON with a binary attachment for row data (<see cref="LinkCodec"/>; plain JSON only while
+/// authenticating), duplex
 /// request/response with correlation ids, and notifications. The link is
 /// transport only — message semantics (auth, heartbeats, replication, events, handoff) live in
 /// the hub and shard runtimes, which install a handler. Every frame is counted in
@@ -409,7 +410,7 @@ internal sealed class NodeLink : IDisposable
 
     // The envelope's JSON is written into a per-thread buffer and writer, as JsonSerializer's own
     // SerializeToUtf8Bytes does, so a heartbeat allocates neither. A frame whose JSON outgrows
-    // KeptJsonBufferBytes (a JSON link carrying rows) drops the buffer rather than pin it.
+    // KeptJsonBufferBytes (a long assignment list) drops the buffer rather than pin it.
     [ThreadStatic]
     private static ArrayBufferWriter<byte>? t_jsonBuffer;
 
@@ -441,9 +442,12 @@ internal sealed class NodeLink : IDisposable
     public Func<NodeLink, string, LinkBody?, Task<object?>>? Handler { get; set; }
 
     /// <summary>
-    /// Whether this end sends binary frames. Off until the peer has said, at authentication, that it
-    /// reads them (<see cref="LinkCodec.BinaryFormat"/>); a reader accepts both kinds regardless, so
-    /// either end may switch at any point after that.
+    /// Whether this end sends binary frames. Off only for the authentication exchange (the hub's
+    /// challenge, the node's request, and a refusal), which a peer of any version must be able to
+    /// read; each end switches on once the other has said it reads them
+    /// (<see cref="LinkCodec.BinaryFormat"/>), and refuses a peer that has not. A JSON frame carries
+    /// no row data: the codec refuses to write it. A reader accepts both kinds, so either end may
+    /// switch at any point.
     /// </summary>
     public bool SendsBinary
     {

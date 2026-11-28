@@ -94,6 +94,15 @@ internal sealed partial class ShardNodeRuntime : IDisposable
 
     /// <summary>Test hook: whether this node's link to the hub sends binary frames (negotiated at authentication).</summary>
     internal bool HubLinkSendsBinary => _link?.SendsBinary ?? false;
+
+    /// <summary>
+    /// Why this node stopped connecting to its hub (EventId 1775): the hub accepts only JSON node-link
+    /// frames, so it is from before 0.5.0. Null while the node connects as usual.
+    /// </summary>
+    internal string? RefusedHub { get; private set; }
+
+    /// <summary>A hub outside the upgrade window: the node refuses it and does not retry.</summary>
+    private sealed class HubLinkRefusedException(string message) : InvalidOperationException(message);
     private IShardStrategy? _strategy;
     /// <summary>
     /// When the lease ends, as a <see cref="TimeProvider.GetTimestamp"/> value: monotonic, so a
@@ -103,7 +112,7 @@ internal sealed partial class ShardNodeRuntime : IDisposable
 
     /// <summary>
     /// The failure timeout the lease is measured against: the hub's, from <see cref="AuthReply"/>,
-    /// once registered. Until then (and against a hub too old to send it) this node's own setting.
+    /// once registered. Until then, this node's own setting.
     /// </summary>
     private int _leaseTimeoutMs;
 
@@ -471,6 +480,15 @@ internal sealed partial class ShardNodeRuntime : IDisposable
             {
                 return;
             }
+            catch (HubLinkRefusedException refused)
+            {
+                // Retrying would make it worse: a hub from before 0.5.0 registers this node at
+                // every authentication and assigns it shards it will never serve, and one that
+                // re-authenticated every half second would look alive to that hub for good.
+                RefusedHub = refused.Message;
+                LogHubLinkFormatRefused(_logger, NodeName, refused.Message);
+                return;
+            }
             catch (Exception exception)
             {
                 LogHubLinkLost(_logger, exception.Message);
@@ -518,8 +536,17 @@ internal sealed partial class ShardNodeRuntime : IDisposable
             if (!LinkProof.Verify(cluster.Secret, nodeNonce, "hub", auth.Proof))
                 throw new InvalidOperationException("The hub failed to prove possession of the cluster secret.");
 
-            // Binary frames only to a hub that said it reads them; an older hub never says so.
-            link.SendsBinary = auth.LinkFormat >= LinkCodec.BinaryFormat;
+            // Before any assignment is applied or the lease renewed: a hub that does not accept
+            // binary frames is from before 0.5.0, two minors or more from this node.
+            if (auth.LinkFormat < LinkCodec.BinaryFormat)
+            {
+                throw new HubLinkRefusedException(
+                    $"The hub at {cluster.HubAddress} accepts {LinkCodec.DescribeFormat(auth.LinkFormat)}, and this node needs " +
+                    $"{LinkCodec.RequiredFormat}. Upgrade the hub to MelangeDB 0.5.0 or later; {LinkCodec.WindowNote}. " +
+                    "This node stops connecting until it is restarted.");
+            }
+
+            link.SendsBinary = true;
 
             _link = link;
 
@@ -655,7 +682,7 @@ internal sealed partial class ShardNodeRuntime : IDisposable
     private void AdoptHubTimeout(int hubFailureTimeoutMs)
     {
         if (hubFailureTimeoutMs <= 0)
-            return; // A hub that predates the field: keep this node's own setting.
+            return; // Never zero from a hub this node accepts; a guard, kept as one.
         Volatile.Write(ref _leaseTimeoutMs, hubFailureTimeoutMs);
         if (hubFailureTimeoutMs != Cluster.FailureTimeoutMs && !_timeoutMismatchLogged)
         {
@@ -1039,8 +1066,9 @@ internal sealed partial class ShardNodeRuntime : IDisposable
     /// the stream, one hop behind, as on every other shard.
     /// <para>
     /// A failure throws, and the open fails and is retried on the next heartbeat like a failed
-    /// recovery. A hub too old to answer is logged once and the shard opens as before. A shard
-    /// unassigned while this runs stops pulling; the publish check after it abandons the open.
+    /// recovery. Every hub this node accepts answers it: <c>replica-read</c> shipped in 0.4.1, and a
+    /// hub from before 0.5.0 is refused at authentication. A shard unassigned while this runs stops
+    /// pulling; the publish check after it abandons the open.
     /// </para>
     /// </summary>
     private void CatchUpReplicated(ShardKey shard, ShardRuntime runtime)
@@ -1056,23 +1084,8 @@ internal sealed partial class ShardNodeRuntime : IDisposable
         var records = 0;
         while (true)
         {
-            ReplicaReadReply reply;
-            try
-            {
-                reply = link.Request("replica-read", new ReplicaRead(cursor), ReplicaReadTimeoutMs)!.Value
-                    .Read<ReplicaReadReply>()!;
-            }
-            catch (NodeLinkException failure)
-                when (failure.IsPeerError && failure.Message.StartsWith("Unknown node-link message", StringComparison.Ordinal))
-            {
-                if (!_replicaReadUnsupportedLogged)
-                {
-                    _replicaReadUnsupportedLogged = true;
-                    LogReplicaCatchUpUnsupported(_logger, NodeName);
-                }
-
-                return;
-            }
+            var reply = link.Request("replica-read", new ReplicaRead(cursor), ReplicaReadTimeoutMs)!.Value
+                .Read<ReplicaReadReply>()!;
 
             target ??= reply.HeadLsn;
             BeforeReplicaSlice?.Invoke();
@@ -1106,8 +1119,6 @@ internal sealed partial class ShardNodeRuntime : IDisposable
 
     /// <summary>One <c>replica-read</c>'s timeout: a reset carries every Replicated row, so it gets longer than an ordinary request.</summary>
     private const int ReplicaReadTimeoutMs = 60_000;
-
-    private bool _replicaReadUnsupportedLogged;
 
     /// <summary>Applies an assignment list and completes when every shard it put into opening has finished (opened, failed, or abandoned).</summary>
     private async Task<object?> ApplyAndAwaitOpensAsync(ShardAssignmentDto[] assignments)
@@ -1587,15 +1598,6 @@ internal sealed partial class ShardNodeRuntime : IDisposable
                 var observer = TryGetShard(new ShardKey(batch.ObserverShard))
                     ?? throw new InvalidOperationException($"This node does not own shard {batch.ObserverShard}.");
                 observer.ApplyBorder(batch);
-                return Task.FromResult<object?>(null);
-            }
-
-            case "border-reset-apply":
-            {
-                var reset = body!.Value.Read<BorderReset>()!;
-                var observer = TryGetShard(new ShardKey(reset.ObserverShard))
-                    ?? throw new InvalidOperationException($"This node does not own shard {reset.ObserverShard}.");
-                observer.ApplyBorderReset(reset);
                 return Task.FromResult<object?>(null);
             }
 
@@ -2166,8 +2168,7 @@ internal sealed partial class ShardNodeRuntime : IDisposable
         Message = "Shard {Shard} on node '{NodeName}' caught its Replicated tables up before serving: {Records} records, from LSN {FromLsn} to the hub's {HeadLsn}, in {ElapsedMs:F0} ms.")]
     private static partial void LogShardReplicaCaughtUp(ILogger logger, ulong shard, string nodeName, int records, ulong fromLsn, ulong headLsn, double elapsedMs);
 
-    [LoggerMessage(EventId = 1764, EventName = "ReplicaCatchUpUnsupported", Level = LogLevel.Warning,
-        Message = "The hub does not answer replica-read, so node '{NodeName}' opens shards without catching their Replicated tables up first: a newly opened shard's " +
-            "first calls can read Replicated tables the stream has not filled yet. Upgrade the hub to match its nodes.")]
-    private static partial void LogReplicaCatchUpUnsupported(ILogger logger, string nodeName);
+    [LoggerMessage(EventId = 1775, EventName = "HubLinkFormatRefused", Level = LogLevel.Error,
+        Message = "Node '{NodeName}' refused its hub at authentication and stopped connecting: {Refusal}")]
+    private static partial void LogHubLinkFormatRefused(ILogger logger, string nodeName, string refusal);
 }

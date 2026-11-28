@@ -13,7 +13,7 @@
       "descriptorsFrom": null,
       "steps": [
         {
-          "send": "Hello offering protocol versions 2-3 with a bearer token.",
+          "send": "Hello offering protocol versions 3-3 with a bearer token.",
           "receive": [
             {
               "hex": "98020003c4100000000000000000000000000000c0dec410000000000000000000000000000e70c400a8485454502f312e31c4206f5043b83b1d20c3ec91d9fda0c42c744a3507ff849d1bcb26a86c2fd05ae56d",
@@ -405,7 +405,7 @@
       "descriptorsFrom": null,
       "steps": [
         {
-          "send": "Hello offering protocol versions 2-3 with a bearer token.",
+          "send": "Hello offering protocol versions 3-3 with a bearer token.",
           "receive": [
             {
               "hex": "98020003c4100000000000000000000000000000c0dec410000000000000000000000000000e70c404a8485454502f312e31c4206f5043b83b1d20c3ec91d9fda0c42c744a3507ff849d1bcb26a86c2fd05ae56d",
@@ -964,11 +964,11 @@
     },
     {
       "name": "call-and-subscribe-failures",
-      "description": "A reducer that rejects, an unknown reducer, wrong arguments, and subscriptions the server refuses. Call failures are ReducerResult frames with ok=false; a refused subscription is an Error frame carrying its subscription id.",
+      "description": "A reducer that rejects, an unknown reducer, wrong arguments, and subscriptions the server refuses, one of them for a parameter outside the contract's value shapes. Call failures are ReducerResult frames with ok=false; a refused subscription is an Error frame carrying its subscription id.",
       "descriptorsFrom": null,
       "steps": [
         {
-          "send": "Hello offering protocol versions 2-3 with a bearer token.",
+          "send": "Hello offering protocol versions 3-3 with a bearer token.",
           "receive": [
             {
               "hex": "98020003c4100000000000000000000000000000c0dec410000000000000000000000000000e70c409a8485454502f312e31c4206f5043b83b1d20c3ec91d9fda0c42c744a3507ff849d1bcb26a86c2fd05ae56d",
@@ -1083,6 +1083,22 @@
               }
             }
           ]
+        },
+        {
+          "send": "Subscribe 8 binding a float to an integer column: outside C15.2's value shapes, refused as invalid_args since 0.6.",
+          "receive": [
+            {
+              "hex": "960a00ac696e76616c69645f61726773da01055461626c65202753616d706c65273a20706172616d65746572203a6720666f7220636f6c756d6e202747726f7570272028496e74333229206973206120666c6f61742c20627574206120706172616d6574657220636f6d706172656420616761696e7374207468697320636f6c756d6e206d7573742062652061204d6573736167655061636b20696e746567657220696e2074686520636f6c756d6e27732072616e676520284331352e3220696e20646f63732f434c49454e542d434f4e464f524d414e43452e6d64292e204d656c616e6765444220302e3420616e6420302e3520636f657263656420746869732073686170653b20302e3620726566757365732069742e0008",
+              "expect": {
+                "type": "Error",
+                "channel": 0,
+                "code": "invalid_args",
+                "message": "Table 'Sample': parameter :g for column 'Group' (Int32) is a float, but a parameter compared against this column must be a MessagePack integer in the column's range (C15.2 in docs/CLIENT-CONFORMANCE.md). MelangeDB 0.4 and 0.5 coerced this shape; 0.6 refuses it.",
+                "requestId": 0,
+                "subscriptionId": 8
+              }
+            }
+          ]
         }
       ]
     },
@@ -1092,7 +1108,7 @@
       "descriptorsFrom": null,
       "steps": [
         {
-          "send": "Hello offering protocol versions 2-3 with a bearer token.",
+          "send": "Hello offering protocol versions 3-3 with a bearer token.",
           "receive": [
             {
               "hex": "98020003c4100000000000000000000000000000c0dec410000000000000000000000000000e70c409a8485454502f312e31c4206f5043b83b1d20c3ec91d9fda0c42c744a3507ff849d1bcb26a86c2fd05ae56d",
@@ -1251,7 +1267,7 @@
       "descriptorsFrom": null,
       "steps": [
         {
-          "send": "Hello offering protocol versions 2-3 with a bearer token.",
+          "send": "Hello offering protocol versions 3-3 with a bearer token.",
           "receive": [
             {
               "hex": "98020003c4100000000000000000000000000000c0dec410000000000000000000000000000e70c40ca8485454502f312e31c4206f5043b83b1d20c3ec91d9fda0c42c744a3507ff849d1bcb26a86c2fd05ae56d",
@@ -1415,7 +1431,7 @@
       "descriptorsFrom": null,
       "steps": [
         {
-          "send": "Hello offering protocol versions 2-3 with a bearer token.",
+          "send": "Hello offering protocol versions 3-3 with a bearer token.",
           "receive": [
             {
               "hex": "98020003c4100000000000000000000000000000c0dec410000000000000000000000000000e70c40ea8485454502f312e31c4206f5043b83b1d20c3ec91d9fda0c42c744a3507ff849d1bcb26a86c2fd05ae56d",
@@ -1466,7 +1482,7 @@
       "descriptorsFrom": null,
       "steps": [
         {
-          "send": "Hello offering protocol versions 2-3 with a bearer token.",
+          "send": "Hello offering protocol versions 3-3 with a bearer token.",
           "receive": [
             {
               "hex": "98020003c4100000000000000000000000000000c0dec410000000000000000000000000000e70c40ea8485454502f312e31c4206f5043b83b1d20c3ec91d9fda0c42c744a3507ff849d1bcb26a86c2fd05ae56d",
@@ -1642,7 +1658,7 @@
       "descriptorsFrom": null,
       "steps": [
         {
-          "send": "Hello offering protocol versions 2-3 with a bearer token.",
+          "send": "Hello offering protocol versions 3-3 with a bearer token.",
           "receive": [
             {
               "hex": "98020003c4100000000000000000000000000000c0dec410000000000000000000000000000e70c40fa8485454502f312e31c4206f5043b83b1d20c3ec91d9fda0c42c744a3507ff849d1bcb26a86c2fd05ae56d",
@@ -1684,7 +1700,7 @@
       "descriptorsFrom": "resume-before-drop",
       "steps": [
         {
-          "send": "Hello offering protocol versions 2-3 with a bearer token.",
+          "send": "Hello offering protocol versions 3-3 with a bearer token.",
           "receive": [
             {
               "hex": "98020003c4100000000000000000000000000000c0dec410000000000000000000000000000e70c410a8485454502f312e31c4206f5043b83b1d20c3ec91d9fda0c42c744a3507ff849d1bcb26a86c2fd05ae56d",
@@ -1820,7 +1836,7 @@
       "descriptorsFrom": null,
       "steps": [
         {
-          "send": "Hello offering protocol versions 2-3 with a bearer token.",
+          "send": "Hello offering protocol versions 3-3 with a bearer token.",
           "receive": [
             {
               "hex": "98020003c4100000000000000000000000000000c0dec410000000000000000000000000000e70c411a8485454502f312e31c4206f5043b83b1d20c3ec91d9fda0c42c744a3507ff849d1bcb26a86c2fd05ae56d",
@@ -2040,7 +2056,7 @@
       "descriptorsFrom": null,
       "steps": [
         {
-          "send": "Hello offering protocol versions 2-3 with a bearer token.",
+          "send": "Hello offering protocol versions 3-3 with a bearer token.",
           "receive": [
             {
               "hex": "98020003c4100000000000000000000000000000c0dec410000000000000000000000000000e70c411a8485454502f312e31c4206f5043b83b1d20c3ec91d9fda0c42c744a3507ff849d1bcb26a86c2fd05ae56d",

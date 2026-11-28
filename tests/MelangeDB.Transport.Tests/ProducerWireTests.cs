@@ -61,19 +61,6 @@ public class ProducerWireTests
     }
 
     [Fact]
-    public async Task A_version_2_client_is_still_served_and_may_not_send_a_producer_call()
-    {
-        await using var host = await TransportTestHost.StartAsync();
-        await using var raw = new RawSocketClient();
-        var welcome = await raw.ConnectAsync(host.WsUri, TestContext.Current.CancellationToken, maxVersion: 2);
-        Assert.Equal(2, welcome.Version);
-
-        await raw.SendAsync(new CallProducerFrame(1, "Chunks", ReducerArgs.Encode(), null) { Channel = MelangeChannels.Calls }, TestContext.Current.CancellationToken);
-        var error = await raw.ReceiveUntilAsync<ErrorFrame>(TestContext.Current.CancellationToken);
-        Assert.Equal(MelangeErrorCodes.Protocol, error.Code);
-    }
-
-    [Fact]
     public async Task A_connection_holds_at_most_its_cap_of_calls_and_a_disconnect_cancels_them()
     {
         await using var host = await TransportTestHost.StartAsync(new() { ["MelangeDb:Producers:MaxConcurrentPerConnection"] = "1" });

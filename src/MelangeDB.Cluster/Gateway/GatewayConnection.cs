@@ -159,8 +159,6 @@ internal sealed partial class GatewayConnection : IPlayerHandoffObserver, IShard
                 await RouteCallAsync(call.RequestId, IsShardReducer(call.Reducer), isProducer: false, bytes, ct).ConfigureAwait(false);
                 break;
             case CallProducerFrame call:
-                if (_protocolVersion < 3)
-                    throw new InvalidOperationException($"CallProducer requires protocol version 3; this connection negotiated {_protocolVersion}.");
                 await RouteCallAsync(call.RequestId, IsShardProducer(call.Producer), isProducer: true, bytes, ct).ConfigureAwait(false);
                 break;
             case SubscribeFrame subscribe:
@@ -189,21 +187,15 @@ internal sealed partial class GatewayConnection : IPlayerHandoffObserver, IShard
         }
     }
 
-    /// <summary>
-    /// The newest version the gateway offers clients: all of them, now that it routes producer
-    /// calls. A version-2 client is relayed exactly as before.
-    /// </summary>
-    private const int MaxGatewayVersion = MessagePackFrameSerializer.ProtocolVersion;
-
     private int _protocolVersion;
 
     private async Task HandleHelloAsync(HelloFrame hello, CancellationToken ct)
     {
-        if (MessagePackFrameSerializer.Negotiate(hello.MinVersion, Math.Min(hello.MaxVersion, MaxGatewayVersion)) is not { } version)
+        if (MessagePackFrameSerializer.Negotiate(hello.MinVersion, hello.MaxVersion) is not { } version)
         {
             await SendToClientAsync(new ErrorFrame(
                 MelangeErrorCodes.UnsupportedVersion,
-                $"This gateway speaks protocol versions {MessagePackFrameSerializer.MinProtocolVersion}-{MaxGatewayVersion}."), ct).ConfigureAwait(false);
+                MessagePackFrameSerializer.Refusal("gateway", hello.MinVersion, hello.MaxVersion)), ct).ConfigureAwait(false);
             throw new InvalidOperationException("No common protocol version.");
         }
 

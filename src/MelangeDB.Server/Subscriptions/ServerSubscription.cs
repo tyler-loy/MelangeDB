@@ -470,6 +470,11 @@ internal sealed class ServerSubscription
                 $"Table '{Schema.Name}': column '{column.Name}' is not indexed; a subscription predicate needs [Index], [Unique], or the primary key.");
         }
 
+        // After the checks that decide whether this column may be named at all, so the refusal
+        // reveals nothing those would hide, and before anything is assigned, so a refused
+        // re-scope leaves the subscription as it was.
+        ParameterShapes.Require(Schema, column, query);
+
         Column = column.Name;
         ColumnIsPrimaryKey = column.IsPrimaryKey;
         Predicate = query.Predicate;
@@ -639,11 +644,23 @@ internal sealed class ServerSubscription
 
     private RowKey EncodeOperand(ColumnSchema column, object? value)
     {
-        var coerced = RowSerializer.CoerceValue(Schema, column, value)
-            ?? throw new SubscriptionRejectedException(
+        object? coerced;
+        try
+        {
+            coerced = RowSerializer.CoerceValue(Schema, column, value);
+        }
+        catch (ArgumentException outOfRange)
+        {
+            // An integer outside the column kind's range, or a value no coercion reads: a
+            // refusal of this subscription, not an exception that ends the connection.
+            throw new SubscriptionRejectedException(MelangeErrorCodes.InvalidArguments, outOfRange.Message);
+        }
+
+        return coerced is null
+            ? throw new SubscriptionRejectedException(
                 MelangeErrorCodes.ParseError,
-                $"A predicate value for '{Schema.Name}.{column.Name}' cannot be null.");
-        return SchemaKeyCodec.Encode(column, coerced);
+                $"A predicate value for '{Schema.Name}.{column.Name}' cannot be null.")
+            : SchemaKeyCodec.Encode(column, coerced);
     }
 
     private static long ToInt64(object? value) => Convert.ToInt64(value, System.Globalization.CultureInfo.InvariantCulture);

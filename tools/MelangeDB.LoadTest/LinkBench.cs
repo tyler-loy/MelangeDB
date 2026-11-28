@@ -16,8 +16,9 @@ namespace MelangeDB.LoadTest;
 /// The shapes are the cluster's own: a border batch of 500 rows of 1 KiB (what a bulk write at a
 /// block edge mirrors), one of 50 small rows (a walker band), and a heartbeat. Each runs
 /// sequentially (latency) and from 32 concurrent senders (throughput, and what per-thread pooling
-/// retains when many pool threads touch the link), in both frame formats: JSON, which a link
-/// keeps when one end predates binary frames, and binary.
+/// retains when many pool threads touch the link), in binary frames. Until 0.6 it also ran JSON
+/// frames, which a link kept when one end predated binary ones; 0.6 refuses such a peer and no
+/// longer writes row data into JSON (the 0.5.0 comparison is in docs/LOAD-TESTING.md).
 /// </para>
 /// </summary>
 internal static class LinkBench
@@ -36,20 +37,17 @@ internal static class LinkBench
         output.WriteLine($"link-bench: node link over loopback, {options.Repeat} round(s) per shape; process GC: {(System.Runtime.GCSettings.IsServerGC ? "server" : "workstation")}, {Environment.ProcessorCount} cores.");
         for (var round = 1; round <= options.Repeat; round++)
         {
-            foreach (var binary in new[] { false, true })
+            foreach (var shape in shapes)
             {
-                foreach (var shape in shapes)
-                {
-                    await MeasureAsync(shape, binary, concurrency: 1, shape.Sequential, round, output, ct).ConfigureAwait(false);
-                    await MeasureAsync(shape, binary, concurrency: 32, shape.Concurrent, round, output, ct).ConfigureAwait(false);
-                }
+                await MeasureAsync(shape, concurrency: 1, shape.Sequential, round, output, ct).ConfigureAwait(false);
+                await MeasureAsync(shape, concurrency: 32, shape.Concurrent, round, output, ct).ConfigureAwait(false);
             }
         }
 
         return 0;
     }
 
-    private static async Task MeasureAsync(Shape shape, bool binary, int concurrency, int messages, int round, TextWriter output, CancellationToken ct)
+    private static async Task MeasureAsync(Shape shape, int concurrency, int messages, int round, TextWriter output, CancellationToken ct)
     {
         var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
@@ -67,8 +65,8 @@ internal static class LinkBench
             Interlocked.Add(ref decodedOps, Decode(type, body));
             return Task.FromResult<object?>(null);
         };
-        sender.SendsBinary = binary;
-        receiver.SendsBinary = binary;
+        sender.SendsBinary = true;
+        receiver.SendsBinary = true;
         sender.Start();
         receiver.Start();
 
@@ -99,7 +97,7 @@ internal static class LinkBench
         var retained = Retained() - retainedBefore;
 
         output.WriteLine(string.Create(CultureInfo.InvariantCulture,
-            $"LINKBENCH round={round} format={(binary ? "binary" : "json")} shape={shape.Name} senders={concurrency} msgs={sent} " +
+            $"LINKBENCH round={round} format=binary shape={shape.Name} senders={concurrency} msgs={sent} " +
             $"us_per_msg={clock.Elapsed.TotalMicroseconds / messages:F1} msgs_per_s={messages / clock.Elapsed.TotalSeconds:F0} " +
             $"mib_per_s={wire / clock.Elapsed.TotalSeconds / (1 << 20):F1} wire_bytes_per_msg={wire / Math.Max(1, sent)} " +
             $"alloc_bytes_per_msg={allocated / messages} gen0={gen0} retained_mib={retained / (double)(1 << 20):F1} decoded_ops={Interlocked.Read(ref decodedOps)}"));

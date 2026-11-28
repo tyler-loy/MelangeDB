@@ -2,8 +2,8 @@ namespace MelangeDB.Protocol;
 
 /// <summary>
 /// The frame types of protocol version 3. Wire values are contract; never renumber. Version 3 is
-/// version 2 plus <see cref="CallProducer"/> and <see cref="ProducerResult"/>, which a version-2
-/// connection may not send.
+/// version 2 plus <see cref="CallProducer"/> and <see cref="ProducerResult"/>; since 0.6 every
+/// connection speaks version 3.
 /// </summary>
 public enum FrameType : byte
 {
