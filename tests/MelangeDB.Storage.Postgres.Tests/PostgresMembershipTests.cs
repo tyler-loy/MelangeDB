@@ -169,6 +169,34 @@ public class PostgresMembershipTests
     }
 
     [Fact]
+    public void Recorded_originators_are_adopted_and_raise_the_high_water_mark_across_a_restart()
+    {
+        _postgres.SkipUnlessAvailable();
+        var (store, options) = CreateStore();
+        store.RegisterNode("a", "http://a", T0);
+        var one = store.EnsureShard(new ShardKey(1), T0);
+        store.EnsureShard(new ShardKey(2), T0);
+
+        // Shard 1's directory records 2, shard 2's records 1, and unvisited shard 9's records 7.
+        var adoption = store.AdoptOriginators(
+            [new RecordedOriginator(new ShardKey(1), 2), new RecordedOriginator(new ShardKey(2), 1), new RecordedOriginator(new ShardKey(9), 7)]);
+        Assert.Equal(2, adoption.Changed.Count);
+        Assert.Empty(adoption.Collisions);
+
+        // A shard holding a recorded originator it does not record is handed a fresh one.
+        store.EnsureShard(new ShardKey(3), T0);
+        Assert.Equal(8, store.GetAssignment(new ShardKey(3))!.Originator);
+        Assert.Equal(9, Assert.Single(store.AdoptOriginators([new RecordedOriginator(new ShardKey(10), 8)]).Changed).Originator);
+
+        var restarted = new PostgresMembershipStore(
+            new PostgresConnectionSource(new StaticOptionsMonitor(options)), new StaticOptionsMonitor(options));
+        Assert.Equal(one with { Originator = 2 }, restarted.GetAssignment(new ShardKey(1)));
+        Assert.Equal(1, restarted.GetAssignment(new ShardKey(2))!.Originator);
+        Assert.Null(restarted.GetAssignment(new ShardKey(9)));
+        Assert.Equal(10, restarted.EnsureShard(new ShardKey(4), T0).Originator);
+    }
+
+    [Fact]
     public void Heartbeats_only_succeed_for_registered_nodes()
     {
         _postgres.SkipUnlessAvailable();

@@ -132,6 +132,7 @@ internal static class DataDirectoryCapture
                 ? []
                 : [.. snapshot.Header.Sequences.Select(pair => new ArchiveSequence { Table = pair.Key.Value, Next = pair.Value })],
             Lineage = EpochLineage.Load(logDirectory).Ancestors is { Count: > 0 } ancestors ? ancestors : null,
+            Originator = OriginatorRecord.Read(logDirectory),
         };
         writer.WriteFrame(ArchiveFrameType.EngineBegin, JsonSerializer.SerializeToUtf8Bytes(identity));
 

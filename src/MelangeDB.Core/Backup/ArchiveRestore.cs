@@ -270,6 +270,15 @@ internal static class ArchiveRestore
         // The new epoch descends from the source at the restored head. Written before the epoch
         // sidecar, which stays last: a directory with an epoch always has its lineage.
         new EpochLineage(identity.Lineage ?? []).Extend(identity.SourceEpoch, restoredHead).Save(engineDirectory);
+
+        // The prefix the restored ids carry, so the restored hub learns it from the shard rather
+        // than minting it again in whatever order shards are visited (#335).
+        if (identity.Originator is { } originator)
+        {
+            if (originator == 0)
+                throw new InvalidDataException($"'{source}': engine '{identity.Key}' records originator 0, which is never a shard's; the archive is corrupt.");
+            OriginatorRecord.Write(engineDirectory, originator);
+        }
         File.WriteAllBytes(Path.Combine(engineDirectory, "melange.epoch"), newEpoch.ToByteArray());
 
         return new RestoredEngineSummary(

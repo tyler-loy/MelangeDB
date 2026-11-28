@@ -268,6 +268,13 @@ internal static class RestoreCheck
             found.Add(EpochLineage.FileName);
         }
 
+        if (File.Exists(Path.Combine(directory, OriginatorRecord.FileName)))
+        {
+            // Read throws loudly on a corrupt sidecar; a shard refuses to open over one.
+            OriginatorRecord.Read(directory);
+            found.Add(OriginatorRecord.FileName);
+        }
+
         if (File.Exists(Path.Combine(directory, ShapeHistory.FileName)))
         {
             // Load throws loudly on a corrupt sidecar, which is the behaviour under test.

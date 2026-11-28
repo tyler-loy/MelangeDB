@@ -14,6 +14,73 @@ public sealed record NodeRecord(string NodeName, string PublicAddress, DateTimeO
 public sealed record ShardAssignment(ShardKey Shard, string? NodeName, long FencingToken, ushort Originator, string? ReplicaNode = null);
 
 /// <summary>
+/// The originator a shard's own directory records (<see cref="OriginatorRecord"/>), as a node read
+/// it from shared storage (#335).
+/// </summary>
+public readonly record struct RecordedOriginator(ShardKey Shard, ushort Originator);
+
+/// <summary>
+/// What <see cref="IMembershipStore.AdoptOriginators"/> did: the assignments it changed, and the
+/// records it could not adopt because two shards' directories record the same originator.
+/// </summary>
+public sealed record OriginatorAdoption(IReadOnlyList<ShardAssignment> Changed, IReadOnlyList<RecordedOriginator> Collisions)
+{
+    public static OriginatorAdoption None { get; } = new([], []);
+
+    /// <summary>
+    /// The adoption every store applies (see <see cref="IMembershipStore.AdoptOriginators"/>),
+    /// computed from the store's current <paramref name="shards"/> and its allocation high-water
+    /// mark: <paramref name="nextOriginator"/> is the next originator to mint, above
+    /// <see cref="ushort.MaxValue"/> once the space is exhausted. A store writes back every changed
+    /// assignment and <paramref name="raisedNextOriginator"/>, in one change.
+    /// </summary>
+    public static OriginatorAdoption Plan(
+        IReadOnlyCollection<ShardAssignment> shards,
+        int nextOriginator,
+        IReadOnlyCollection<RecordedOriginator> recorded,
+        out int raisedNextOriginator)
+    {
+        ArgumentNullException.ThrowIfNull(shards);
+        ArgumentNullException.ThrowIfNull(recorded);
+        var distinct = recorded.Where(static r => r.Originator != 0).Distinct().ToList();
+
+        // Two directories recording one originator, or one directory read as two: neither record
+        // can be the truth, and adopting either would hand the other's ids a second minter.
+        var contested = distinct.GroupBy(static r => r.Originator).Where(static g => g.Count() > 1).SelectMany(static g => g)
+            .Concat(distinct.GroupBy(static r => r.Shard).Where(static g => g.Count() > 1).SelectMany(static g => g))
+            .ToHashSet();
+        var contestedShards = contested.Select(static r => r.Shard).ToHashSet();
+        var trusted = distinct.Where(r => !contested.Contains(r)).ToDictionary(static r => r.Shard, static r => r.Originator);
+        var claimed = distinct.Select(static r => r.Originator).ToHashSet();
+
+        var next = nextOriginator;
+        if (claimed.Count > 0)
+            next = Math.Max(next, claimed.Max() + 1);
+
+        var changed = new List<ShardAssignment>();
+        foreach (var shard in shards.OrderBy(static s => s.Shard))
+        {
+            if (trusted.TryGetValue(shard.Shard, out var originator))
+            {
+                if (shard.Originator != originator)
+                    changed.Add(shard with { Originator = originator });
+            }
+            else if (claimed.Contains(shard.Originator) && !contestedShards.Contains(shard.Shard))
+            {
+                // Handed a prefix another directory records: never opened under it, so a fresh one
+                // costs nothing but the number.
+                if (next > ushort.MaxValue)
+                    throw new InvalidOperationException("The 16-bit originator space is exhausted.");
+                changed.Add(shard with { Originator = (ushort)next++ });
+            }
+        }
+
+        raisedNextOriginator = next;
+        return new OriginatorAdoption(changed, [.. contested.OrderBy(static r => r.Shard).ThenBy(static r => r.Originator)]);
+    }
+}
+
+/// <summary>
 /// The cluster's ownership registry: which nodes exist, which node owns each shard under which
 /// fencing token, and each shard's originator id. Owned and written exclusively by the hub —
 /// shard nodes learn assignments over their node links, never by reading the store. Postgres-backed
@@ -98,6 +165,28 @@ public interface IMembershipStore
     /// </para>
     /// </summary>
     ShardAssignment? RaiseTerm(ShardKey shard, string nodeName, long heldToken, long logTerm);
+
+    /// <summary>
+    /// Makes the store agree with the originators shards' own directories record (#335). A shard
+    /// records its originator the first time it opens, so its directory, not this store, is the
+    /// source of truth for it; a store that forgot (an in-memory store whose hub restarted, a store
+    /// restored from an older backup, a hub restored from a cluster archive) has since minted
+    /// originators again in first-visit order, and may have handed a shard another's prefix.
+    /// <list type="bullet">
+    /// <item>The allocation high-water mark rises above every recorded originator, so no new shard
+    /// is ever handed one.</item>
+    /// <item>A known shard whose originator differs from its record takes the recorded one.</item>
+    /// <item>Any other shard holding a recorded originator is handed a fresh one. It cannot have
+    /// minted under it: a shard opens only under the originator its directory records, and records
+    /// one only when no other directory has.</item>
+    /// </list>
+    /// A shard the store does not know is not created: its originator is reserved by the high-water
+    /// mark, and taken from the record when the shard is next visited and its open reports it.
+    /// Two shards recording the same originator cannot both be right, so neither is adopted; they
+    /// come back in <see cref="OriginatorAdoption.Collisions"/> for an operator. Fencing tokens are
+    /// untouched: no shard changes owner.
+    /// </summary>
+    OriginatorAdoption AdoptOriginators(IReadOnlyCollection<RecordedOriginator> recorded);
 
     /// <summary>
     /// Forgets a shard entirely — the counterpart <see cref="EnsureShard"/> never had. Returns

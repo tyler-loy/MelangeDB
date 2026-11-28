@@ -41,6 +41,8 @@ internal static class ArchiveVerifier
             throw new InvalidDataException($"'{source}': engine '{identity.Key}' arrived where the manifest promised '{expectedKey}'; the archive is corrupt.");
         if (identity.SnapshotLsn > identity.HeadLsn)
             throw new InvalidDataException($"'{source}': engine '{identity.Key}' declares a snapshot (LSN {identity.SnapshotLsn}) past its head ({identity.HeadLsn}); the archive is corrupt.");
+        if (identity.Originator == 0)
+            throw new InvalidDataException($"'{source}': engine '{identity.Key}' records originator 0, which is never a shard's; the archive is corrupt.");
         if (identity.BaseLsn > identity.SnapshotLsn)
             throw new InvalidDataException($"'{source}': engine '{identity.Key}' declares a truncation base ({identity.BaseLsn}) past its snapshot ({identity.SnapshotLsn}); the archive is corrupt.");
 

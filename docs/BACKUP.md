@@ -233,9 +233,10 @@ stops being one:
 
 **Originators are untouched**, which is a deliberate reversal of the sketch in phase 15's record.
 Originators exist so allocators that *might meet* never collide; a clone's stores, tier, and
-clients never meet production's, so same-valued ids in the two worlds collide nowhere. And a data
-directory records no originator to rewrite: it is assigned by the membership store at runtime and
-defaults to zero on a single node. The provenance sidecar is what tells the worlds apart. If some
+clients never meet production's, so same-valued ids in the two worlds collide nowhere. A single
+node mints under originator zero and records none; a cluster shard's directory records its own
+(`melange.originator`, see [the cluster archive](#the-cluster-archive)), and a clone keeps it as it
+is. The provenance sidecar is what tells the worlds apart. If some
 future feature ever lets two worlds exchange rows, that feature owns the question.
 
 Provenance is directory-local and stays out of archives: a backup captures a *world*, and a
@@ -269,7 +270,18 @@ level up.
 `melange restore cluster.mbak -o <target>` materializes `<target>/hub/` and
 `<target>/shards/shard-k/`: point the hub's `CommitLog:Path` at `hub/`, every node's
 `Cluster:ShardDataPath` at `shards/`, and boot — shards open through ordinary assignment, each
-recovering from its restored log. Every engine gets its own fresh epoch. Restore targets a
+recovering from its restored log. Every engine gets its own fresh epoch.
+
+**Each shard keeps its AutoInc originator.** The archive does not carry the hub's membership
+(`melange.membership.json`, or the Postgres store), so the restored hub starts without knowing
+which originator it once gave each shard. Each shard directory records its own
+(`melange.originator`, written the first time the shard opens), and the archive carries that record
+in the shard's identity frame. Nodes report the records when they register, so the hub raises its
+allocation mark above all of them before it hands out anything new. A shard the hub assigns a
+different originator refuses to open under it and reports its record, and the hub adopts it on the
+next heartbeat ([#335](https://github.com/tyler-loy/MelangeDB/issues/335)). Without this, the hub
+would mint originators again in the order shards happen to be visited, and a shard given another's
+prefix would repeat that shard's ids. Older builds ignore the field and restore as before. Restore targets a
 stopped deployment; surgically restoring one shard into a live cluster is deliberately deferred
 (it interacts with fencing and border streams), as is a per-shard-node backup endpoint — the
 hub's whole-cluster form covers every shard engine without either.

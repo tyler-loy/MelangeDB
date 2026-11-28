@@ -114,6 +114,13 @@ internal sealed class ArchiveEngineIdentity
     /// read, and readers that predate it ignore it: absent means no ancestors.
     /// </summary>
     public IReadOnlyList<EpochAncestor>? Lineage { get; init; }
+
+    /// <summary>
+    /// The AutoInc originator the source directory recorded (<see cref="OriginatorRecord"/>), so a
+    /// restored shard still says which prefix its ids carry and a hub that starts with no membership
+    /// learns it back (#335). Optional, like <see cref="Lineage"/>: absent means nothing was recorded.
+    /// </summary>
+    public ushort? Originator { get; init; }
 }
 
 internal sealed class ArchiveSequence
