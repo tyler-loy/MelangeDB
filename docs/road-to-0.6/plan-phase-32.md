@@ -242,7 +242,7 @@ short keys.
    encoded primary key, set by the commit log's 16-bit key length and the same on every engine.
 2. *The inline threshold* (settled 2026-11-28): 1 KiB, so every key that works today keeps its
    exact layout and code path.
-3. *Where a long key goes* (implementer's call, 2026-11-28, for the owner to confirm): in the same
+3. *Where a long key goes* (implementer's call, confirmed by the owner 2026-11-28): in the same
    record, after the header, spanning pages as needed, rather than in a separate key record. See
    [Why not a separate key record](#why-not-a-separate-key-record).
 4. *The guard* (implementer's call, 2026-11-28): kept, and moved to the codec's limit, since that
