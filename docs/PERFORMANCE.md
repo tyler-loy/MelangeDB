@@ -243,8 +243,9 @@ the managed heap at the end was about 10% lower. The bigger effect shows under a
 2 GiB GC heap limit, the JSON link ran out of memory while seeding the 400,000 rows and served no
 calls. The binary link seeded them and served 218,000 calls before the key directory, still managed
 in that run, ran out. The native directory is the fix for that second limit. With both, the same run
-completes under the cap, at the edge of it ([End-to-end check on 0.5.0](#end-to-end-check-on-050)). Older nodes in a
-mixed-version cluster keep exchanging JSON; see [Upgrading](#upgrading-to-050).
+completes under the cap, at the edge of it ([End-to-end check on 0.5.0](#end-to-end-check-on-050)). In 0.5,
+older nodes in a mixed-version cluster kept exchanging JSON; from 0.6 every link is binary, and a node or hub
+from before 0.5.0 is refused ([RELEASING.md](RELEASING.md#the-upgrade-window)).
 
 ### Border-band mirroring multiplies live bytes
 
@@ -316,7 +317,8 @@ After:
   `TriggerRatio`. EventIds 1518 and 1519 mean compaction is under pressure.
 - [ ] **In a cluster, roll nodes as usual.** Each node rebuilds its hot store on start, so mixed
   engines during a rollout are fine. A node advertises binary frames when it authenticates and each
-  end switches only once the other reads them, so an older node keeps exchanging JSON.
+  end switches only once the other reads them, so an older node keeps exchanging JSON. (0.5 only: from
+  0.6 a node or hub that does not offer binary frames is refused.)
 
 ### Switching back
 

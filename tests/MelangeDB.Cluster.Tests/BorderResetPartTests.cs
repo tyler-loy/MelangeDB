@@ -1,5 +1,3 @@
-using System.Net;
-using System.Net.Sockets;
 using MelangeDB.Core;
 using Xunit;
 
@@ -10,7 +8,7 @@ namespace MelangeDB.Cluster.Tests;
 /// neighbour measured 152-170 MiB, over the node link's 64 MiB frame limit, and the receiving
 /// reader dropped the link (taking the node's lease, and with fast failover its shards, with it).
 /// Resets now travel in parts the observer stages and applies whole, and a link refuses to send a
-/// frame its peer would refuse to read.
+/// frame its peer would refuse to read (on a binary link, in <see cref="NodeLinkFramingTests"/>).
 /// </summary>
 public class BorderResetPartTests
 {
@@ -127,31 +125,5 @@ public class BorderResetPartTests
         shardA.ApplyBorderResetPart(new BorderResetPart("r3", 1, Final: true, Reset([critter])));
         Assert.NotNull(shardA.Engine.CommittedView.Find<Critter>(SpatialReducers.CritterId(7)));
         Assert.Equal(1, shardA.BorrowedRowCount);
-    }
-
-    [Fact]
-    public async Task A_link_refuses_to_send_a_frame_its_peer_would_drop_and_stays_up()
-    {
-        var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        using var client = new TcpClient();
-        await client.ConnectAsync(IPAddress.Loopback, ((IPEndPoint)listener.LocalEndpoint).Port, TestContext.Current.CancellationToken);
-        using var accepted = await listener.AcceptTcpClientAsync(TestContext.Current.CancellationToken);
-        listener.Stop();
-
-        using var sender = new NodeLink(client, new ClusterMetrics());
-        using var receiver = new NodeLink(accepted, new ClusterMetrics());
-        receiver.Handler = (_, _, body) => Task.FromResult<object?>(body);
-        sender.Start();
-        receiver.Start();
-
-        // Base64 makes 49 MiB of bytes a frame over 64 MiB.
-        var oversized = new byte[49 * 1024 * 1024];
-        var refused = await Assert.ThrowsAsync<NodeLinkException>(() => sender.RequestAsync("echo", oversized, TestContext.Current.CancellationToken));
-        Assert.Contains("exceeds the node link's", refused.Message);
-
-        var echoed = await sender.RequestAsync("echo", new[] { 1, 2, 3 }, TestContext.Current.CancellationToken);
-        Assert.Equal(3, echoed!.Value.Json.GetArrayLength());
-        Assert.True(sender.IsAlive && receiver.IsAlive);
     }
 }

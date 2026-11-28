@@ -198,8 +198,6 @@ export class MelangeClient {
 
   /** Calls a producer (protocol 3); resolves to its result payload (one tagged value) and LSN. */
   async callProducer(producer: string, args: Uint8Array = new Uint8Array(0)): Promise<{ payload: Uint8Array; lsn: bigint }> {
-    if (this.protocolVersion < 3)
-      throw new MelangeError("unsupported_version", `Producers need protocol 3; this connection speaks ${this.protocolVersion}.`);
     const id = ++this.nextRequestId;
     const result = this.pendingCall(id);
     this.send(encodeCallProducer(id, producer, args));

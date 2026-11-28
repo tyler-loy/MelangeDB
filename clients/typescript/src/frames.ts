@@ -26,7 +26,8 @@ export const FrameType = {
 /** Channels: ordering is promised only within one (C2.6). */
 export const Channel = { Control: 0, Calls: 1, Data: 2, BulkBase: 16 } as const;
 
-export const MIN_PROTOCOL_VERSION = 2;
+/** The lowest protocol version this client offers: 3 since 0.6, which no longer offers 2 (C3.1). */
+export const MIN_PROTOCOL_VERSION = 3;
 export const PROTOCOL_VERSION = 3;
 
 /** A subscription parameter (C15.2): integers, booleans, strings, bytes, identities. */

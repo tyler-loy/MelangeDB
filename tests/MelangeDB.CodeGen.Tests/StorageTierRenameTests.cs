@@ -3,14 +3,14 @@ using Xunit;
 namespace MelangeDB.CodeGen.Tests;
 
 /// <summary>
-/// The 0.3 rename of <c>StorageTier.Relational</c> to <c>HotWithRelationalBackplane</c>: the old
-/// name must fail to compile with a message naming the replacement, and the shared value must still
-/// generate the backplane tier — an assembly compiled against 0.2 keeps meaning the same thing.
+/// The 0.3 rename of <c>StorageTier.Relational</c> to <c>HotWithRelationalBackplane</c>. The old name
+/// was an error-level obsolete alias from 0.3 to 0.5 and is gone in 0.6; the shared value must still
+/// generate the backplane tier, so an assembly compiled against 0.2 keeps meaning the same thing.
 /// </summary>
 public class StorageTierRenameTests
 {
     [Fact]
-    public void The_old_name_is_a_compile_error_naming_the_replacement()
+    public void The_old_name_no_longer_exists()
     {
         var result = GeneratorTestHost.RunGenerator("""
             using MelangeDB;
@@ -22,8 +22,13 @@ public class StorageTierRenameTests
             }
             """);
 
-        var error = Assert.Single(result.Errors, d => d.Id == "CS0619");
-        Assert.Contains("HotWithRelationalBackplane", error.GetMessage(), StringComparison.Ordinal);
+        Assert.Single(result.Errors, d => d.Id == "CS0117");
+    }
+
+    [Fact]
+    public void Value_one_is_still_the_backplane_tier()
+    {
+        Assert.Equal(StorageTier.HotWithRelationalBackplane, (StorageTier)1);
     }
 
     [Fact]

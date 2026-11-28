@@ -381,8 +381,7 @@ internal sealed class MelangeSocketConnection : IDeltaSink
         {
             EnqueuePriority(new ErrorFrame(
                 MelangeErrorCodes.UnsupportedVersion,
-                $"This server speaks protocol versions {MessagePackFrameSerializer.MinProtocolVersion}-{MessagePackFrameSerializer.ProtocolVersion}; " +
-                $"the client offered {hello.MinVersion}-{hello.MaxVersion}."));
+                MessagePackFrameSerializer.Refusal("server", hello.MinVersion, hello.MaxVersion)));
             throw new MelangeProtocolException("No common protocol version.");
         }
 
@@ -549,13 +548,6 @@ internal sealed class MelangeSocketConnection : IDeltaSink
     /// </summary>
     private void HandleCallProducer(CallProducerFrame call)
     {
-        if (_protocolVersion < 3)
-        {
-            var message = $"CallProducer requires protocol version 3; this connection negotiated {_protocolVersion}.";
-            EnqueuePriority(new ErrorFrame(MelangeErrorCodes.Protocol, message, call.RequestId));
-            throw new MelangeProtocolException(message);
-        }
-
         if (_transport.Producers is not { } producers)
         {
             ReplyProducer(new ProducerResultFrame(
@@ -624,27 +616,11 @@ internal sealed class MelangeSocketConnection : IDeltaSink
         }
     }
 
-    /// <summary>
-    /// Warns, once per table, column and shape, when a subscription parameter is outside the
-    /// contract's closed set (C15.2). The server still coerces it; 0.5 refuses it.
-    /// </summary>
-    private void WarnOnWidenedParameters(SubscriptionQuery query, IReadOnlyDictionary<string, object?>? parameters)
-    {
-        if (query.ParameterNames.Count == 0 || !_transport.Engine.Schema.TryGetByName(query.Table, out var schema))
-            return;
-        if (ParameterShapes.FindWidened(schema, query, parameters) is { } widened
-            && ParameterShapes.FirstReport(_transport.ReportedParameterShapes, schema, query.Column!, widened.Shape))
-        {
-            LogMessages.ParameterOutsideContract(_logger, schema.Name, query.Column!, widened.Name, widened.Shape);
-        }
-    }
-
     private void HandleSubscribe(SubscribeFrame subscribe)
     {
         try
         {
-            var query = SqlSubsetParser.Parse(subscribe.Query, subscribe.Parameters);
-            WarnOnWidenedParameters(query, subscribe.Parameters);
+            var query = SqlSubsetParser.Parse(subscribe.Query, subscribe.Parameters) with { ContractParameters = subscribe.Parameters };
             var limits = _transport.Options.Subscriptions;
 
             // The live-or-fresh decision runs under the engine lock because a backpressure drop —
@@ -867,8 +843,7 @@ internal sealed class MelangeSocketConnection : IDeltaSink
                 _resumeBuffering = true;
                 foreach (var request in resume.Subscriptions)
                 {
-                    var query = SqlSubsetParser.Parse(request.Query, request.Parameters);
-                    WarnOnWidenedParameters(query, request.Parameters);
+                    var query = SqlSubsetParser.Parse(request.Query, request.Parameters) with { ContractParameters = request.Parameters };
                     var (subscription, _) = _transport.Subscriptions.Register(
                         this, request.SubscriptionId, query, _transport.Options.Subscriptions, head,
                         computeInitialSet: false, _transport.Policies, _policyContext);
@@ -1218,16 +1193,5 @@ internal sealed class MelangeSocketConnection : IDeltaSink
 
         public static void HeartbeatTimeout(ILogger logger, string connectionId, int timeoutMs) =>
             HeartbeatTimeoutMessage(logger, connectionId, timeoutMs, null);
-
-        private static readonly Action<ILogger, string, string, string, string, Exception?> ParameterOutsideContractMessage =
-            LoggerMessage.Define<string, string, string, string>(
-                LogLevel.Warning,
-                new EventId(1207, "ParameterOutsideContract"),
-                "A subscription on '{Table}.{Column}' bound :{Parameter} as a {Shape}, outside the client contract's value shapes " +
-                "(docs/CLIENT-CONFORMANCE.md, C15.2). It was coerced and the subscription works, but MelangeDB 0.5 refuses it: " +
-                "send the column's own shape. Logged once per table, column and shape.");
-
-        public static void ParameterOutsideContract(ILogger logger, string table, string column, string parameter, string shape) =>
-            ParameterOutsideContractMessage(logger, table, column, parameter, shape, null);
     }
 }

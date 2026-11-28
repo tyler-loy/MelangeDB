@@ -32,19 +32,22 @@ internal readonly struct LinkBody
 }
 
 /// <summary>
-/// How a node-link body is encoded. Control messages are small JSON either way. What makes a frame
-/// big is row data: <see cref="WireOp"/> arrays (border batches and resets, replica batches and
-/// reads, handoff rows) and <c>byte[]</c> fields (event payloads, bulk rows). On a JSON frame those
-/// travel as base64 inside the JSON, as they always have, which costs a third more bytes, a
-/// base64 encode and decode, and a pass of the JSON writer and parser over every row byte.
+/// How a node-link body is encoded. Control messages are small JSON. What makes a frame big is row
+/// data: <see cref="WireOp"/> arrays (border batches and resets, replica batches and reads, handoff
+/// rows) and <c>byte[]</c> fields (event payloads, bulk rows).
 /// <para>
-/// On a binary frame they travel after the JSON, in an attachment: the JSON holds an offset where
+/// Row data travels after the JSON, in a binary frame's attachment: the JSON holds an offset where
 /// the value would be, and the attachment holds the bytes, a <see cref="WireOp"/> array packed as
 /// <c>count, (kind, table, key length, key, row length + 1, row)...</c> with lengths as varints and
-/// 0 marking a null row. A frame is then <c>0xB1, JSON length (int32), JSON, attachment</c>; a
-/// JSON frame starts with <c>{</c>, so a reader tells them apart by the first byte and accepts
-/// both. Which one a link sends is negotiated at authentication (<see cref="NodeLink.SendsBinary"/>),
-/// so a node and a hub of different versions keep talking JSON.
+/// 0 marking a null row. A binary frame is <c>0xB1, JSON length (int32), JSON, attachment</c>.
+/// </para>
+/// <para>
+/// A JSON frame starts with <c>{</c> and carries no row data. A link sends JSON frames only for the
+/// authentication exchange and its refusal, before either end knows the other's version, so that a
+/// peer of any version can read them (<see cref="NodeLink.SendsBinary"/>). Before 0.6, a link to a
+/// node or hub from before 0.5.0 kept sending JSON frames and carried row data inside them as
+/// base64 strings and arrays of <see cref="WireOp"/> objects. 0.6 refuses such a peer at
+/// authentication, and the codec refuses row data in a JSON frame both ways.
 /// </para>
 /// <para>
 /// The converters know which kind of frame they are writing or reading from thread-local state
@@ -56,8 +59,33 @@ internal static class LinkCodec
     /// <summary>The first byte of a binary frame's payload; a JSON frame's is <c>{</c>.</summary>
     public const byte BinaryMarker = 0xB1;
 
-    /// <summary>The link format a build that reads and writes binary frames advertises at authentication.</summary>
+    /// <summary>
+    /// The link format a build that reads and writes binary frames advertises at authentication:
+    /// every release from 0.5.0 on. A peer that offers or accepts less (a release before 0.5.0
+    /// sends none, which reads as 0) is refused.
+    /// </summary>
     public const int BinaryFormat = 2;
+
+    /// <summary>
+    /// Why a peer that offered or accepted <paramref name="format"/> is outside the window, naming
+    /// the releases on both sides, for the refusal messages at both ends of a link.
+    /// </summary>
+    public static string DescribeFormat(int format) => format >= BinaryFormat
+        ? $"node-link format {format} (binary frames: MelangeDB 0.5.0 and later)"
+        : $"node-link format {format} (JSON frames only: MelangeDB before 0.5.0)";
+
+    /// <summary>What the refusal tells an operator, after naming what the peer offered.</summary>
+    public const string RequiredFormat =
+        "binary frames (format 2: MelangeDB 0.5.0 and later)";
+
+    /// <summary>The window, as the refusals cite it.</summary>
+    public const string WindowNote =
+        "a cluster may run two adjacent minor versions at once (docs/RELEASING.md, \"The upgrade window\")";
+
+    /// <summary>The message a JSON frame's row data fails with, on either side.</summary>
+    private const string JsonRowData =
+        "Node-link row data travels only in a binary frame's attachment; base64 or JSON rows are what nodes and hubs " +
+        "before 0.5.0 sent, and this build refuses those peers at authentication.";
 
     /// <summary>Bytes before a binary frame's JSON: the marker and the JSON's length.</summary>
     public const int BinaryHeaderBytes = 5;
@@ -147,7 +175,7 @@ internal static class LinkCodec
         return bytes;
     }
 
-    /// <summary><c>byte[]</c>: base64 on a JSON frame, an attachment offset (to a length-prefixed run) on a binary one.</summary>
+    /// <summary><c>byte[]</c>: an attachment offset, to a length-prefixed run.</summary>
     private sealed class BytesConverter : JsonConverter<byte[]>
     {
         public override bool HandleNull => false;
@@ -155,7 +183,7 @@ internal static class LinkCodec
         public override byte[]? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
         {
             if (reader.TokenType == JsonTokenType.String)
-                return reader.GetBytesFromBase64();
+                throw new JsonException(JsonRowData);
             if (reader.TokenType != JsonTokenType.Number)
                 throw new JsonException($"A node-link byte array is a {reader.TokenType}.");
             var span = Attachment(reader.GetInt32());
@@ -165,19 +193,14 @@ internal static class LinkCodec
 
         public override void Write(Utf8JsonWriter writer, byte[] value, JsonSerializerOptions options)
         {
-            if (t_writer is not { } attachment)
-            {
-                writer.WriteBase64StringValue(value);
-                return;
-            }
-
+            var attachment = t_writer ?? throw new NodeLinkException(JsonRowData);
             writer.WriteNumberValue(attachment.Length);
             attachment.WriteVarint((ulong)value.Length);
             attachment.WriteBytes(value);
         }
     }
 
-    /// <summary><see cref="WireOp"/> arrays: JSON objects on a JSON frame, one packed attachment run on a binary one.</summary>
+    /// <summary><see cref="WireOp"/> arrays: one packed attachment run.</summary>
     private sealed class WireOpsConverter : JsonConverter<WireOp[]>
     {
         public override bool HandleNull => false;
@@ -185,13 +208,7 @@ internal static class LinkCodec
         public override WireOp[]? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
         {
             if (reader.TokenType == JsonTokenType.StartArray)
-            {
-                var ops = new List<WireOp>();
-                while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
-                    ops.Add(JsonSerializer.Deserialize<WireOp>(ref reader, options) ?? throw new JsonException("A null node-link row op."));
-                return [.. ops];
-            }
-
+                throw new JsonException(JsonRowData);
             if (reader.TokenType != JsonTokenType.Number)
                 throw new JsonException($"A node-link row op array is a {reader.TokenType}.");
             var span = Attachment(reader.GetInt32());
@@ -217,15 +234,7 @@ internal static class LinkCodec
 
         public override void Write(Utf8JsonWriter writer, WireOp[] value, JsonSerializerOptions options)
         {
-            if (t_writer is not { } attachment)
-            {
-                writer.WriteStartArray();
-                foreach (var op in value)
-                    JsonSerializer.Serialize(writer, op, options);
-                writer.WriteEndArray();
-                return;
-            }
-
+            var attachment = t_writer ?? throw new NodeLinkException(JsonRowData);
             writer.WriteNumberValue(attachment.Length);
             attachment.WriteVarint((ulong)value.Length);
             foreach (var op in value)

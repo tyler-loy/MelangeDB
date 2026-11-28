@@ -152,7 +152,7 @@ client-side interpolation buffer that the "no UDP" refusal has always pointed to
 | --- | --- | --- |
 | [32](road-to-0.6/plan-phase-32.md) | MelangeLog holds any key the codec can encode ([#307](https://github.com/tyler-loy/MelangeDB/issues/307)), so removing FASTER strands no one | **Built**: keys up to the commit log's 65,535 bytes on every engine, no short-key regression |
 | [33](road-to-0.6/plan-phase-33.md) | One paged engine: remove FASTER, and name the paged store for what it is | **In progress**: FASTER removed; `MelangeDB.Storage.Paged`, `UsePagedHotStore()` and `HotStore:Engine = Paged`, with the old names accepted through 0.6 |
-| 34 | Keep the promises: refuse out-of-contract subscription parameters, delete `StorageTier.Relational`, and retire protocol 2 and JSON-only node links inside 35's window | Planned |
+| [34](road-to-0.6/plan-phase-34.md) | Keep the promises: refuse out-of-contract subscription parameters, delete `StorageTier.Relational`, and retire protocol 2 and JSON-only node links inside 35's window | **Built**: the 0.4 deprecation finished, protocol 2 and JSON-only node links retired inside phase 35\'s window |
 | [35](road-to-0.6/plan-phase-35.md) | Rolling upgrades, tested: the previous release's packages and the current build in one cluster | **Built**: both orders pass against 0.5.3, nightly and before every publish; found and fixed a Replicated-stream bug on hub restart |
 | [36](road-to-0.6/plan-phase-36.md) | Handoffs off the shared thread pool | **Built**: saga mean 60–96 ms against 197–282 ms at 1,200–1,600 players |
 | 37 | Smooth motion: conflation for position-like tables, and a client interpolation buffer | Planned |

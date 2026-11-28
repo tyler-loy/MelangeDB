@@ -131,11 +131,14 @@ channels, and the corpus records both orders as one step for exactly that reason
 ## 3. The handshake
 
 **C3.1 — `Hello` first, then wait for `Welcome`.** The server refuses any other first frame and
-closes. Offer `minVersion 2, maxVersion 3`; the server settles on the highest version both speak.
-With no overlap it answers `Error unsupported_version` and closes.
+closes. Offer `minVersion 3, maxVersion 3`; the server settles on the highest version both speak.
+With no overlap it answers `Error unsupported_version` and closes. Servers from 0.3 to 0.5 also
+accepted version 2; 0.6 does not, and a client offering `2, 3` (every client from 0.3.0 to 0.5)
+still settles on 3.
 
-**C3.2 — Producer frames need version 3.** On a version-2 connection, refuse a producer call
-locally (`unsupported_version`) rather than sending a frame the server would reject.
+**C3.2 — Producer frames need version 3**, which since 0.6 is every connection. Until then a
+version-2 connection had to refuse a producer call locally (`unsupported_version`); a client that
+offers only version 3 has nothing to check.
 
 **C3.3 — Keep what `Welcome` says.** `version` is what this connection speaks. Keep `epochId` for
 resume ([§10](#10-resume)) and `identity` as the caller ([§16](#16-identity)). `httpProtocol` is
@@ -143,7 +146,10 @@ what was actually negotiated; never assume HTTP/2 because you asked for it.
 
 **C3.4 — Handshake refusals are connection-scoped `Error` frames followed by a close:**
 `unauthorized` (no valid token, or a revoked identity), `connection_cap`
-(`Auth:MaxConnectionsPerIdentity`), `unsupported_version`.
+(`Auth:MaxConnectionsPerIdentity`), `unsupported_version`. An `unsupported_version` message names
+the releases on both sides as well as the protocol versions ("This server speaks protocol 3
+(MelangeDB 0.3 and later); the client offered 2 (MelangeDB 0.2). Upgrade the client to MelangeDB
+0.3 or later."), the gateway's starting "This gateway". Show it to a person; branch on the code.
 
 ## 4. Rows
 
@@ -454,11 +460,13 @@ extension types are outside the set. Predicates only apply to indexed columns, a
 `ScheduleAt` columns cannot be indexed. `nil` is refused (`parse`). An array, map, or extension
 value is a protocol error that closes the connection.
 
-**C15.3 — The server's acceptance is wider than the set, and that is not contract.** Today the
-server's coercion also turns a float into an integer column's value (by rounding), a decimal string
-into an integer, a base64 string into bytes, and a hex string into an identity. A client that relies
-on any of those is relying on an accident a later server will refuse: 0.4 logs a warning naming the
-table, column and shape (EventId 1207, once per combination), and **0.5 refuses** them.
+**C15.3 — A value outside the set is refused.** The subscription fails with an `Error` carrying
+its id and code `invalid_args`, and a message naming the table, the column, its kind, the shape
+sent and the shape the column takes. An integer of the right shape outside the kind's range is
+refused the same way. Literals in the query text are not parameters and are not held to the set.
+*History:* servers from 0.4 to 0.5 coerced wider shapes (a float rounded into an integer column, a
+decimal string read as an integer or timestamp, base64 read as bytes, hex read as an identity) and
+logged EventId 1207; the 0.4 changelog said 0.5 would refuse them, and 0.6 is the release that did.
 
 ## 16. Identity
 
@@ -617,8 +625,10 @@ Writing the contract down found these, as the phase plan said it would.
    why no frame can carry `ScheduleAt`; the corpus covers the kind with vectors instead.
 4. **The server accepts parameter shapes wider than the closed set** (C15.3). That is harmless while
    there is one client. It becomes a compatibility promise nobody made the moment a second client
-   leans on it. **Owner's decision: warn in 0.4, refuse in 0.5.** The server logs EventId 1207 for
-   each table, column and shape it coerces.
+   leans on it. **Owner's decision: warn in 0.4, refuse in 0.5.** 0.4 logged EventId 1207 for each
+   table, column and shape it coerced. **Refused from 0.6** (road-to-0.6 phase 34), a release
+   later than promised: 0.5 kept coercing. The corpus's `call-and-subscribe-failures` session
+   records the refusal.
 5. **`/melange/sql` wrote 64-bit integers as plain JSON numbers.** **Fixed for 0.4 (owner's
    decision, a breaking change): 64-bit integers, timestamps and `COUNT`s are now decimal
    strings**; integers of 32 bits and less stay numbers. Found building the TypeScript

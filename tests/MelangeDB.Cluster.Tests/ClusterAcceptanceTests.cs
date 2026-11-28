@@ -312,6 +312,29 @@ public class ClusterAcceptanceTests
         Assert.Contains("assertion", error.Message, StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>
+    /// The gateway refuses a 0.2 client (protocol 2 only) as the server does, naming the releases on
+    /// both sides; it used to relay one exactly as before.
+    /// </summary>
+    [Fact]
+    public async Task The_gateway_refuses_a_version_2_client_naming_the_releases()
+    {
+        var serializer = new MessagePackFrameSerializer();
+        using var socket = new ClientWebSocket();
+        await socket.ConnectAsync(_cluster.GatewayUri, TestContext.Current.CancellationToken);
+        await socket.SendAsync(
+            serializer.Serialize(new HelloFrame(2, 2, TestTokens.Default)), WebSocketMessageType.Binary, true, TestContext.Current.CancellationToken);
+
+        var buffer = new byte[64 * 1024];
+        var received = await socket.ReceiveAsync(buffer, TestContext.Current.CancellationToken);
+        var error = Assert.IsType<ErrorFrame>(serializer.Deserialize(buffer.AsSpan(0, received.Count)));
+        Assert.Equal(MelangeErrorCodes.UnsupportedVersion, error.Code);
+        Assert.Equal(
+            "This gateway speaks protocol 3 (MelangeDB 0.3 and later); the client offered 2 (MelangeDB 0.2). " +
+            "Upgrade the client to MelangeDB 0.3 or later.",
+            error.Message);
+    }
+
     /// <summary>A hub and nodes of this build agree, at authentication, to send row data as binary attachments.</summary>
     [Fact]
     public void Nodes_and_hub_of_this_build_negotiate_binary_frames()
