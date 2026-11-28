@@ -41,9 +41,10 @@ and may run across pages, exactly as a large value already does. The header and 
 are unchanged. Only the rule "the key is in the first page" is narrowed to "a key of at most 1 KiB
 is in the first page".
 
-- **Keys of at most 1 KiB keep today's code paths byte for byte.** Reads, in-place updates,
-  compaction and appends take the same branch as before, reading and writing the key in the
-  record's first page. That is the settled threshold (decision 2).
+- **Keys of at most 1 KiB keep today's layout and work.** Reads, in-place updates, compaction and
+  appends do the same comparisons and copies as before, reading and writing the key in the
+  record's first page; the key comparison is inlined so it costs what the one it replaced did. That
+  is the settled threshold (decision 2).
 - **A longer key takes the spanning path.** Reads compare it piece by piece, page by page, from the
   ring, the segment map or the file, with the same copy routine that already reads a value spanning
   pages. Appends write it page by page, as a value. Compaction copies it into a pooled buffer
