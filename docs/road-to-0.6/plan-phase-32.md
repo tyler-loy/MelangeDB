@@ -230,7 +230,7 @@ engines in one run, since `main`'s MelangeLog refuses these keys:
 | managed heap after (MiB) | 178 | 99.9 |
 | disk after (MiB) | 288 | 384 |
 
-At 16 KiB (5,000 rows, one run), where each key spans four pages, MelangeLog was faster at
+At 16 KiB (5,000 rows, one run), where each key spans several 4 KiB pages, MelangeLog was faster at
 inserts (17,384 against 6,533 ops/s), reads (13,003 against 10,255), scans and deletes, and
 slower at updates (3,525 against 6,217 ops/s): an update compares the whole key across its pages
 before it rewrites in place. Its disk was higher in both, from preallocated segments, as with
