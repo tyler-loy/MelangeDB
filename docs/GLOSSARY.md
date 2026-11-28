@@ -550,7 +550,9 @@ same value with no coordination on the hot path, and the sequence continues from
 ownership moves. Allocation is a **high-water mark and never a reuse**: ids minted under an originator
 outlive their shard, since an entity that crosses a border carries its id into the neighbour, so a shard's
 prefix is retired with it rather than handed on. That bounds a cluster to 65,535 shards ever created, not
-65,535 at once.
+65,535 at once. Each shard's directory records its originator (`melange.originator`) the first time it opens,
+and the shard opens only under that one, so a hub that lost its membership (a restore, an in-memory store)
+learns the originators back from the shards rather than minting them again.
 
 **Reap** — Removing a shard that holds nothing of its own: the owner verifies and deletes, then the hub
 forgets the assignment. The counterpart `EnsureShard` never had. Refused while the shard owns rows, while

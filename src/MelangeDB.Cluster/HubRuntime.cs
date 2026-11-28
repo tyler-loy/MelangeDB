@@ -1624,6 +1624,8 @@ internal sealed partial class HubRuntime : IDisposable
                 // Before the reply is built, so a raised term reaches the node in this reply.
                 if (heartbeat?.StaleTerms is { Length: > 0 } staleTerms)
                     RaiseStaleTerms(session.NodeName, staleTerms);
+                if (heartbeat?.Originators is { Length: > 0 } originators)
+                    AdoptRecordedOriginators(session.NodeName, originators);
 
                 // A node returning from a partition is alive again; shards orphaned while it was
                 // suspected dead get owners before the reply reports this node's assignments.
@@ -1740,6 +1742,11 @@ internal sealed partial class HubRuntime : IDisposable
         _linkLostTimestamps.TryRemove(request.NodeName, out _);
         _linksByNode[request.NodeName] = link;
         _membership.RegisterNode(request.NodeName, request.PublicAddress, _time.GetUtcNow());
+
+        // Before anything is assigned: a store that forgot learns back the originators the shard
+        // directories record, so this registration's assignments already carry them (#335).
+        if (request.Originators is { Length: > 0 } originators)
+            AdoptRecordedOriginators(request.NodeName, originators);
         _membership.AssignUnowned(_time.GetUtcNow());
         LogNodeRegistered(_logger, request.NodeName, request.PublicAddress);
         OnNodeRegistered(request.NodeName);
@@ -2330,6 +2337,45 @@ internal sealed partial class HubRuntime : IDisposable
             }
         }
     }
+
+    /// <summary>
+    /// Takes the originators shard directories record, from a node's registration or from the
+    /// report of an open its record refused (#335), and makes the membership store agree with them:
+    /// see <see cref="IMembershipStore.AdoptOriginators"/>. A failure is logged and left for the
+    /// next registration or refused open; the link itself must not fail over it.
+    /// </summary>
+    private void AdoptRecordedOriginators(string nodeName, RecordedOriginatorDto[] reports)
+    {
+        try
+        {
+            var adoption = _membership.AdoptOriginators([.. reports.Select(static r => r.ToRecorded())]);
+            foreach (var changed in adoption.Changed)
+                LogShardOriginatorAdopted(_logger, changed.Shard.Value, changed.Originator, nodeName);
+            foreach (var contested in adoption.Collisions)
+                LogShardOriginatorContested(_logger, contested.Shard.Value, contested.Originator, nodeName);
+        }
+        catch (Exception exception)
+        {
+            LogShardOriginatorAdoptFailed(_logger, nodeName, exception.Message, exception);
+        }
+    }
+
+    [LoggerMessage(EventId = 1770, EventName = "ShardOriginatorAdopted", Level = LogLevel.Warning,
+        Message = "Shard {Shard} now mints AutoInc ids under originator {Originator}, from the originator records node '{NodeName}' " +
+            "reported: its own directory's record, or a fresh number because another shard's directory records the one it held. The " +
+            "membership store had forgotten the originators it minted. Expected once per shard after a hub restart on an in-memory " +
+            "store, a store restored from an older backup, or a cluster restored from an archive.")]
+    private static partial void LogShardOriginatorAdopted(ILogger logger, ulong shard, ushort originator, string nodeName);
+
+    [LoggerMessage(EventId = 1771, EventName = "ShardOriginatorContested", Level = LogLevel.Error,
+        Message = "Shard {Shard}'s directory records AutoInc originator {Originator}, and so does another shard's (read by node " +
+            "'{NodeName}'). Two shards minting under one prefix can repeat each other's ids, so neither record is adopted, and a " +
+            "shard whose assignment disagrees with its record stays closed. An operator has to decide which shard keeps the originator.")]
+    private static partial void LogShardOriginatorContested(ILogger logger, ulong shard, ushort originator, string nodeName);
+
+    [LoggerMessage(EventId = 1772, EventName = "ShardOriginatorAdoptFailed", Level = LogLevel.Warning,
+        Message = "Could not adopt the originators node '{NodeName}' reported ({Reason}); the node reports them again on its next registration or refused open.")]
+    private static partial void LogShardOriginatorAdoptFailed(ILogger logger, string nodeName, string reason, Exception exception);
 
     [LoggerMessage(EventId = 1767, EventName = "ShardTermRaised", Level = LogLevel.Warning,
         Message = "Shard {Shard}: node '{NodeName}' found its log at ownership term {LogTerm}, past the token {HeldToken} the " +

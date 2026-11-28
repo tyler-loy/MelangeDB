@@ -42,6 +42,10 @@ internal sealed partial class ShardNodeRuntime : IDisposable
     // reported on every heartbeat until the hub raises the token (#314). Under _shardsLock.
     private readonly Dictionary<ShardKey, StaleTermDto> _staleTerms = [];
 
+    // Originator records that refused an open (#335), sent once on the next heartbeat. A refused
+    // open is retried on the beat after, which reports again if the hub has not adopted it yet.
+    private readonly Dictionary<ShardKey, RecordedOriginatorDto> _originatorReports = [];
+
     /// <summary>The hub's latest assignment list as this node last received it, for opens that complete after it changed.</summary>
     private Dictionary<ShardKey, ShardAssignment> _assigned = [];
 
@@ -482,7 +486,8 @@ internal sealed partial class ShardNodeRuntime : IDisposable
                 cluster.PublicAddress,
                 nodeNonce,
                 LinkProof.Compute(cluster.Secret, hubNonce, cluster.NodeName),
-                LinkCodec.BinaryFormat), ct).ConfigureAwait(false);
+                LinkCodec.BinaryFormat,
+                OriginatorInventory()), ct).ConfigureAwait(false);
             var auth = reply!.Value.Read<AuthReply>()!;
             if (!LinkProof.Verify(cluster.Secret, nodeNonce, "hub", auth.Proof))
                 throw new InvalidOperationException("The hub failed to prove possession of the cluster secret.");
@@ -507,7 +512,7 @@ internal sealed partial class ShardNodeRuntime : IDisposable
                     continue;
                 var loads = CollectLoads();
                 var sent = _time.GetTimestamp();
-                var beat = await link.RequestAsync("heartbeat", new HeartbeatRequest(loads, StaleTermReports()), ct).ConfigureAwait(false);
+                var beat = await link.RequestAsync("heartbeat", new HeartbeatRequest(loads, StaleTermReports(), TakeOriginatorReports()), ct).ConfigureAwait(false);
                 RenewLease(sent);
                 var beatReply = beat!.Value.Read<HeartbeatReply>()!;
                 ApplyAssignments(beatReply.Assignments);
@@ -830,6 +835,38 @@ internal sealed partial class ShardNodeRuntime : IDisposable
         }
     }
 
+    /// <summary>The originator reports for the next heartbeat, or null when there are none; taking them clears them.</summary>
+    private RecordedOriginatorDto[]? TakeOriginatorReports()
+    {
+        lock (_shardsLock)
+        {
+            if (_originatorReports.Count == 0)
+                return null;
+            RecordedOriginatorDto[] reports = [.. _originatorReports.Values];
+            _originatorReports.Clear();
+            return reports;
+        }
+    }
+
+    /// <summary>
+    /// Every originator recorded under <c>Cluster:ShardDataPath</c>, for the registration (#335).
+    /// A scan that fails is logged and skipped: registering matters more, and each shard's own open
+    /// still refuses a disagreeing record and reports it.
+    /// </summary>
+    private RecordedOriginatorDto[]? OriginatorInventory()
+    {
+        try
+        {
+            var recorded = ShardOriginators.Inventory(Cluster.ShardDataPath);
+            return recorded.Count == 0 ? null : [.. recorded.Select(RecordedOriginatorDto.From)];
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            LogOriginatorInventoryFailed(_logger, NodeName, Cluster.ShardDataPath, exception.Message);
+            return null;
+        }
+    }
+
     /// <summary>The term fence's refusal anywhere in an open's failure, however recovery wrapped it.</summary>
     private static StaleTermException? FindStaleTerm(Exception exception)
     {
@@ -875,6 +912,10 @@ internal sealed partial class ShardNodeRuntime : IDisposable
             var started = _time.GetTimestamp();
             var directory = Path.Combine(Cluster.ShardDataPath, $"shard-{shard.Value}");
             Directory.CreateDirectory(directory);
+
+            // Before the engine opens: a shard mints only under the originator its own directory
+            // records, never one the hub re-minted after forgetting it (#335).
+            ShardOriginators.Claim(Cluster.ShardDataPath, shard, assignment.Originator);
             runtime = new ShardRuntime(
                 shard,
                 assignment.FencingToken,
@@ -923,6 +964,15 @@ internal sealed partial class ShardNodeRuntime : IDisposable
         catch (Exception exception)
         {
             LogShardOpenFailed(_logger, shard.Value, NodeName, exception.Message);
+            if (exception is OriginatorConflictException conflict)
+            {
+                lock (_shardsLock)
+                {
+                    if (_assigned.ContainsKey(shard))
+                        _originatorReports[conflict.Report.Shard] = RecordedOriginatorDto.From(conflict.Report);
+                }
+            }
+
             if (FindStaleTerm(exception) is { } stale)
             {
                 lock (_shardsLock)
@@ -1363,8 +1413,15 @@ internal sealed partial class ShardNodeRuntime : IDisposable
         try
         {
             // Outside the lock: a slow delete must not hold every other shard on this node still.
+            // The originator record goes first: a delete interrupted after it leaves a directory
+            // that can never hand the retired originator back to the hub as a record (#335).
             if (Directory.Exists(directory))
+            {
+                var record = Path.Combine(directory, "log", OriginatorRecord.FileName);
+                if (File.Exists(record))
+                    File.Delete(record);
                 Directory.Delete(directory, recursive: true);
+            }
         }
         finally
         {
@@ -2005,6 +2062,10 @@ internal sealed partial class ShardNodeRuntime : IDisposable
     [LoggerMessage(EventId = 1757, EventName = "FailureTimeoutMismatch", Level = LogLevel.Warning,
         Message = "Node '{NodeName}' is configured with Cluster:FailureTimeoutMs {NodeTimeoutMs} but the hub uses {HubTimeoutMs}; the lease follows the hub's. Set them the same.")]
     private static partial void LogFailureTimeoutMismatch(ILogger logger, string nodeName, int nodeTimeoutMs, int hubTimeoutMs);
+
+    [LoggerMessage(EventId = 1769, EventName = "OriginatorInventoryFailed", Level = LogLevel.Warning,
+        Message = "Node '{NodeName}' could not read the originator records under '{ShardDataPath}' ({Reason}); it registers without them, and each shard's open still checks its own record.")]
+    private static partial void LogOriginatorInventoryFailed(ILogger logger, string nodeName, string shardDataPath, string reason);
 
     [LoggerMessage(EventId = 1753, EventName = "ShardOpenFailed", Level = LogLevel.Warning,
         Message = "Shard {Shard} could not be opened on node '{NodeName}' ({Reason}); the next heartbeat retries. The hub link and this node's other shards are unaffected.")]

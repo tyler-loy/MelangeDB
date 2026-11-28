@@ -218,6 +218,25 @@ public sealed class InMemoryMembershipStore : IMembershipStore
         }
     }
 
+    public OriginatorAdoption AdoptOriginators(IReadOnlyCollection<RecordedOriginator> recorded)
+    {
+        ArgumentNullException.ThrowIfNull(recorded);
+        lock (_lock)
+        {
+            // 0 is "exhausted" here, past ushort.MaxValue in the plan.
+            var current = _nextOriginator == 0 ? ushort.MaxValue + 1 : _nextOriginator;
+            var adoption = OriginatorAdoption.Plan([.. _shards.Values], current, recorded, out var next);
+            Mutate(adoption.Changed.Count > 0 || next != current, () =>
+            {
+                foreach (var assignment in adoption.Changed)
+                    _shards[assignment.Shard] = assignment;
+                _nextOriginator = next > ushort.MaxValue ? (ushort)0 : (ushort)next;
+            });
+
+            return adoption;
+        }
+    }
+
     /// <summary>A change of owner: a new term, and no replica on the new owner's own node.</summary>
     private static ShardAssignment WithOwner(ShardAssignment assignment, string? owner) => assignment with
     {

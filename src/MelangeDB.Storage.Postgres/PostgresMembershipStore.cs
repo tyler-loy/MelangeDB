@@ -338,6 +338,61 @@ public sealed class PostgresMembershipStore : IMembershipStore
         return next;
     }
 
+    public OriginatorAdoption AdoptOriginators(IReadOnlyCollection<RecordedOriginator> recorded)
+    {
+        ArgumentNullException.ThrowIfNull(recorded);
+        if (recorded.Count == 0)
+            return OriginatorAdoption.None;
+        using var connection = Open();
+        using var transaction = connection.BeginTransaction();
+        LockShards(connection, transaction);
+        List<ShardAssignment> shards;
+        using (var all = connection.CreateCommand())
+        {
+            all.Transaction = transaction;
+            all.CommandText = $"SELECT shard, node_name, fencing_token, originator, replica_node FROM {Schema}.melange_cluster_shards ORDER BY shard";
+            shards = ReadAssignments(all);
+        }
+
+        int current;
+        using (var read = connection.CreateCommand())
+        {
+            read.Transaction = transaction;
+            read.CommandText = $"SELECT next_originator FROM {Schema}.melange_cluster_originator WHERE lock_row FOR UPDATE";
+            if (read.ExecuteScalar() is not { } scalar || Convert.ToInt32(scalar) is var value && value <= 0)
+            {
+                throw new InvalidOperationException(
+                    $"The originator high-water row in {Schema}.melange_cluster_originator is missing or invalid; "
+                    + "recorded originators cannot be adopted. Restore the cluster schema from backup.");
+            }
+
+            current = value;
+        }
+
+        var adoption = OriginatorAdoption.Plan(shards, current, recorded, out var next);
+        foreach (var assignment in adoption.Changed)
+        {
+            using var update = connection.CreateCommand();
+            update.Transaction = transaction;
+            update.CommandText = $"UPDATE {Schema}.melange_cluster_shards SET originator = @originator WHERE shard = @shard";
+            update.Parameters.AddWithValue("originator", (int)assignment.Originator);
+            update.Parameters.AddWithValue("shard", unchecked((long)assignment.Shard.Value));
+            update.ExecuteNonQuery();
+        }
+
+        if (next != current)
+        {
+            using var raise = connection.CreateCommand();
+            raise.Transaction = transaction;
+            raise.CommandText = $"UPDATE {Schema}.melange_cluster_originator SET next_originator = @next WHERE lock_row";
+            raise.Parameters.AddWithValue("next", next);
+            raise.ExecuteNonQuery();
+        }
+
+        transaction.Commit();
+        return adoption;
+    }
+
     /// <summary>A change of owner: a new term, and no replica on the new owner's own node.</summary>
     private static ShardAssignment WithOwner(ShardAssignment assignment, string? owner) => assignment with
     {

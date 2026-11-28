@@ -51,6 +51,18 @@ All packages ship together at one version; there is no per-package versioning. S
   As a backstop for any store that does forget, the shard's owner reports the term its log is
   at, and the hub raises the token past it (EventIds 1767 and 1768). The fence still refuses a
   stale writer: the new token is higher than any term that wrote the log.
+- **A cluster restored from a backup could hand a shard another shard's AutoInc originator, so
+  ids could repeat** ([#335](https://github.com/tyler-loy/MelangeDB/issues/335)). A cluster archive
+  does not carry the hub's membership, so the restored hub minted originators again in the order
+  shards were first visited. A shard handed another's originator then minted ids that shard had
+  already used. Each shard directory now records its originator (`melange.originator`) the
+  first time it opens, backups carry the record, and a shard opens only under the originator it
+  records. Nodes report the records when they register and when an open is refused. The hub adopts
+  them, hands a fresh originator to any shard holding one another directory records, and never
+  mints a recorded one again (`IMembershipStore.AdoptOriginators`, EventIds 1769 to 1772). This
+  also covers an in-memory store's restart and a membership store restored from an older backup.
+  A shard written before this release records its originator the next time it opens, so upgrade
+  with the hub's membership intact.
 
 ### Changed
 

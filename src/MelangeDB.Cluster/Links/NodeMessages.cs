@@ -34,8 +34,21 @@ internal sealed record ShardAssignmentDto(ulong Shard, string? NodeName, long Fe
 /// <summary>
 /// A node's authentication. <see cref="LinkFormat"/> is the highest node-link frame format it reads
 /// (<see cref="LinkCodec.BinaryFormat"/>); a node from before binary frames sends none, which reads as 0.
+/// <para>
+/// <see cref="Originators"/> is every AutoInc originator recorded under the node's
+/// <c>Cluster:ShardDataPath</c> (#335), so a hub that forgot its membership learns them back before
+/// it assigns anything. A node from before the records sends none; a hub from before them ignores it.
+/// </para>
 /// </summary>
-internal sealed record AuthRequest(string NodeName, string PublicAddress, string NodeNonce, string Proof, int LinkFormat = 0);
+internal sealed record AuthRequest(string NodeName, string PublicAddress, string NodeNonce, string Proof, int LinkFormat = 0, RecordedOriginatorDto[]? Originators = null);
+
+/// <summary>A shard directory's recorded originator (#335).</summary>
+internal sealed record RecordedOriginatorDto(ulong Shard, ushort Originator)
+{
+    public static RecordedOriginatorDto From(RecordedOriginator recorded) => new(recorded.Shard.Value, recorded.Originator);
+
+    public RecordedOriginator ToRecorded() => new(new ShardKey(Shard), Originator);
+}
 
 /// <summary>The hub's answer. <see cref="LinkFormat"/> is the frame format the hub will send and accepts back (0: JSON only).</summary>
 internal sealed record AuthReply(string Proof, ShardAssignmentDto[] Assignments, int FailureTimeoutMs, int LinkFormat = 0);
@@ -65,11 +78,12 @@ internal sealed record ShardLoadDto(
     ulong DurableLsn = 0);
 
 /// <summary>
-/// The heartbeat's body: every owned shard's current load sample, and the shards this node could
-/// not open because their logs are at a higher ownership term than it was given (#314). A hub from
-/// before the reports ignores them.
+/// The heartbeat's body: every owned shard's current load sample, the shards this node could not
+/// open because their logs are at a higher ownership term than it was given (#314), and the
+/// originator records that refused an open because they disagree with the assignment (#335). A hub
+/// from before the reports ignores them.
 /// </summary>
-internal sealed record HeartbeatRequest(ShardLoadDto[] Loads, StaleTermDto[]? StaleTerms = null);
+internal sealed record HeartbeatRequest(ShardLoadDto[] Loads, StaleTermDto[]? StaleTerms = null, RecordedOriginatorDto[]? Originators = null);
 
 /// <summary>
 /// One shard whose log refused to open: the node held <see cref="HeldToken"/>, and the log is

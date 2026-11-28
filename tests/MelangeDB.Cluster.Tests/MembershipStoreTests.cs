@@ -127,6 +127,98 @@ public class MembershipStoreTests
         Assert.Equal(1, store.GetAssignment(shard)!.FencingToken);
     }
 
+    private static RecordedOriginator Recorded(ulong shard, ushort originator) => new(new ShardKey(shard), originator);
+
+    [Fact]
+    public void Adopted_originators_give_known_shards_their_recorded_prefix_and_raise_the_high_water_mark()
+    {
+        var store = new InMemoryMembershipStore();
+        store.RegisterNode("a", "http://a", T0);
+        var one = store.EnsureShard(new ShardKey(1), T0);
+        var two = store.EnsureShard(new ShardKey(2), T0);
+
+        // Minted in the wrong order after a forget: each directory records the other's number.
+        // Shard 9 is not known yet; its record only reserves originator 7.
+        var adoption = store.AdoptOriginators([Recorded(1, 2), Recorded(2, 1), Recorded(9, 7)]);
+
+        Assert.Equal([one with { Originator = 2 }, two with { Originator = 1 }], adoption.Changed);
+        Assert.Empty(adoption.Collisions);
+        Assert.Equal(2, store.GetAssignment(new ShardKey(1))!.Originator);
+        Assert.Equal(1, store.GetAssignment(new ShardKey(2))!.Originator);
+        Assert.Null(store.GetAssignment(new ShardKey(9)));
+        Assert.Equal(8, store.EnsureShard(new ShardKey(3), T0).Originator);
+
+        // Tokens and owners are untouched, and a second report changes nothing.
+        Assert.Equal(one.FencingToken, store.GetAssignment(new ShardKey(1))!.FencingToken);
+        Assert.Empty(store.AdoptOriginators([Recorded(1, 2), Recorded(2, 1)]).Changed);
+    }
+
+    [Fact]
+    public void A_shard_holding_an_originator_another_directory_records_is_handed_a_fresh_one()
+    {
+        var store = new InMemoryMembershipStore();
+        store.RegisterNode("a", "http://a", T0);
+        store.EnsureShard(new ShardKey(1), T0);
+        store.EnsureShard(new ShardKey(2), T0);
+
+        // Shard 5, not visited since the forget, records originator 1, which shard 1 now holds.
+        var adoption = store.AdoptOriginators([Recorded(5, 1)]);
+
+        Assert.Equal(3, Assert.Single(adoption.Changed).Originator);
+        Assert.Equal(3, store.GetAssignment(new ShardKey(1))!.Originator);
+
+        // Shard 5 is minted a fresh number when visited; its open reports its record, which now
+        // nobody else holds.
+        Assert.Equal(4, store.EnsureShard(new ShardKey(5), T0).Originator);
+        store.AdoptOriginators([Recorded(5, 1)]);
+        Assert.Equal(1, store.GetAssignment(new ShardKey(5))!.Originator);
+        Assert.Equal(
+            store.AllAssignments().Count,
+            store.AllAssignments().Select(static a => a.Originator).Distinct().Count());
+    }
+
+    [Fact]
+    public void Two_directories_recording_one_originator_are_contested_and_neither_is_adopted()
+    {
+        var store = new InMemoryMembershipStore();
+        store.RegisterNode("a", "http://a", T0);
+        store.EnsureShard(new ShardKey(1), T0);
+        store.EnsureShard(new ShardKey(2), T0);
+
+        var adoption = store.AdoptOriginators([Recorded(1, 2), Recorded(2, 2), Recorded(3, 9), Recorded(3, 8)]);
+
+        Assert.Empty(adoption.Changed);
+        Assert.Equal([Recorded(1, 2), Recorded(2, 2), Recorded(3, 8), Recorded(3, 9)], adoption.Collisions);
+        Assert.Equal(1, store.GetAssignment(new ShardKey(1))!.Originator);
+        Assert.Equal(2, store.GetAssignment(new ShardKey(2))!.Originator);
+
+        // A contested originator is still reserved.
+        Assert.Equal(10, store.EnsureShard(new ShardKey(4), T0).Originator);
+    }
+
+    [Fact]
+    public void The_file_store_persists_adopted_originators()
+    {
+        var directory = Directory.CreateTempSubdirectory("melange-membership-").FullName;
+        try
+        {
+            var path = Path.Combine(directory, FileMembershipStore.FileName);
+            var store = new FileMembershipStore(path);
+            store.RegisterNode("a", "http://a", T0);
+            store.EnsureShard(new ShardKey(1), T0);
+            store.AdoptOriginators([Recorded(1, 6)]);
+
+            var reopened = new FileMembershipStore(path);
+
+            Assert.Equal(6, reopened.GetAssignment(new ShardKey(1))!.Originator);
+            Assert.Equal(7, reopened.EnsureShard(new ShardKey(2), T0).Originator);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
     [Fact]
     public void The_file_store_remembers_terms_originators_replicas_and_nodes_when_reopened()
     {

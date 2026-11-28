@@ -567,6 +567,14 @@ from its key on the first transfer. The shard id is its own column.
   (player names) lives in a small `Global` claims table on the hub. `[AutoInc]` stays coordination-free
   for the same structural reason: its contract is unique-not-dense, so each shard allocates from an
   originator-prefixed range and no cross-shard sequence exists.
+- **A shard's originator is recorded in its own directory** ([#335](https://github.com/tyler-loy/MelangeDB/issues/335)).
+  The shard writes `melange.originator` beside its log the first time it opens, and opens only under that
+  originator. It writes one only when no other shard directory under `Cluster:ShardDataPath` records the
+  same number. Backups carry the record. So the membership store is never the only copy: a hub that lost it
+  (restored from a cluster archive, an in-memory store restarted, a Postgres store restored from an older
+  backup) learns every recorded originator from each node's registration, and from any open a record
+  refused, instead of minting them again in first-visit order. The cost is a heartbeat's delay before such
+  a shard first opens after the hub forgot.
 - **Scheduled reducers partition with their rows.** Timers are rows (DESIGN.md §3), so a timer fires on
   whichever node owns its shard — no global timer wheel, no leader election. The reference workload's single
   global `CreatureAiTick` row becomes one row per shard, and the hand-written "only chunks near a player"
