@@ -139,6 +139,24 @@ phase 31, throughput.
 | [30](road-to-0.4/plan-phase-30.md) | Shard HA — [design record](design/shard-ha.md) | **Shipped.** Committed 2026-11-20, on the rule that production systems get HA. It landed in three parts: the fence fixes ([#214](https://github.com/tyler-loy/MelangeDB/issues/214)–[#218](https://github.com/tyler-loy/MelangeDB/issues/218)), failure detection, then warm replicas over the shared log with promotion. Fast failover stays opt-in |
 | [31](road-to-0.4/plan-phase-31.md) | Throughput: the capacity ceiling re-measured, then shared fan-out | **Steps 1 and 2 shipped.** Shared subscription fan-out, plus gateway fixes that moved the 4-shard knee from about 150 players to about 600. The reference game's shape (16 shards) runs 1,200 players cleanly. Leads past that are recorded in the plan |
 
+## M7 — 0.6: paying down 0.x · planned
+
+Planned in [road-to-0.6/](road-to-0.6/README.md) on 2026-11-28. 0.6 removes what four releases left
+behind: the FASTER engine, unmaintained upstream, along with names that describe it rather than the
+paged store. It also finishes the deprecation 0.4 promised for 0.5, and replaces the 0.5.0 notes'
+mixed-version claim with a tested upgrade window. Then it takes the two phase 31 leads the game's
+shape actually hits: handoffs waiting in the shared thread pool, and conflation, paired with the
+client-side interpolation buffer that the "no UDP" refusal has always pointed to.
+
+| Phase | Title | Status |
+| --- | --- | --- |
+| 32 | MelangeLog holds any key the codec can encode ([#307](https://github.com/tyler-loy/MelangeDB/issues/307)'s option 1), so removing FASTER strands no one | Planned |
+| 33 | One paged engine: remove FASTER, and name the paged store for what it is | Planned |
+| 34 | Keep the promises: refuse out-of-contract subscription parameters, delete `StorageTier.Relational`, and retire protocol 2 and JSON-only node links inside 35's window | Planned |
+| 35 | Rolling upgrades, tested: the previous release's packages and the current build in one cluster | Planned |
+| 36 | Handoffs off the shared thread pool | Planned |
+| 37 | Smooth motion: conflation for position-like tables, and a client interpolation buffer | Planned |
+
 ## What's left
 
 **The measurements phase 11 promised.** The port itself has landed — the reference workload runs on
@@ -172,7 +190,7 @@ bake-off ([design/hot-store-bakeoff.md](design/hot-store-bakeoff.md)) compared i
 LMDB, RocksDB, ZoneTree and an in-house log, `MelangeLog`. `HotStore:PagedEngine` shipped three of them, and
 **MelangeLog is the default since 0.5.0**, once it reclaimed log space while running
 ([#287](https://github.com/tyler-loy/MelangeDB/issues/287)) and flushed in the background. FASTER remains
-selectable, and Tsavorite, a preview, was removed before it was released; [PERFORMANCE.md](PERFORMANCE.md) says what changed.
+selectable until 0.6 removes it ([road-to-0.6](road-to-0.6/README.md) phase 33), and Tsavorite, a preview, was removed before it was released; [PERFORMANCE.md](PERFORMANCE.md) says what changed.
 
 Known deferrals, each recorded with its reasoning rather than left as an omission:
 

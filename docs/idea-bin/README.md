@@ -47,7 +47,7 @@ links the entry, and neither restates the other's argument.
 | [shard-ha-warm-replica.md](shard-ha-warm-replica.md) | A warm replica per hot shard, pre-warmed projection, takes the lock on fence | The reassignment window measures user-visible |
 | [additional-client-languages.md](additional-client-languages.md) | A thin Python client — connect, SQL, call — not a peer of the C# one | A named consumer, once client conformance exists |
 | [engine-integration-packages.md](engine-integration-packages.md) | Official Godot / Unity packages wrapping `DispatchMode.Manual` | Someone shipping a game hits a wrapper bug we could have owned |
-| [client-interpolation-helpers.md](client-interpolation-helpers.md) | Buffer-and-interpolate helpers — the stated answer to "no UDP" | The interpolation answer gets challenged with a real jitter measurement |
+| [client-interpolation-helpers.md](client-interpolation-helpers.md) | Buffer-and-interpolate helpers — the stated answer to "no UDP" | Scheduled: [road-to-0.6](../road-to-0.6/README.md) phase 37, the buffer half |
 | [read-side-fanout.md](read-side-fanout.md) | Move subscription fan-out off the write lock | Fired in phase 20, answered by phase 31's shared fan-out; reopens if a shard's lock is mostly fan-out at phase 31's figures, after conflation |
 | [dev-host-hot-migration.md](dev-host-hot-migration.md) | `dotnet watch` migrates in place instead of dropping clients | The reconnect loop costs more than the fix |
 | [engine-sagas.md](engine-sagas.md) | Declared cross-node sagas: engine-owned outbox, retry, receipts, parking | Every listed consumer flow fits with less code than today |
