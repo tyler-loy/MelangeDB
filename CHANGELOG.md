@@ -146,6 +146,39 @@ runs all of them against this release.
   - **Load tool:** `failover --azure-blob` times failover by shard size, cold and warm
     ([LOAD-TESTING.md](docs/LOAD-TESTING.md#the-window-with-shards-on-azure-blob-storage)).
 
+- **Beta: cluster shard storage on Azure Files** (road-to-0.6 phase 40,
+  [plan](docs/road-to-0.6/plan-phase-40.md), [docs](docs/CLUSTERING.md#shards-on-azure-files-beta)).
+  `Cluster:ShardStorage = AzureFiles` keeps each shard in an SMB file share, reached through the Files
+  REST API only (`Azure.Storage.Files.Shares` 12.28.1); nothing mounts it. Each node needs only local
+  disk, as with `AzureBlob`, and every cluster behaviour of the blob storage carries over: replicas,
+  failover, the hand-back of a shard whose storage is out of reach, originators, reaping, the hub's
+  backup, and `melange shards push|pull`.
+  - **It is beta, and has not run against a real account.** Azure Files has no emulator. The driver
+    was built and tested against an in-memory share that does what a provisioned v2 SSD share was
+    measured to do (2026-11-29). The same suites run against a real share when
+    `MELANGE_TEST_AZURE_FILES_URI` or `_CONNECTION` is set ([RELEASING.md](docs/RELEASING.md)). A
+    shard node logs EventId 1776 at startup.
+  - **The fence is the file lease.** A takeover takes the manifest's lease, reads the manifest again,
+    claims it, and takes the lease of every segment a former owner may still write before reading
+    any of them. The former owner's next write, under its old lease, is refused by the share. Files
+    are created only under temporary names and renamed without replacing. Segments are files of a
+    fixed size whose data ends at a zero frame header, and the manifest is two checksummed slots, so
+    neither a torn write nor a torn read loses the version before it.
+  - **To use it:** call `UseAzureFilesShardStorage()` (in `MelangeDB.Storage.AzureBlob`) on every shard
+    node and on the hub, and set `Cluster:ShardStorage = AzureFiles` with `Cluster:AzureFiles:ServiceUri`
+    or `ConnectionString`, `Share`, and `Prefix`, the same on every node. The share must exist and use
+    SMB: the driver never creates one, and refuses a missing or NFS share. An identity needs **Storage
+    File Data Privileged Contributor**, because the REST API takes an identity only with the backup
+    intent, which the driver sends. New settings: `Cluster:AzureFiles:ServiceUri`, `ConnectionString`,
+    `Share` (default `melange-shards`), `Prefix`, and `MinAppendIntervalMs` (default 20, which keeps a
+    busy shard to 50 writes a second of the share's IOPS budget).
+  - **Capacity:** each log segment counts against the share's used capacity at its full 64 MiB,
+    written or not.
+  - **CLI:** `melange shards push|pull --azure-files <endpoint | env:NAME> [--share <name>] [--prefix <prefix>]`.
+  - **Also:** `ShardLogMaterializer.AddSegment(term, stream, zeroTail: true)` reads a segment stored in
+    a file of a fixed size; the existing overload is unchanged. The blob driver and the filesystem
+    storage behave as before; the retry loop and working-copy helpers they share moved, unchanged.
+
 - **An Aspire integration, `MelangeDB.Aspire.Hosting`** (road-to-0.6 phase 38,
   [plan](docs/road-to-0.6/plan-phase-38.md), [docs](docs/ASPIRE.md)). A new package for an Aspire
   AppHost: `AddMelangeCluster(name)` adds a cluster with a generated secret parameter and a data

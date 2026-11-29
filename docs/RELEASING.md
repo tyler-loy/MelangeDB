@@ -11,9 +11,12 @@ Every library under `src/` is a NuGet package, fifteen of them:
 `MelangeDB.Storage.AzureBlob`, `MelangeDB.Cluster`, `MelangeDB.OpenTelemetry`,
 `MelangeDB.Aspire.Hosting`, `MelangeDB.Cli`, `MelangeDB.Mcp`, `MelangeDB.Testing`.
 
-**`MelangeDB.Storage.AzureBlob` is beta in 0.6** (road-to-0.6 phase 39): cluster shard storage on
-Azure Blob, with its `IShardStorage` interface documented as unstable before 1.0. It is the only
-package that brings the Azure SDK.
+**`MelangeDB.Storage.AzureBlob` is beta in 0.6** (road-to-0.6 phases 39 and 40): cluster shard
+storage on Azure Blob and on Azure Files (through the Files REST API), with its `IShardStorage`
+interface documented as unstable before 1.0. It is the only package that brings the Azure SDK
+(`Azure.Storage.Blobs`, `Azure.Storage.Files.Shares`, `Azure.Identity`). Its id names only blobs; it
+is unpublished, so it can still be renamed (to `MelangeDB.Storage.Azure`, say) before 0.6.0 ships,
+which [phase 40](road-to-0.6/plan-phase-40.md#decisions) recommends.
 
 At 0.6 only, a sixteenth project packs beside them: **`MelangeDB.Storage.Faster`**, the paged
 store's package id before 0.6, as a forwarder. It is not a library. It carries no assembly (only an
@@ -429,3 +432,27 @@ run by hand from a VM in the account's region, never CI: the tests create a cont
 it, so use an account kept for testing and empty it afterwards. Phase 39's
 [real-account run](road-to-0.6/plan-phase-39.md#measured-2026-11-29-the-driver-on-a-real-account)
 used it.
+
+The Azure Files driver's suite and the cluster suite's Azure Files classes run on an in-memory share
+by default: Azure Files has no emulator, so they need no Docker, and CI runs them so.
+`MELANGE_TEST_AZURE_FILES_URI=https://<account>.file.core.windows.net` (signed in with
+`DefaultAzureCredential`, which needs **Storage File Data Privileged Contributor** on the share,
+because the driver uses the REST API's backup intent) or `MELANGE_TEST_AZURE_FILES_CONNECTION=<connection
+string>` runs them against a real share instead, named by `MELANGE_TEST_AZURE_FILES_SHARE` (default
+`melange-tests`). The share must exist and use SMB; the tests never create one. Each test works under
+a directory of its own in the share and leaves it, so use a share kept for testing and empty it
+afterwards. On a real share the tests that tear a write part way skip (only the in-memory share can),
+and the checks the in-memory share makes of every call (no create over a file, no change to a leased
+file without its lease) are made from the requests alone. A run by hand, from a VM in the account's
+region:
+
+```bash
+export MELANGE_TEST_AZURE_FILES_URI=https://<account>.file.core.windows.net
+export MELANGE_TEST_AZURE_FILES_SHARE=melange-tests
+export MELANGE_TEST_TIME_SCALE=4
+dotnet test tests/MelangeDB.Storage.AzureBlob.Tests -c Release --filter "FullyQualifiedName~.Files|FullyQualifiedName~AzureFiles|FullyQualifiedName~FakeShare"
+dotnet test tests/MelangeDB.Cluster.Tests -c Release --filter "FullyQualifiedName~AzureFiles"
+```
+
+`FakeShareTests` is the probe table of [phase 40](road-to-0.6/plan-phase-40.md#what-the-service-does-measured-before-designing):
+on a real share it checks the share, which is how the in-memory one is kept honest.

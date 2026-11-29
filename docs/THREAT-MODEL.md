@@ -298,6 +298,32 @@ substitute for it.
 Fencing tokens and leases are a *correctness* mechanism, not a security one: they stop a wrongly-suspected-dead
 node from split-brain writes, but a node that ignores them is already inside the trust boundary above.
 
+## Shard storage elsewhere (phases 39 and 40)
+
+With `Cluster:ShardStorage = AzureBlob` or `AzureFiles` (beta) a shard's system of record is a blob
+container or a file share, not a disk inside the cluster. **The container, or the share, is a trust
+boundary of its own: whoever can write it controls the data**, and whoever can read it reads every row
+of every shard in it, unfiltered by any row or column policy.
+
+- **Writing it** means rewriting history: a log segment, a snapshot, or the manifest that says which of
+  them count. The fence (sealed append blobs and conditional writes for blobs, leases for files) stops a
+  *stale owner* of the cluster's own; it is not access control. Anyone holding a credential that can
+  write can break a lease or replace a manifest. Treat the account key, a connection string
+  (`Cluster:AzureBlob:ConnectionString`, `Cluster:AzureFiles:ConnectionString`) and a SAS token like
+  `Cluster:Secret`.
+- **Prefer a managed identity scoped to the one container or share.** Blob needs Storage Blob Data
+  Contributor. Files needs a role that allows the REST API's backup intent, such as Storage File Data
+  Privileged Contributor. That role reads and writes every file in its scope whatever the file's
+  permissions say, so scope it to the share, not the account.
+- **For Azure Files the share is the boundary, whether or not anything mounts it.** The driver uses the
+  REST API only, but a share on SMB can still be mounted by anyone with the account key or an SMB role,
+  and what they write through the mount is written to the shard. Keep the share for the cluster alone,
+  and do not grant mount access to it.
+- **The working copy on each node** (`Cluster:ShardDataPath`) holds a copy of what the node owns or
+  replicates. It is trusted no further than the node: nothing local is read back as the system of record.
+- **The storage identity** (`{Prefix}/cluster.id`) is not a secret, and does not authenticate anything.
+  It stops a misconfigured node from serving another cluster's shards. It does not stop a malicious one.
+
 ## The agent endpoint (phase 29)
 
 `MelangeDB.Mcp` exposes the schema, ad-hoc SQL, health, signals and, where named, reducer calls

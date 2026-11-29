@@ -247,8 +247,8 @@ from the account ([BACKUP.md](BACKUP.md#a-cluster-whose-shards-are-in-azure-blob
 **What it costs.** Every append is a billed write: at most 20 a second per busy shard with the default
 interval, none when idle. Replicas and backups read, and a replica in another region pays egress.
 
-**Not supported yet:** the Aspire integration, other object stores, a mixed cluster, and moving a
-cluster while it runs. The hub's own log stays on its local disk.
+**Not supported yet:** the Aspire integration, other object stores (Azure Files is
+[below](#shards-on-azure-files-beta)), a mixed cluster, and moving a cluster while it runs. The hub's own log stays on its local disk.
 
 ### Moving a cluster between a filesystem and Azure Blob storage
 
@@ -309,6 +309,99 @@ The shards are written beside the target and moved into place once all are there
 
 A cluster archive restores into directories, so it reaches an account the same way: restore, then push
 ([BACKUP.md](BACKUP.md#restoring-into-azure-blob-storage-restore-then-push)).
+
+## Shards on Azure Files (beta)
+
+`Cluster:ShardStorage = AzureFiles` keeps each shard in an Azure Files share instead of a blob
+container. **The share is reached through the Files REST API only; nothing mounts it.** Each node
+needs only local disk, as with `AzureBlob`. **It is beta** (road-to-0.6
+[phase 40](road-to-0.6/plan-phase-40.md)). Azure Files has no emulator, so the driver was built and
+tested against an in-memory share that behaves as a provisioned v2 SSD share was measured to
+(2026-11-29). It has not run against a real account. The `IShardStorage` interface behind it is
+unstable before 1.0.
+
+Everything in [the Azure Blob section](#shards-on-azure-blob-storage-beta) holds for Files too:
+
+- the working directory, and the advice on its disk;
+- the cluster holding every node to one storage and one place;
+- `OnCommit` and `Interval`, and what each loses;
+- cold and warm failover;
+- a node that cannot reach the storage handing its shards back;
+- originators, reaping and the hub's backup.
+
+What differs is below.
+
+**Setting it up.** Reference `MelangeDB.Storage.AzureBlob` (the package holds both drivers), call
+`UseAzureFilesShardStorage()` on every shard node and on the hub, and give every node the same settings:
+
+```json
+"Cluster": {
+  "ShardStorage": "AzureFiles",
+  "AzureFiles": { "ServiceUri": "https://<account>.file.core.windows.net", "Share": "world-shards" },
+  "ShardDataPath": "./data/working"
+}
+```
+
+- **Provision the share yourself.** The driver never creates, resizes or reprovisions a share. A
+  missing share is refused at startup, before the node registers.
+- **The share must use the SMB protocol.** A share on NFS has no REST access, and is refused at startup
+  when the credential can read the share's properties.
+- **With an identity, the Files REST API needs a request intent and a privileged role.** The driver
+  sends `ShareTokenIntent.Backup`, and the identity needs a role such as **Storage File Data
+  Privileged Contributor** on the share or the account. Roles meant for mounted access, such as Storage File
+  Data SMB Share Contributor, do not grant it.
+- **Whoever can write the share controls the data**, as with a container
+  ([THREAT-MODEL.md](THREAT-MODEL.md)).
+- The settings are in [CONFIGURATION.md](CONFIGURATION.md).
+
+**How a shard is stored.** The owner still writes its log to local disk first; "durable" means the
+share accepted the bytes. There is no append blob and no seal in Files, so the fence is the file
+lease:
+
+- **The manifest is a leased file.** The owner holds its lease, and only the holder can write it.
+- **Every segment and dead-letter file is leased by the owner that writes it.** The driver never
+  writes, resizes or deletes a leased file without its lease ID.
+- **A takeover takes the leases.** It reads the manifest and takes its lease (breaking the old one),
+  then reads the manifest again and claims it. Next it takes the lease of every segment that is not
+  sealed, and of every dead-letter file. Only then does it read them, and last it writes the new
+  manifest under its own lease.
+- **The former owner is refused from then on.** Its next write, made under its old lease, gets a 412
+  from the service. Every write it was told had succeeded landed before the lease changed hands, so the
+  new owner reads it.
+- **No file is created over another.** Creating over a file empties it, so every file is created under
+  a temporary name and renamed without replacing.
+
+**Segments have a fixed size** (64 MiB), set when they are created. Records are written at increasing
+offsets, and the data ends at the first frame header that is all zeros. A batch larger than a segment
+gets one of its own size. A record larger than one write (4 MiB) is written last piece first, so a
+writer that dies part way leaves a header of zeros. **The share's used capacity counts every
+segment's full size**, written or not: allow about 128 MiB a shard for the live segment and the one
+prepared next, more when truncation lags.
+
+**A takeover that loses a race to a later one stands down.** If a takeover breaks the lease of an
+owner that has since taken the shard under a later term, it finds the later term when it reads the
+manifest again, and stops. That owner can then no longer change the manifest. **It stops writing and
+hands the shard back** to the hub, as for storage it cannot reach (EventId 1908, then 1777). The hub
+gives the shard a new term. Nothing that owner was told had committed is lost: its segments' leases
+were never broken.
+
+**What it costs.** A provisioned v2 share has no per-request charge. The cost is its IOPS budget,
+shared by every shard on it. `Cluster:AzureFiles:MinAppendIntervalMs` (default 20 ms) keeps a busy
+shard to at most 50 writes a second. Size the share's provisioned IOPS for:
+
+- the busy shards' writes;
+- replicas' reads, at most two a second each;
+- takeovers and backups, which read whole shards.
+
+A throttled share answers 503s, which the driver retries until `Cluster:FailureTimeoutMs`.
+
+**Moving a cluster** works as [for blobs](#moving-a-cluster-between-a-filesystem-and-azure-blob-storage).
+Name the account with `--azure-files` and the share with `--share`:
+
+```bash
+melange shards push /mnt/shared/shards --azure-files https://<account>.file.core.windows.net --share world-shards
+melange shards pull --azure-files env:FILES_CONNECTION --share world-shards -o /mnt/shared/shards
+```
 
 ## Sharding is user-defined
 
