@@ -1516,6 +1516,7 @@ internal sealed partial class ShardNodeRuntime : IShardLogHealth, IDisposable
     {
         _shards[shard] = runtime;
         _storageOutages.Remove(shard);
+        _unreachableStorage.Remove(shard.Value); // Open now: nothing to ask the hub for.
         var forwarder = new EventForwarder(
             runtime.Engine,
             shard.Value,
