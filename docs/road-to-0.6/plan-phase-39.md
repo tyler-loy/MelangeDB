@@ -543,7 +543,8 @@ figures say nothing about Azure and none is recorded; the real-account figures a
   `Cluster:FailureTimeoutMs` poisons logs and moves shards**, which has only been reasoned about.
   Everything else the list here named is in the measured section below.
 - Tombstones and originator reservations accumulate, one small blob each.
-- Step 6's other documents: THREAT-MODEL and ASPIRE.
+- Step 6's other documents, THREAT-MODEL and ASPIRE, were written afterwards (2026-11-29): the
+  container is a trust boundary, and Aspire takes the storage by hand until step 5.
 
 ## Not built here
 
