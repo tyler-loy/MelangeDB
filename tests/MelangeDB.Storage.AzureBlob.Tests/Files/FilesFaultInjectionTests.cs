@@ -362,6 +362,51 @@ public sealed class FilesFaultInjectionTests : IDisposable
         Assert.Equal(["after", "kept"], next.Names());
     }
 
+    [Fact]
+    public void A_manifest_write_cut_off_part_way_leaves_the_version_before_for_the_next_owner()
+    {
+        Assert.SkipWhen(FilesTestShare.Real, "Tearing a write needs the in-memory share.");
+        Cluster.FailureTimeoutMs = 500;
+        var owner = Cluster.Node("a").Open(1, term: 1);
+        owner.Add("kept");
+        owner.Engine.TakeSnapshot();
+        Cluster.Fake!.Tear = (path, _, data) => path.EndsWith("/manifest", StringComparison.Ordinal) ? data.Length / 2 : null;
+
+        owner.Add("written"); // Into the segment: no manifest change.
+        Assert.ThrowsAny<Exception>(() => owner.Engine.TakeSnapshot()); // Its manifest write is cut off, every try.
+        Assert.Contains(Cluster.Fake.Paths, static p => p.Contains("/snapshot/", StringComparison.Ordinal));
+
+        Cluster.Fake.Tear = null;
+        owner.Files.Abandon();
+        using var next = Cluster.Node("b").Open(1, term: 2);
+        Assert.Equal(["kept", "written"], next.Names());
+    }
+
+    [Fact]
+    public void A_saved_file_whose_older_version_could_not_be_removed_is_read_at_its_newest()
+    {
+        var a = Cluster.Node("a");
+        using (var owner = a.Open(1, term: 1))
+        {
+            owner.Add("row");
+            a.ShareFaults!.Decide = (call, path) =>
+                call == FileCall.Delete && path.Contains("replica.cursor~", StringComparison.Ordinal) ? Fault.Refused : Fault.None;
+            for (var version = 1; version <= 3; version++)
+            {
+                owner.Write("replica.cursor", $"v{version}");
+                owner.Store.Flush();
+            }
+
+            a.ShareFaults.Decide = null;
+        }
+
+        Assert.Equal(3, Cluster.Files("shard-1/state").Count(static f => f.Contains("replica.cursor~", StringComparison.Ordinal)));
+        using var next = Cluster.Node("b").Open(1, term: 2);
+        Assert.Equal("v3", next.Read("replica.cursor"));
+        using var copy = Cluster.Node("c").Storage.Read(1, Path.Combine(Cluster.Root, "scratch"))!;
+        Assert.Equal("v3", File.ReadAllText(Path.Combine(copy.Directory, "replica.cursor")));
+    }
+
     /// <summary>
     /// Commits, rolls, snapshots with their truncation, small files and dead letters. Returns the
     /// rows, all of which were acknowledged.

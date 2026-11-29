@@ -472,27 +472,39 @@ public sealed partial class AzureFilesShardStorage : IShardStorage
     /// A random value kept in <c>{Prefix}/cluster.id</c>, created if missing: whoever reads the same
     /// one is looking at the same share and prefix, however each spells the account.
     /// </summary>
-    /// <exception cref="ShardStorageUnavailableException">The storage refused the request.</exception>
+    /// <para>
+    /// Refused while a <see cref="Push"/> into the share has not finished: a node does not register
+    /// before it has read the identity, so no cluster runs on a share that holds only some of the shards
+    /// it was meant to.
+    /// </para>
+    /// <exception cref="ShardStorageUnavailableException">The storage refused the request, or a push into it has not finished.</exception>
     public string? ReadIdentity()
     {
         try
         {
             EnsureShare();
-            var name = _prefix + IdentityName;
-            while (true)
-            {
-                // Written whole before it had its name, so it is never read half made.
-                if (_share.TryReadAll(name) is { } stored)
-                    return Encoding.ASCII.GetString(stored);
-                var created = Guid.NewGuid().ToString("N");
-                var bytes = Encoding.ASCII.GetBytes(created);
-                if (_share.CreateExclusive(name, bytes.Length, bytes))
-                    return created;
-            }
+            if (ReadPushMarker() is { } pending)
+                throw new ShardStorageUnavailableException(PushUnfinished(pending));
+            return ReadOrCreateIdentity();
         }
         catch (Exception exception) when (StorageRequests.IsRefusal(exception))
         {
             throw new ShardStorageUnavailableException("Azure Files refused this node while it read the storage's identity.", exception);
+        }
+    }
+
+    private string ReadOrCreateIdentity()
+    {
+        var name = _prefix + IdentityName;
+        while (true)
+        {
+            // Written whole before it had its name, so it is never read half made.
+            if (_share.TryReadAll(name) is { } stored)
+                return Encoding.ASCII.GetString(stored);
+            var created = Guid.NewGuid().ToString("N");
+            var bytes = Encoding.ASCII.GetBytes(created);
+            if (_share.CreateExclusive(name, bytes.Length, bytes))
+                return created;
         }
     }
 

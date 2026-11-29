@@ -75,46 +75,8 @@ public sealed partial class AzureBlobShardStorage
     /// <exception cref="InvalidOperationException">The storage already holds a shard, or a different unfinished push; or the directory holds no shard, or one in use.</exception>
     public AzureBlobPushSummary Push(string shardDataPath, Action<string>? progress = null)
     {
-        ArgumentException.ThrowIfNullOrEmpty(shardDataPath);
-        var source = Path.GetFullPath(shardDataPath);
-        if (!Directory.Exists(source))
-            throw new DirectoryNotFoundException($"'{source}' does not exist.");
-        var candidates = new FileSystemShardStorage(source).ListShards();
-        var shards = new List<ulong>();
-        var skipped = new List<string>();
-        foreach (var shard in candidates)
-        {
-            // A node's working copy has no log of its own; the reader refuses it by its marker.
-            var directory = ShardDirectory(source, shard);
-            if (Directory.Exists(Path.Combine(directory, "log")) || File.Exists(Path.Combine(directory, WorkingCopyMarker)))
-                shards.Add(shard);
-            else
-                skipped.Add(directory);
-        }
-
-        if (shards.Count == 0)
-        {
-            var hint = Directory.Exists(Path.Combine(source, "log"))
-                ? " It looks like one shard's directory: name the directory that holds it."
-                : "";
-            throw new InvalidOperationException(
-                $"'{source}' holds no shard directory with a log (shard-{{k}}/log). Name the directory Cluster:ShardDataPath names.{hint}");
-        }
-
-        // Every shard is read, and its lock taken, before anything is written: a running engine, or a
-        // log that would not recover, refuses the push with the storage untouched.
-        var sources = new List<ShardDirectoryReader>(shards.Count);
-        try
-        {
-            foreach (var shard in shards)
-                sources.Add(ShardDirectoryReader.Open(ShardDirectory(source, shard), Tuning.MaxSegmentBytes));
-            return Push(source, shards, sources, skipped, progress);
-        }
-        finally
-        {
-            foreach (var reader in sources)
-                reader.Dispose();
-        }
+        using var sources = ShardSources.Open(shardDataPath, Tuning.MaxSegmentBytes);
+        return Push(sources.Directory, sources.Shards, sources.Readers, sources.Skipped, progress);
     }
 
     private AzureBlobPushSummary Push(
@@ -178,8 +140,7 @@ public sealed partial class AzureBlobShardStorage
         return new AzureBlobPushSummary(identity, pushed, skipped);
     }
 
-    private static string ShardDirectory(string shardDataPath, ulong shard) =>
-        Path.Combine(shardDataPath, $"shard-{shard.ToString(CultureInfo.InvariantCulture)}");
+    private static string ShardDirectory(string shardDataPath, ulong shard) => ShardSources.ShardDirectory(shardDataPath, shard);
 
     /// <summary>
     /// One shard: every blob first, under names of this attempt's own, then the originator's
