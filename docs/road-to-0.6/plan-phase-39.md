@@ -279,7 +279,8 @@ Each node then gets its own working directory instead of the shared one.
 
 0. **Measure on a real account** (needs an Azure subscription; the owner's to provide or run). The
    tool is [tools/MelangeDB.AzureProbe](../../tools/MelangeDB.AzureProbe/README.md), written and
-   tried against Azurite on 2026-11-28; it has not yet met a real account. It is run from a VM in
+   tried against Azurite on 2026-11-28, and run on real accounts on 2026-11-29 (the measured
+   sections at the end). It is run from a VM in
    the account's region: append latency p50, p99 and p99.9 at 1 and 16
    writers, Standard against Premium block blob, and a month's request bill at the reference
    workload's commit rate. Repeat the emulator table there. For comparison, local group commit
@@ -321,7 +322,8 @@ called production-ready until step 0's numbers are in.**
 ## Built: steps 1 and 2
 
 2026-11-28, against Azurite 3.38.0. Real-account behaviour is the plan's probe table plus what the
-probe measured; nothing here has run against a real account.
+probe measured; nothing here had run against a real account. On 2026-11-29 it did, with step 3:
+[measured](#measured-2026-11-29-the-driver-on-a-real-account).
 
 ### The interface as built
 
@@ -397,8 +399,8 @@ stored, and AutoInc ids allocated by them are allocated again.
 
 ## Built: step 3, the cluster
 
-2026-11-29, against Azurite 3.38.0, on Windows. Nothing here has run against a real account or on
-Linux.
+2026-11-29, against Azurite 3.38.0, on Windows. Later the same day it ran on Linux in CI and against
+real accounts: [measured](#measured-2026-11-29-the-driver-on-a-real-account).
 
 ### The interface, as step 3 left it
 
@@ -530,17 +532,16 @@ is unchanged**, although a failed shard engine is invisible to `melange-log` the
 
 `MelangeDB.LoadTest failover --azure-blob <env:NAME | endpoint> --replicas 0,1` times detection,
 reopen (cold or promoted), takeover into an empty directory and recovery, by row count
-([LOAD-TESTING.md](../LOAD-TESTING.md#the-window-with-shards-on-azure-blob-storage)). **It has run
-only against Azurite, as a check that it works. Those figures say nothing about Azure and none is
-recorded.**
+([LOAD-TESTING.md](../LOAD-TESTING.md#the-window-with-shards-on-azure-blob-storage)). Its Azurite
+figures say nothing about Azure and none is recorded; the real-account figures are in
+[the measured section below](#measured-2026-11-29-the-driver-on-a-real-account).
 
 ### What is still open
 
-- **A real account.** Never run there: the driver, takeover and promotion times, the
-  `MinAppendIntervalMs` default, a snapshot large enough to upload as blocks, a stalled socket rather
-  than a refused request, `DefaultAzureCredential`, throttling, and ranged reads of an append blob
-  being appended to. **A throttled account that answers 503 for longer than `Cluster:FailureTimeoutMs`
-  poisons logs and moves shards**, which has only been reasoned about.
+- **On a real account, still not measured:** the `MinAppendIntervalMs` default under back-to-back
+  `OnCommit` commits, and throttling. **A throttled account that answers 503 for longer than
+  `Cluster:FailureTimeoutMs` poisons logs and moves shards**, which has only been reasoned about.
+  Everything else the list here named is in the measured section below.
 - Tombstones and originator reservations accumulate, one small blob each.
 - Step 6's other documents: THREAT-MODEL and ASPIRE.
 
@@ -549,8 +550,47 @@ recorded.**
 - An S3 driver (decision 6).
 - The hub's log in object storage, or hub HA.
 - Deploying to Azure from Aspire (decision 5).
-- Reusing a restarted node's local copy instead of downloading again. It is worth doing once
-  takeover times are measured.
+- Reusing a restarted node's local copy instead of downloading again. Takeover times are now
+  measured (below): a cold one is mostly the download, so this is where a restart would save.
+
+## Measured (2026-11-29): the driver on a real account
+
+The step 3 build, on the same `Standard_D4as_v7` and the same two accounts as the append latency
+below, signed in with the VM's managed identity (`DefaultAzureCredential`). The tests ran against the
+accounts through `MELANGE_TEST_AZURE_BLOB_URI` ([RELEASING.md](../RELEASING.md)); the VM has no
+Docker, so no emulator stood in.
+
+- **Tests:** the driver's suite 130 of 130 on Standard and 130 of 130 on Premium; the cluster suite's
+  Azure classes 110 of 110 on Standard. That covers the fence, faults, replicas (ranged reads of an
+  append blob being appended to), reap, backup, and the conditional deletes.
+- **A snapshot uploaded as blocks:** a 269 MiB snapshot was stored as a block blob, past the SDK's
+  256 MiB single-upload limit, and taken over intact.
+- **A stalled socket**, made by dropping the account's packets on the VM (not refusing them): a
+  commit failed after 5.26 s against a 5 s deadline, the next one at once, and the close did not wait.
+  A takeover afterwards took 0.4 s and held all 20 acknowledged commits and not the one that failed. A
+  stall of 1.5 s only delayed a commit, to 1.8 s. A takeover during a stall failed after 5.25 s and
+  succeeded in 0.5 s once the account answered.
+- **Failover by shard size**, cold and warm, on both accounts and on a shared directory for comparison:
+  the table is in [LOAD-TESTING.md](../LOAD-TESTING.md#the-window-with-shards-on-azure-blob-storage).
+  A promoted replica kept failover near the detection time up to 100k rows (0.3 to 0.6 s after the new
+  owner was named) and at 1M rows on Premium (1.4 s).
+- **Cold takeover is the download.** At 563 MiB it took 14 to 16 s with nothing else running, which
+  first looked like 10 s too many. The cause was the VM, not the driver: `ShardDataPath` sat on a
+  30 GiB Premium SSD (P4), limited to 25 MB/s. Into memory, a 294 MiB shard took 3.4 to 4.1 s.
+- **Downloads now fetch 8 MiB ranges, eight at a time.** The SDK's synchronous download fetches its
+  parts one after another; the probe's 145 to 273 MB/s came from parallel ranges. Interleaved, into
+  memory, the 294 MiB takeover went from 3.6 to 3.9 s to 3.2 to 3.6 s on Standard and from 3.4 to
+  4.1 s to 2.9 to 3.4 s on Premium: 12 to 15% off.
+- **One log was poisoned by a 6 s garbage collection pause**, during the 1M-row runs that ran the VM
+  out of memory: the append's deadline counts the pause. The same pause had the node declared dead,
+  so the outcome was what a shared directory gets.
+- **The load harness ran out of the VM's 16 GiB** at 1M rows with a replica, on the shared directory
+  too: the harness, not the driver.
+- **A message corrected:** a commit refused after the storage failed said "a partially written record
+  could not be rolled back". It now says the storage did not confirm earlier records and the shard has
+  to be opened again.
+
+The whole run cost under a dollar; the VM is deallocated between runs.
 
 ## Measured (2026-11-29): append latency
 

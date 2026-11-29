@@ -937,10 +937,30 @@ signed in so that `DefaultAzureCredential` finds an identity with Storage Blob D
 it **from a VM in the account's region**, or the numbers measure the network in between. It writes and
 downloads real data, which is billed.
 
-**It has only been run against Azurite, and an Azurite run says nothing about Azure.** Azurite is a
-local process: its request latency, its append throughput and its download speed are this machine's,
-and the tool prints a line saying so. It is how the tool itself is checked, nothing more. No figure
-from it belongs in this document or in a decision. Detection is unaffected by the storage
+**An Azurite run says nothing about Azure.** Azurite is a local process: its request latency, its
+append throughput and its download speed are this machine's, and the tool prints a line saying so.
+It is how the tool itself is checked, nothing more. No figure from it belongs in this document or in
+a decision.
+
+**On real accounts (2026-11-29)**, from a `Standard_D4as_v7` in the accounts' region, with
+`--tail 2000 --azure-min-append-ms 0` (the tail is written commit by commit, so the 50 ms default
+would make it take minutes). Reopen after the new owner was named, median of three kills, in seconds:
+
+| Rows (stored) | Shared directory, cold | Standard, cold | Premium, cold | Shared directory, warm | Standard, warm | Premium, warm |
+| --- | --- | --- | --- | --- | --- | --- |
+| 10k (7.5 MiB) | 0.2 | 0.7 | 0.6 | 0.2 | 0.3 | 0.3 |
+| 100k (58 MiB) | 0.7 | 3.3 | 2.6 | 0.2 | 0.6 | 0.4 |
+| 1M (563 MiB) | 7.1 | 46 | 42 | 1.7 | 6.5 | 1.4 |
+
+Read them with three things in mind. **The VM's 30 GiB Premium SSD, limited to 25 MB/s, set the cold
+times at 1M rows**: a takeover with nothing else running took 14 to 16 s, and the same takeover of a
+294 MiB shard into memory took about 3 s. **The harness slows down kill after kill** at 1M rows, on
+the shared directory too (7.1 s is the middle of 3.6, 7.1 and 15.3), as its one process fills with
+the killed nodes' memory. And **at 1M rows with a replica it ran out of the VM's 16 GiB** after one or
+two kills, on the shared directory as well, so the warm 1M figures are a single kill each. Detection
+was about 5 s throughout (`Cluster:FailureTimeoutMs`). The driver then downloaded each blob in one
+stream; it now fetches 8 MiB ranges eight at a time, which took 12 to 15% off a cold takeover into
+memory in interleaved runs on both accounts. Detection is unaffected by the storage
 (`Cluster:FailureTimeoutMs`); everything the storage adds is in reopen, takeover and recovery. With the
 storage, the node's failure timeout is also how long a request is retried, so raising one raises the
 other.

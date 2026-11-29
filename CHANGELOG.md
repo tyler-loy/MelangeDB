@@ -83,10 +83,13 @@ runs all of them against this release.
   A cluster no longer needs a filesystem every shard node reaches: with
   `Cluster:ShardStorage = AzureBlob` a shard's commit log, snapshot and sidecars live in a storage
   account, the account refuses a stale owner, and each node needs only local disk.
-  - **It is beta.** It has been built and tested against Azurite, the emulator, and never run against
-    a real storage account; what is known about real accounts comes from a separate probe of append
-    blobs. A shard node logs EventId 1776 at startup saying so. There are no latency or failover
-    figures for it.
+  - **It is beta.** It was built against Azurite, the emulator, and its tests passed once against a
+    real Standard and a real Premium account, from a VM in their region with a managed identity. A
+    shard node logs EventId 1776 at startup saying so. Appends took 5 to 6 ms typically; a cold
+    takeover is mostly the download of the shard (about 3 s for 294 MiB), so give
+    `Cluster:ShardDataPath` a disk fast enough for it, and warm replicas avoid it on failover
+    ([figures](docs/LOAD-TESTING.md#the-window-with-shards-on-azure-blob-storage)). Throttling and
+    the `MinAppendIntervalMs` default under steady load have not been measured.
   - **To use it:** add the new package `MelangeDB.Storage.AzureBlob`, call
     `UseAzureBlobShardStorage()` on every shard node and on the hub (the hub needs it for backups),
     and set `Cluster:ShardStorage = AzureBlob` with `Cluster:AzureBlob:ServiceUri` (managed identity)

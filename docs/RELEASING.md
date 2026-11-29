@@ -421,3 +421,11 @@ in the main job and on Windows, Linux arm64 and musl. `MELANGE_TEST_PAGED_STORE=
 suite's nodes on the paged store instead of in memory, for a local run. Until 0.6,
 `MELANGE_TEST_PAGED_ENGINE` chose FASTER or MelangeLog for both, and CI ran the store suite once
 per engine; with one engine there is nothing to choose.
+
+`MELANGE_TEST_AZURE_BLOB_URI=https://<account>.blob.core.windows.net` runs the Azure Blob driver's
+suite, and the cluster suite's Azure classes, against a real storage account instead of Azurite,
+signed in with `DefaultAzureCredential` (an identity with Storage Blob Data Contributor). It is for a
+run by hand from a VM in the account's region, never CI: the tests create a container each and leave
+it, so use an account kept for testing and empty it afterwards. Phase 39's
+[real-account run](road-to-0.6/plan-phase-39.md#measured-2026-11-29-the-driver-on-a-real-account)
+used it.

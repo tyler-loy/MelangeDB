@@ -169,8 +169,15 @@ wrong engine, and now says so at the commit point rather than accepting the rows
 Shard reassignment needs the new owner to read what the old one wrote. By default that is a
 filesystem every shard node reaches (`Cluster:ShardStorage = FileSystem`). With `AzureBlob` the
 shard lives in a storage account instead and every node needs only local disk. **It is beta**
-(road-to-0.6 [phase 39](road-to-0.6/plan-phase-39.md)): built against the Azurite emulator, never yet
-run against a real account, and the `IShardStorage` interface behind it is unstable before 1.0.
+(road-to-0.6 [phase 39](road-to-0.6/plan-phase-39.md)): built against the Azurite emulator, its tests
+passed against a real Standard and a real Premium account once (2026-11-29), and the `IShardStorage`
+interface behind it is unstable before 1.0.
+
+**Give `Cluster:ShardDataPath` a disk that can take a whole shard quickly.** A cold takeover
+downloads the shard's snapshot and log there before it opens. From a VM in the account's region a
+294 MiB shard took about 3 s with the working directory in memory, and a 563 MiB one 14 to 16 s on a 30 GiB
+Premium SSD, whose 25 MB/s limit was the bottleneck. Warm replicas (`Cluster:ShardReplicas`) avoid
+the download on failover.
 
 **Setting it up.** Reference `MelangeDB.Storage.AzureBlob`, register it on every shard node and on the
 hub, and set the same storage on every node:
