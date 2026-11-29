@@ -1,6 +1,7 @@
 # Phase 38: an Aspire integration
 
-**Status:** planned (2026-11-28). The owner asked for it after an outside review suggested it. It is
+**Status:** planned (2026-11-28); the decisions below were all settled on 2026-11-28, when the owner
+took every leaning. The owner asked for it after an outside review suggested it. It is
 additive work, not 0.6's pay-down theme, but it is small enough to ship with 0.6. Nothing
 Aspire-related exists in the repo today.
 
@@ -154,24 +155,24 @@ shards.
    - README, CLUSTERING, GLOSSARY and OBSERVABILITY updates;
    - a CHANGELOG entry.
 
-## Decisions to settle
+## Decisions (settled 2026-11-28: every leaning taken)
 
-1. *Package name.* Leaning: `MelangeDB.Aspire.Hosting`. It follows the convention third-party
+1. *Package name.* Settled: `MelangeDB.Aspire.Hosting`. It follows the convention third-party
    hosting integrations use, and keeps the door open for a client-side `MelangeDB.Aspire` later
    if one is ever needed. Today nothing needs one, because MelangeDB runs inside the host and the
    host's own service defaults cover it.
-2. *Publish mode in the first version.* Leaning: run mode only. Generating a deployment manifest
+2. *Publish mode in the first version.* Settled: run mode only. Generating a deployment manifest
    with shard nodes refuses, and says the nodes need storage every shard node can reach. A
    `WithShardDataVolume(...)` escape hatch, for a user who has a shared volume, can follow when
    someone deploys with one. Deployment without shared storage waits on the object-storage
    driver's trigger.
-3. *Ship step 0 sooner.* Leaning: yes, as its own PR now, and in a 0.5.x patch if the owner wants
+3. *Ship step 0 sooner.* Settled: yes, as its own PR now, and in a 0.5.x patch if the owner wants
    one. It is a bug fix for a documented method that does not exist.
-4. *Where the end-to-end test runs.* Leaning: nightly with the compatibility suite, plus on the
+4. *Where the end-to-end test runs.* Settled: nightly with the compatibility suite, plus on the
    release workflow before `publish`. It does not run on every PR: it starts Postgres and several
    processes.
 5. *Dashboard commands.* Aspire lets an integration add commands to a resource's menu in the
-   dashboard, such as drain this shard node or take a backup. Leaning: not in the first version.
+   dashboard, such as drain this shard node or take a backup. Settled: not in the first version.
    They are useful, but they are product surface over operations that already have endpoints. Add
    them when someone asks.
 
