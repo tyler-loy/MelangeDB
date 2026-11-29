@@ -389,7 +389,9 @@ with this storage it can also rewrite any shard's stored history, not only the s
 else. Granting the role on the container alone has not been tested. `Cluster:AzureBlob:ConnectionString`
 is a secret: with an account key it controls the whole account. Keep it in a secret store, not a
 settings file. The `{Prefix}/cluster.id` value is not a secret: it lets nodes notice they are pointed
-at different storage, and authenticates nothing.
+at different storage, and authenticates nothing. `melange shards push` and `pull` take an endpoint
+(`DefaultAzureCredential`) or `env:NAME`, and refuse a connection string or a SAS on the command line,
+where it would land in shell history; whoever runs `push` holds the same write power as a node.
 
 **What MelangeDB does not add.** Encryption at rest, network rules (a storage firewall, private
 endpoints) and protection against deletion (soft delete) are the account's settings, not
