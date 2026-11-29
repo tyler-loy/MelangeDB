@@ -118,6 +118,47 @@ public sealed class FaultInjectionTests(AzuriteFixture azurite) : IDisposable
     }
 
     [Fact]
+    public void A_download_of_many_ranges_arrives_whole_when_one_range_is_dropped()
+    {
+        var owner = Cluster.Node("a").Open(1, term: 1);
+        var pad = new string('p', 1_000);
+        for (var batch = 0; batch < 25; batch++)
+        {
+            owner.Engine.Invoke("seed", Identity.Hash("ranges"), ctx =>
+            {
+                for (var i = 0; i < 1_000; i++)
+                    ctx.Db.Item.Insert(new Item { Name = $"{batch:D3}-{i:D4}-{pad}" });
+            });
+        }
+
+        owner.Engine.TakeSnapshot();
+        owner.Add("after the snapshot");
+        owner.Dispose();
+
+        // The snapshot is about three ranges long: drop the second ranged read, once.
+        var b = Cluster.Node("b");
+        var ranged = 0;
+        var dropped = 0;
+        b.Faults!.Decide = (call, request) =>
+            call == StorageCall.Read && request.Uri.Path.Contains("/snapshot/", StringComparison.Ordinal)
+                && request.Headers.TryGetValue("x-ms-range", out _) && Interlocked.Increment(ref ranged) == 2
+                && Interlocked.Increment(ref dropped) == 1
+                ? Fault.Dropped
+                : Fault.None;
+        var next = b.Open(1, term: 2);
+
+        Assert.Equal(1, dropped);
+        Assert.True(ranged > ShardBlobsRanges(25_000 * 1_000), $"Only {ranged} ranged reads of the snapshot.");
+        var names = next.Names();
+        Assert.Equal(25_001, names.Count);
+        Assert.Contains("after the snapshot", names);
+        Assert.Contains($"024-0999-{pad}", names);
+    }
+
+    /// <summary>At least how many ranges a download of that many bytes takes.</summary>
+    private static int ShardBlobsRanges(long bytes) => (int)(bytes / ShardBlobs.DownloadRangeBytes);
+
+    [Fact]
     public void An_outage_past_the_deadline_fails_the_commit_and_poisons_the_log_until_reopened()
     {
         Cluster.FailureTimeoutMs = 500;
@@ -134,6 +175,8 @@ public sealed class FaultInjectionTests(AzuriteFixture azurite) : IDisposable
         a.Faults.Decide = null;
         var after = Assert.ThrowsAny<InvalidOperationException>(() => owner.Add("after"));
         Assert.IsNotType<TransientRejectionException>(after); // Not fenced: nobody else has the shard.
+        Assert.Contains("shard storage did not confirm", after.Message, StringComparison.Ordinal);
+        Assert.Contains("'add' was not committed", after.Message, StringComparison.Ordinal);
         owner.Dispose();
 
         using var next = Cluster.Node("b").Open(1, term: 2);

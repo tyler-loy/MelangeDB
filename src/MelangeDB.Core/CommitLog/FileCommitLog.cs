@@ -493,11 +493,21 @@ public sealed class FileCommitLog : ICommitLog
                         _failure);
                 }
 
+                if (_shipper is not null)
+                {
+                    throw new InvalidOperationException(
+                        $"'{request.ReducerName}' was not committed: this shard's commit log stopped accepting appends " +
+                        "when the shard storage did not confirm earlier records. The shard has to be opened again " +
+                        "from the storage, which a cluster node does by handing it back. See the inner exception " +
+                        "for the storage's failure.",
+                        _failure);
+                }
+
                 throw new InvalidOperationException(
-                    "The commit log is in a failed state: a partially written record could not be " +
-                    "rolled back, or a compaction could not reopen the log's file, so further appends " +
-                    "could corrupt the log or go unrecorded. Restart the process; recovery truncates " +
-                    "any torn tail. See the inner exception for the original failure.",
+                    "The commit log is in a failed state after an earlier failure (a batch fsync that failed, " +
+                    "a partially written record that could not be rolled back, or a compaction that could not " +
+                    "reopen the log's file), so further appends could corrupt the log or go unrecorded. Restart " +
+                    "the process; recovery truncates any torn tail. See the inner exception for the original failure.",
                     _failure);
             }
 

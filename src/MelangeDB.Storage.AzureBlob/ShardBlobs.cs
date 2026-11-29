@@ -1,9 +1,12 @@
+using System.Buffers;
 using System.Diagnostics;
+using System.Runtime.ExceptionServices;
 using Azure;
 using Azure.Storage.Blobs;
 using Azure.Storage.Blobs.Models;
 using Azure.Storage.Blobs.Specialized;
 using Microsoft.Extensions.Logging;
+using Microsoft.Win32.SafeHandles;
 
 namespace MelangeDB.Storage.AzureBlob;
 
@@ -16,6 +19,15 @@ namespace MelangeDB.Storage.AzureBlob;
 internal sealed partial class ShardBlobs
 {
     private static readonly TimeSpan BulkDeadline = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// A download is fetched as ranges of this size, <see cref="DownloadConcurrency"/> at a time. The
+    /// SDK's synchronous download fetches its parts one after another, which measured about 45 MB/s
+    /// from a VM in the account's region, against 145 to 273 MB/s for parallel ranges.
+    /// </summary>
+    internal const int DownloadRangeBytes = 8 << 20;
+
+    internal const int DownloadConcurrency = 8;
     private readonly ILogger _logger;
 
     public ShardBlobs(BlobContainerClient container, TimeSpan deadline, ILogger logger)
@@ -194,12 +206,13 @@ internal sealed partial class ShardBlobs
         var blob = Container.GetBlobClient(name);
         try
         {
-            // The SDK's partitioned download of an empty blob takes two requests, the first of them
-            // refused, so an empty one is not downloaded at all.
-            if (Run($"read '{name}'", ct => blob.GetProperties(cancellationToken: ct).Value.ContentLength) == 0)
+            // Sealed, so the length read here is final. A range request on an empty blob is refused,
+            // so an empty one is not downloaded at all.
+            var length = Run($"read '{name}'", ct => blob.GetProperties(cancellationToken: ct).Value.ContentLength);
+            if (length == 0)
                 File.WriteAllBytes(path, []);
             else
-                RunBulk($"download '{name}'", ct => blob.DownloadTo(path, ct));
+                RunBulk($"download '{name}'", ct => DownloadRanges(blob, 0, length, path, ct));
             return true;
         }
         catch (RequestFailedException failed) when (failed.Status == 404)
@@ -230,19 +243,65 @@ internal sealed partial class ShardBlobs
     {
         try
         {
-            RunBulk($"download '{name}'", ct =>
-            {
-                using var content = Container.GetBlobClient(name)
-                    .DownloadStreaming(new BlobDownloadOptions { Range = new HttpRange(from, to - from) }, ct).Value.Content;
-                using var file = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None);
-                content.CopyTo(file);
-                return file.Length;
-            });
+            RunBulk($"download '{name}'", ct => DownloadRanges(Container.GetBlobClient(name), from, to, path, ct));
             return true;
         }
         catch (RequestFailedException failed) when (failed.Status == 404)
         {
             return false;
+        }
+    }
+
+    /// <summary>
+    /// Writes bytes <c>[from, to)</c> of a blob to a new local file, fetching up to
+    /// <see cref="DownloadConcurrency"/> ranges at once on the synchronous client, as every other
+    /// request is made. A failed range fails the whole download, which the caller retries from the
+    /// start.
+    /// </summary>
+    private static long DownloadRanges(BlobClient blob, long from, long to, string path, CancellationToken ct)
+    {
+        var length = to - from;
+        using var file = File.OpenHandle(path, FileMode.Create, FileAccess.Write, FileShare.None);
+        if (length <= 0)
+            return 0;
+        var ranges = (int)((length + DownloadRangeBytes - 1) / DownloadRangeBytes);
+        var options = new ParallelOptions { MaxDegreeOfParallelism = DownloadConcurrency, CancellationToken = ct };
+        try
+        {
+            Parallel.For(0, ranges, options, index => DownloadRange(blob, from, length, index, file, ct));
+        }
+        catch (AggregateException failed)
+        {
+            // As a single request would fail: a missing blob or a refusal must reach the callers that
+            // look for them, so the first failure retrying will not change comes first.
+            ExceptionDispatchInfo.Capture(failed.InnerExceptions.FirstOrDefault(static e => !IsTransient(e)) ?? failed.InnerExceptions[0]).Throw();
+        }
+
+        return length;
+    }
+
+    private static void DownloadRange(BlobClient blob, long from, long length, int index, SafeFileHandle file, CancellationToken ct)
+    {
+        var offset = (long)index * DownloadRangeBytes;
+        var count = Math.Min(DownloadRangeBytes, length - offset);
+        using var content = blob.DownloadStreaming(new BlobDownloadOptions { Range = new HttpRange(from + offset, count) }, ct).Value.Content;
+        var buffer = ArrayPool<byte>.Shared.Rent(81_920);
+        try
+        {
+            var written = 0L;
+            int read;
+            while ((read = content.Read(buffer)) > 0)
+            {
+                RandomAccess.Write(file, buffer.AsSpan(0, read), offset + written);
+                written += read;
+            }
+
+            if (written != count)
+                throw new IOException($"A range of '{blob.Name}' ended after {written} of {count} bytes.");
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
         }
     }
 
