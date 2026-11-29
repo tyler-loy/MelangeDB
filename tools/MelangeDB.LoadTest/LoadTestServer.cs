@@ -4,6 +4,7 @@ using System.Net.Sockets;
 using MelangeDB.Cluster;
 using MelangeDB.Core;
 using MelangeDB.Server;
+using MelangeDB.Storage.AzureBlob;
 using MelangeDB.Storage.Paged;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -373,6 +374,8 @@ internal sealed class LoadTestServer : IAsyncDisposable
         };
         foreach (var (key, value) in _tuning.Settings)
             settings[key] = value;
+        if (_options.AzureBlob is { } azure)
+            ShardStorageSettings.Apply(settings, _options, azure, Path.Combine(_root, "work", nodeName));
         if (_options.LockSplit)
             settings["MelangeDb:Telemetry:SlowReducerMs"] = "0";
         if (role == ClusterRole.Hub)
@@ -418,6 +421,8 @@ internal sealed class LoadTestServer : IAsyncDisposable
                 .AddReducersFrom(typeof(WalkerReducers).Assembly);
             if (_options.HotStore == "paged")
                 melange.UsePagedHotStore();
+            if (_options.AzureBlob is not null)
+                melange.UseAzureBlobShardStorage();
             if (_options.ConflatePositions)
                 melange.ConflateTableForMeasurement(nameof(PlayerPos));
         });

@@ -246,6 +246,9 @@ internal sealed partial class HubRuntime : IDisposable
     /// <summary>Test hook: awaited before each named drain step ("reassign", "apply").</summary>
     internal Func<string, Task>? DrainStepHook { get; set; }
 
+    /// <summary>Test hook: runs once the owner has sealed a shard for a reap, before its membership row is removed.</summary>
+    internal Func<Task>? BeforeReapRetireHook { get; set; }
+
     /// <summary>Whether a node provisioner is registered — the capacity seam's on/off fact.</summary>
     internal bool HasProvisioner => _provisioner is not null;
 
@@ -332,6 +335,9 @@ internal sealed partial class HubRuntime : IDisposable
                 "(the default), 0.0.0.0 to accept nodes from other machines, or a specific interface address — " +
                 "and read the docs/THREAT-MODEL.md note before widening it.");
         }
+
+        // Read ahead of the first node's authentication, which waits for it.
+        _ = HubShardStorageIdAsync();
 
         _listener = new TcpListener(listenAddress, cluster.NodeListenPort);
         _listener.Start();
@@ -864,9 +870,31 @@ internal sealed partial class HubRuntime : IDisposable
                 return false;
             }
 
+            if (BeforeReapRetireHook is { } beforeRetire)
+                await beforeRetire().ConfigureAwait(false);
+
             // The shard is sealed and closed but still on disk. Retiring the row here is what makes
-            // the originator unreachable before anything is destroyed.
-            _membership.RemoveShard(shard);
+            // the originator unreachable before anything is destroyed. With shard storage elsewhere,
+            // not if the shard moved while the owner was deciding: its new owner may be serving it,
+            // and the delete below removes everything up to the term the reap was decided under.
+            // Under the death lock, which is what moves a shard without being asked.
+            if (Cluster.ShardStorage == ShardStorageKind.FileSystem)
+            {
+                _membership.RemoveShard(shard);
+            }
+            else
+            {
+                lock (_deathLock)
+                {
+                    if (_membership.GetAssignment(shard)?.FencingToken != assignment.FencingToken)
+                    {
+                        LogShardReapRefused(_logger, shard.Value, owner, "the shard was reassigned while the reap was being decided");
+                        return false;
+                    }
+
+                    _membership.RemoveShard(shard);
+                }
+            }
 
             // A reaped shard never reports again, and freshness only ages a sample out of the
             // holding-nothing list — Snapshot() and the observable gauges would go on publishing a
@@ -879,7 +907,7 @@ internal sealed partial class HubRuntime : IDisposable
             try
             {
                 var deleted = await link.RequestAsync(
-                    "shard-reap-delete", new ShardReapDelete(shard.Value), ct, stepTimeoutMs).ConfigureAwait(false);
+                    "shard-reap-delete", new ShardReapDelete(shard.Value, assignment.FencingToken), ct, stepTimeoutMs).ConfigureAwait(false);
                 if (deleted?.Read<ShardReapReply>() is { Reaped: false } refusal)
                     LogShardReapDeleteFailed(_logger, shard.Value, owner, refusal.Refusal ?? "no reason given");
             }
@@ -1641,7 +1669,7 @@ internal sealed partial class HubRuntime : IDisposable
     private async Task<object?> HandleAsync(NodeLink link, NodeSession session, string type, LinkBody? body)
     {
         if (type == "auth")
-            return HandleAuth(link, session, body!.Value.Read<AuthRequest>()!);
+            return await HandleAuthAsync(link, session, body!.Value.Read<AuthRequest>()!).ConfigureAwait(false);
 
         if (session.NodeName is null)
             throw new InvalidOperationException("The link is not authenticated.");
@@ -1667,6 +1695,8 @@ internal sealed partial class HubRuntime : IDisposable
                     RaiseStaleTerms(session.NodeName, staleTerms);
                 if (heartbeat?.Originators is { Length: > 0 } originators)
                     AdoptRecordedOriginators(session.NodeName, originators);
+                if (heartbeat?.UnreachableStorage is { Length: > 0 } unreachable)
+                    MoveShardsOff(session.NodeName, unreachable);
 
                 // A node returning from a partition is alive again; shards orphaned while it was
                 // suspected dead get owners before the reply reports this node's assignments.
@@ -1760,7 +1790,7 @@ internal sealed partial class HubRuntime : IDisposable
         }
     }
 
-    private AuthReply HandleAuth(NodeLink link, NodeSession session, AuthRequest request)
+    private async Task<AuthReply> HandleAuthAsync(NodeLink link, NodeSession session, AuthRequest request)
     {
         var cluster = Cluster;
         if (!LinkProof.Verify(cluster.Secret, session.ServerNonce, request.NodeName, request.Proof))
@@ -1782,6 +1812,27 @@ internal sealed partial class HubRuntime : IDisposable
             throw new InvalidOperationException(refusal);
         }
 
+        // Before it is registered or assigned anything: a node that keeps its shards somewhere else
+        // than this cluster does would serve shards nobody else can find, and be left out of backups.
+        var storageKind = cluster.ShardStorage.ToString();
+        if (await ShardStorageRefusalAsync(request, storageKind).ConfigureAwait(false) is { } mismatch)
+        {
+            // The node's name is logged once, until it is next accepted; the backup endpoint refuses
+            // while it goes on asking.
+            if (!_storageMismatches.ContainsKey(request.NodeName))
+                LogNodeShardStorageRefused(_logger, request.NodeName, mismatch);
+            _storageMismatches[request.NodeName] = (mismatch, _time.GetTimestamp());
+
+            // A node that names no storage is from before the check and reads no refusal field: it
+            // gets an error, whose message it logs.
+            return request.ShardStorage is null
+                ? throw new InvalidOperationException(mismatch)
+                : new AuthReply(
+                    LinkProof.Compute(cluster.Secret, request.NodeNonce, "hub"), [], cluster.FailureTimeoutMs,
+                    LinkCodec.BinaryFormat, storageKind, mismatch);
+        }
+
+        _storageMismatches.TryRemove(request.NodeName, out _);
         link.SendsBinary = true;
         session.NodeName = request.NodeName;
         _heardTimestamps[request.NodeName] = _time.GetTimestamp();
@@ -1800,8 +1851,108 @@ internal sealed partial class HubRuntime : IDisposable
             LinkProof.Compute(cluster.Secret, request.NodeNonce, "hub"),
             AssignmentsDto(request.NodeName),
             cluster.FailureTimeoutMs,
-            LinkCodec.BinaryFormat);
+            LinkCodec.BinaryFormat,
+            storageKind);
     }
+
+    // Nodes refused for keeping their shards elsewhere, and when each last asked. A node accepted
+    // later is forgotten; one that stops asking is, after the window below.
+    private readonly ConcurrentDictionary<string, (string Refusal, long At)> _storageMismatches = new(StringComparer.Ordinal);
+
+    private readonly Lock _storageIdLock = new();
+
+    // This hub's own reading of the storage's identity, when it has the storage registered, and
+    // otherwise the identity of the first node accepted. The latter lasts as long as this hub.
+    private Task<string?>? _hubStorageId;
+    private string? _acceptedStorageId;
+
+    /// <summary>
+    /// Why a node is still being refused for where it keeps its shards, or null. While it is not null
+    /// the cluster does not agree where its shards are, and a backup could leave them out.
+    /// </summary>
+    internal string? ShardStorageMismatch
+    {
+        get
+        {
+            var window = TimeSpan.FromMilliseconds(Math.Max(30_000, 6L * Cluster.FailureTimeoutMs));
+            foreach (var (node, entry) in _storageMismatches)
+            {
+                if (_time.GetElapsedTime(entry.At) <= window)
+                    return entry.Refusal;
+                _storageMismatches.TryRemove(new KeyValuePair<string, (string, long)>(node, entry));
+            }
+
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The one thing every node of a cluster must agree on (phase 39): <c>Cluster:ShardStorage</c>,
+    /// and the place it names, as far as the storage can tell. A node that names no storage is from
+    /// before the setting and keeps its shards in a filesystem.
+    /// </summary>
+    private async Task<string?> ShardStorageRefusalAsync(AuthRequest request, string mine)
+    {
+        var theirs = request.ShardStorage ?? nameof(ShardStorageKind.FileSystem);
+        if (!string.Equals(theirs, mine, StringComparison.Ordinal))
+        {
+            return $"Node '{request.NodeName}' keeps its shards with Cluster:ShardStorage = {theirs}" +
+                (request.ShardStorage is null ? " (it sends none: it is from before the setting)" : "") +
+                $", and this hub with {mine}. The setting must be the same on every node of a cluster, the hub included; " +
+                "change the side that is wrong and restart it.";
+        }
+
+        if (request.ShardStorageId is not { } theirId)
+            return null;
+        var what = $"Node '{request.NodeName}' keeps its shards in another {mine} storage than ";
+        var settings = $" Cluster:AzureBlob:ServiceUri or ConnectionString (the account), Container and Prefix must name the same place on every node.";
+        if (await HubShardStorageIdAsync().ConfigureAwait(false) is { } own)
+            return string.Equals(theirId, own, StringComparison.Ordinal) ? null : what + "this hub reads." + settings;
+        lock (_storageIdLock)
+        {
+            _acceptedStorageId ??= theirId;
+            return string.Equals(theirId, _acceptedStorageId, StringComparison.Ordinal)
+                ? null
+                : what + "the nodes this hub has already accepted." + settings +
+                    " If the cluster was moved to another place on purpose, restart the hub.";
+        }
+    }
+
+    /// <summary>The identity this hub reads itself, or null: a filesystem, no storage registered on the hub, or one it cannot read now.</summary>
+    private async Task<string?> HubShardStorageIdAsync()
+    {
+        var kind = Cluster.ShardStorage;
+        if (kind == ShardStorageKind.FileSystem)
+            return null;
+        Task<string?> read;
+        lock (_storageIdLock)
+        {
+            if (_hubStorageId is null || _hubStorageId.IsFaulted)
+            {
+                _hubStorageId = Task.Run(() => _services.GetServices<IShardStorage>().FirstOrDefault(s => s.Kind == kind)?.ReadIdentity());
+            }
+
+            read = _hubStorageId;
+        }
+
+        try
+        {
+            return await read.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            LogHubShardStorageUnread(_logger, exception.GetBaseException().Message);
+            return null;
+        }
+    }
+
+    [LoggerMessage(EventId = 1782, EventName = "NodeShardStorageRefused", Level = LogLevel.Error,
+        Message = "{Refusal} The node '{NodeName}' is not registered, and the cluster's online backup is refused while it goes on asking.")]
+    private static partial void LogNodeShardStorageRefused(ILogger logger, string nodeName, string refusal);
+
+    [LoggerMessage(EventId = 1785, EventName = "HubShardStorageUnread", Level = LogLevel.Warning,
+        Message = "The hub cannot read the identity of its shard storage ({Reason}); until it can, nodes are compared with one another.")]
+    private static partial void LogHubShardStorageUnread(ILogger logger, string reason);
 
     private async Task<HandoffQueryReply> HandleHandoffQueryAsync(HandoffQuery query)
     {
@@ -2363,6 +2514,85 @@ internal sealed partial class HubRuntime : IDisposable
         Message = "Handoff {HandoffId}: import failed; player {Player} stays on shard {FromShard} (destination was {ToShard}).")]
     private static partial void LogHandoffAborted(ILogger logger, string handoffId, string player, ulong fromShard, ulong toShard);
 
+    // Which nodes have said they cannot reach which shard's storage, and when: a shard is not moved
+    // back to one of them for a while. With the storage out altogether every node says it, and each
+    // shard then stays where it last was until the memory lapses.
+    private readonly ConcurrentDictionary<(ulong Shard, string Node), long> _storageRefusals = new();
+
+    private TimeSpan StorageRefusalMemory => TimeSpan.FromMilliseconds(Math.Max(30_000, 6L * Cluster.FailureTimeoutMs));
+
+    /// <summary>
+    /// A node that cannot reach a shard's storage while its heartbeats still arrive must not keep
+    /// the shard (road-to-0.6 phase 39). It has closed it already; this gives it to another live
+    /// node that has not said the same, the shard's replica first, under a new fencing token. With
+    /// no such node the shard stays, and the node goes on trying to open it.
+    /// </summary>
+    private void MoveShardsOff(string nodeName, ulong[] shards)
+    {
+        var memory = StorageRefusalMemory;
+        foreach (var (key, at) in _storageRefusals)
+        {
+            if (_time.GetElapsedTime(at) > memory)
+                _storageRefusals.TryRemove(new KeyValuePair<(ulong, string), long>(key, at));
+        }
+
+        foreach (var value in shards)
+        {
+            var shard = new ShardKey(value);
+            try
+            {
+                lock (_deathLock)
+                {
+                    if (_membership.GetAssignment(shard) is not { } assignment || assignment.NodeName != nodeName
+                        || _drainsInFlight.ContainsKey(shard))
+                    {
+                        continue;
+                    }
+
+                    _storageRefusals[(value, nodeName)] = _time.GetTimestamp();
+                    var owned = _membership.AllAssignments()
+                        .Where(static a => a.NodeName is not null)
+                        .GroupBy(static a => a.NodeName!, StringComparer.Ordinal)
+                        .ToDictionary(static g => g.Key, static g => g.Count(), StringComparer.Ordinal);
+                    var target = _membership.Nodes()
+                        .Where(node => node.Alive && node.NodeName != nodeName && !_storageRefusals.ContainsKey((value, node.NodeName)))
+                        .Select(static node => node.NodeName)
+                        .OrderBy(name => name == assignment.ReplicaNode ? 0 : 1)
+                        .ThenBy(name => owned.GetValueOrDefault(name))
+                        .ThenBy(static name => name, StringComparer.Ordinal)
+                        .FirstOrDefault();
+                    if (target is null)
+                    {
+                        LogNoNodeForUnreachableShard(_logger, value, nodeName);
+                        continue;
+                    }
+
+                    var next = _membership.Reassign(shard, target, _time.GetUtcNow());
+                    LogShardMovedOffStorageFailure(_logger, value, nodeName, target, next.FencingToken);
+                }
+            }
+            catch (Exception exception)
+            {
+                // The node reports again when its next open fails; the heartbeat itself must not.
+                LogShardStorageMoveFailed(_logger, value, nodeName, exception.Message);
+            }
+        }
+    }
+
+    [LoggerMessage(EventId = 1778, EventName = "ShardMovedOffStorageFailure", Level = LogLevel.Warning,
+        Message = "Shard {Shard} was moved from node '{NodeName}', which cannot reach its storage, to '{Destination}' under fencing token {FencingToken}.")]
+    private static partial void LogShardMovedOffStorageFailure(ILogger logger, ulong shard, string nodeName, string destination, long fencingToken);
+
+    [LoggerMessage(EventId = 1779, EventName = "NoNodeForUnreachableShard", Level = LogLevel.Error,
+        Message = "Node '{NodeName}' cannot reach the storage of shard {Shard}, and no other live node is left to take it: every other one has " +
+            "said the same lately, or there is none. The shard stays assigned there and is not served until a node reaches its storage. " +
+            "If every node reports this, the storage account itself is unreachable.")]
+    private static partial void LogNoNodeForUnreachableShard(ILogger logger, ulong shard, string nodeName);
+
+    [LoggerMessage(EventId = 1781, EventName = "ShardStorageMoveFailed", Level = LogLevel.Warning,
+        Message = "Shard {Shard} could not be moved off node '{NodeName}', which cannot reach its storage ({Reason}); it reports again.")]
+    private static partial void LogShardStorageMoveFailed(ILogger logger, ulong shard, string nodeName, string reason);
+
     /// <summary>
     /// Takes a node's reports of shards whose logs refused to open because they are already at a
     /// higher ownership term than the node holds (#314). The store minted that term and has since
@@ -2580,7 +2810,8 @@ internal sealed partial class HubRuntime : IDisposable
     [LoggerMessage(EventId = 1752, EventName = "ShardReapDeleteFailed", Level = LogLevel.Error,
         Message = "Shard {Shard} was reaped — its membership row is gone and its originator is retired — but node '{Owner}' did not confirm the " +
             "delete of its directory ({Reason}). The shard is out of the cluster and no ids can collide; what is left is an orphaned directory on " +
-            "that node, to be removed by hand. Visiting the key again creates a new shard under a new originator.")]
+            "that node, or the shard's data in the shard storage, to be removed by hand. Visiting the key again creates a new shard under a " +
+            "new originator.")]
     private static partial void LogShardReapDeleteFailed(ILogger logger, ulong shard, string owner, string reason);
 
     [LoggerMessage(EventId = 1749, EventName = "ShardReapRefused", Level = LogLevel.Information,

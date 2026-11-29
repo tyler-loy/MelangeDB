@@ -10,13 +10,16 @@ namespace MelangeDB.Cluster.Tests;
 /// </summary>
 public class FenceStepZeroTests
 {
+    /// <summary>Where this class's clusters keep their shards; overridden to run it on another storage.</summary>
+    private protected virtual IClusterStorage? Storage => null;
+
     [Fact]
     public async Task The_lease_follows_the_hubs_failure_timeout_not_the_nodes_own()
     {
         // #214: the node used to measure its lease against its own setting, so one configured
         // longer than its hub held the lease long after the hub declared it dead.
         await using var cluster = await ClusterFixture.StartAsync(
-            shardNodes: 1,
+            storage: Storage, shardNodes: 1,
             heartbeatMs: 150,
             failureTimeoutMs: 1_200,
             shardNodeSettings: new Dictionary<string, string?> { ["MelangeDb:Cluster:FailureTimeoutMs"] = "600000" });
@@ -34,7 +37,7 @@ public class FenceStepZeroTests
     {
         // #214: the lease runs from the heartbeat's send, shortened by a margin, so a node can
         // never still believe it owns a shard the hub has already reassigned.
-        await using var cluster = await ClusterFixture.StartAsync(shardNodes: 1, heartbeatMs: 150, failureTimeoutMs: 1_200);
+        await using var cluster = await ClusterFixture.StartAsync(storage: Storage, shardNodes: 1, heartbeatMs: 150, failureTimeoutMs: 1_200);
         var owner = await cluster.EnsureShardOwnedAsync(1);
 
         owner.Runtime.SuspendHeartbeats = true;
@@ -57,7 +60,7 @@ public class FenceStepZeroTests
     {
         // #215: replica batches, border copies, and handoff markers went through the guard's
         // internal-origin early return and appended with an expired lease.
-        await using var cluster = await ClusterFixture.StartAsync(shardNodes: 1, heartbeatMs: 150, failureTimeoutMs: 60_000);
+        await using var cluster = await ClusterFixture.StartAsync(storage: Storage, shardNodes: 1, heartbeatMs: 150, failureTimeoutMs: 60_000);
         var owner = await cluster.EnsureShardOwnedAsync(1);
         var shard = owner.Runtime.TryGetShard(new ShardKey(1))!;
         var leaseValid = false;
@@ -82,7 +85,7 @@ public class FenceStepZeroTests
     {
         // #218: border batches, border resets, and forwarded events were routed without asking
         // whether the sender still owned the shard they came from.
-        await using var cluster = await ClusterFixture.StartAsync(shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 60_000);
+        await using var cluster = await ClusterFixture.StartAsync(storage: Storage, shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 60_000);
         var owner = await cluster.EnsureShardOwnedAsync(1);
         var other = cluster.Nodes.Single(node => node.Name != owner.Name);
 
@@ -100,7 +103,7 @@ public class FenceStepZeroTests
         // host with it, down.
         var store = new FlakyMembershipStore();
         await using var cluster = await ClusterFixture.StartAsync(
-            shardNodes: 2,
+            storage: Storage, shardNodes: 2,
             heartbeatMs: 150,
             failureTimeoutMs: 1_200,
             configureHub: services => services.AddSingleton<IMembershipStore>(store));

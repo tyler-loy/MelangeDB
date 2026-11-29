@@ -24,11 +24,16 @@ public static class OriginatorRecord
     public static ushort? Read(string logDirectory)
     {
         var path = Path.Combine(logDirectory, FileName);
-        if (!File.Exists(path))
-            return null;
+        return File.Exists(path) ? Parse(File.ReadAllBytes(path), path) : null;
+    }
+
+    /// <summary>The originator a record's content holds; <paramref name="path"/> names it when it is damaged.</summary>
+    /// <exception cref="InvalidDataException">The content is not a record.</exception>
+    internal static ushort Parse(ReadOnlySpan<byte> content, string path)
+    {
         try
         {
-            var document = JsonSerializer.Deserialize<Document>(File.ReadAllBytes(path));
+            var document = JsonSerializer.Deserialize<Document>(content);
             return document is { Originator: > 0 and <= ushort.MaxValue }
                 ? (ushort)document.Originator
                 : throw new InvalidDataException(Damaged(path));

@@ -9,13 +9,16 @@ namespace MelangeDB.Cluster.Tests;
 /// </summary>
 public class DetectionTests
 {
+    /// <summary>Where this class's clusters keep their shards; overridden to run it on another storage.</summary>
+    private protected virtual IClusterStorage? Storage => null;
+
     [Fact]
     public async Task A_silent_node_is_declared_dead_at_its_deadline_not_up_to_half_a_timeout_later()
     {
         // #201: the sweep ran every FailureTimeoutMs/2, so a death was declared anywhere from 1.0
         // to 1.5 timeouts after the last heartbeat. The deadline check runs every twentieth.
         const int timeoutMs = 3_000;
-        await using var cluster = await ClusterFixture.StartAsync(shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: timeoutMs);
+        await using var cluster = await ClusterFixture.StartAsync(storage: Storage, shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: timeoutMs);
         var victim = cluster.Nodes[0].Name;
 
         var stopwatch = Stopwatch.StartNew();
@@ -34,7 +37,7 @@ public class DetectionTests
     public async Task With_fast_failover_a_dead_process_is_declared_dead_in_about_a_heartbeat()
     {
         await using var cluster = await ClusterFixture.StartAsync(
-            shardNodes: 2,
+            storage: Storage, shardNodes: 2,
             heartbeatMs: 150,
             failureTimeoutMs: 30_000,
             extraSettings: new Dictionary<string, string?> { ["MelangeDb:Cluster:FastFailoverOnLinkLoss"] = "true" });
@@ -60,7 +63,7 @@ public class DetectionTests
     {
         // It is only safe on storage that enforces the log lock across hosts, so a deployment
         // has to say so.
-        await using var cluster = await ClusterFixture.StartAsync(shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 30_000);
+        await using var cluster = await ClusterFixture.StartAsync(storage: Storage, shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 30_000);
         var victim = cluster.Nodes[0].Name;
 
         await cluster.StopNodeAsync(victim);

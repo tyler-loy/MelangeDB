@@ -92,6 +92,14 @@ public sealed class MelangeEventBus : ICommitObserver, IEventInbox, IDisposable
                         min = entry.Lsn;
                 }
 
+                // Where the shard's storage is not this directory, a crash rewinds to the stored
+                // checkpoints, so truncation is held to those (road-to-0.6 phase 39).
+                if (min is { } live && _engine.IsLogShipped)
+                {
+                    var stored = _engine.ReadStoredElsewhere(_store.FilePath);
+                    return stored is null ? 0 : Math.Min(live, EventCheckpointStore.MinimumLive(stored) ?? live);
+                }
+
                 return min;
             }
         }
@@ -122,7 +130,7 @@ public sealed class MelangeEventBus : ICommitObserver, IEventInbox, IDisposable
     {
         var options = _options.CurrentValue.Events;
         _store = new EventCheckpointStore(_engine.Options.CommitLog.Path);
-        _deadLetters = new DeadLetterStore(options.DeadLetterPath);
+        _deadLetters = new DeadLetterStore(options.DeadLetterPath, _engine.IsLogShipped ? _engine.NotifyFileAppended : null);
         _engine.Telemetry?.SetEventQueueDepthProvider(() =>
         {
             lock (_windowLock)
@@ -524,6 +532,8 @@ public sealed class MelangeEventBus : ICommitObserver, IEventInbox, IDisposable
     private void SaveCheckpointsLocked()
     {
         var failure = _store!.Save();
+        if (failure is null)
+            _engine.NotifyFileSaved(_store.FilePath);
         if (failure is not null)
         {
             if (!_saveFailing)

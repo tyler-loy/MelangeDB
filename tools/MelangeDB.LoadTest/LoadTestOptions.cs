@@ -111,11 +111,28 @@ public sealed class LoadTestOptions
     public int BallastChurnPerSecond { get; set; }
 
     /// <summary>
+    /// <c>--azure-blob</c>: <c>failover</c> keeps the shards in Azure Blob storage. <c>env:NAME</c>
+    /// reads a connection string from that environment variable (an emulator, or an account);
+    /// anything else is an account's blob endpoint, used with <c>DefaultAzureCredential</c>. Null, the
+    /// default, keeps them in the shared directory.
+    /// </summary>
+    public string? AzureBlob { get; set; }
+
+    /// <summary><c>--azure-min-append-ms</c>: <c>Cluster:AzureBlob:MinAppendIntervalMs</c>; null leaves the library default.</summary>
+    public int? AzureMinAppendMs { get; set; }
+
+    /// <summary>The blob container one <c>failover</c> run makes for itself, and removes.</summary>
+    public string AzureContainer { get; set; } = "";
+
+    /// <summary>
     /// <c>--replicas 0|1</c>: <c>Cluster:ShardReplicas</c> for the failover measurement. With 1 (the
     /// library default) the survivor keeps a warm replica and promotes it; 0 measures the cold
     /// reopen the replica replaces.
     /// </summary>
     public int Replicas { get; set; } = 1;
+
+    /// <summary>The <c>--replicas</c> values <c>failover</c> measures in turn: <c>0,1</c> times each size cold and warm.</summary>
+    public IReadOnlyList<int> FailoverReplicas { get; set; } = [1];
 
     /// <summary>Records committed after the snapshot and before the kill: the log tail recovery replays.</summary>
     public int TailRecords { get; set; } = 10_000;
@@ -330,7 +347,13 @@ public sealed class LoadTestOptions
                     case "--ballast-rows": options.BallastRows = int.Parse(value, CultureInfo.InvariantCulture); break;
                     case "--ballast-churn": options.BallastChurnPerSecond = int.Parse(value, CultureInfo.InvariantCulture); break;
                     case "--tail": options.TailRecords = int.Parse(value, CultureInfo.InvariantCulture); break;
-                    case "--replicas": options.Replicas = int.Parse(value, CultureInfo.InvariantCulture); break;
+                    case "--replicas":
+                        options.FailoverReplicas = value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                            .Select(static v => int.Parse(v, CultureInfo.InvariantCulture)).ToArray();
+                        options.Replicas = options.FailoverReplicas[0];
+                        break;
+                    case "--azure-blob": options.AzureBlob = value; break;
+                    case "--azure-min-append-ms": options.AzureMinAppendMs = int.Parse(value, CultureInfo.InvariantCulture); break;
                     case "--repeat": options.Repeat = int.Parse(value, CultureInfo.InvariantCulture); break;
                     case "--clients": options.Clients = int.Parse(value, CultureInfo.InvariantCulture); break;
                     case "--address": options.Address = new Uri(value); break;

@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <AssemblyName>melange-azure-probe</AssemblyName>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <Description>Road-to-0.6 phase 39, step 0: measures Azure Blob append blobs on a real storage account (latency, the request bill, and whether the service fences a stale writer the way the emulator does). Never part of CI. See README.md and docs/road-to-0.6/plan-phase-39.md.</Description>
+  </PropertyGroup>
+
+  <!-- No MelangeDB reference on purpose: this measures the service, not the database. -->
+  <ItemGroup>
+    <PackageReference Include="Azure.Identity" Version="1.21.0" />
+    <PackageReference Include="Azure.Storage.Blobs" Version="12.30.1" />
+  </ItemGroup>
+
+</Project>

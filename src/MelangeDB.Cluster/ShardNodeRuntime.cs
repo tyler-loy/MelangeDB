@@ -17,7 +17,7 @@ namespace MelangeDB.Cluster;
 /// stays what it was — a node-local engine holding only Local tables — while shard state lives
 /// in the per-shard engines this runtime opens and closes as assignments change.
 /// </summary>
-internal sealed partial class ShardNodeRuntime : IDisposable
+internal sealed partial class ShardNodeRuntime : IShardLogHealth, IDisposable
 {
     private readonly IServiceProvider _services;
     private readonly IOptionsMonitor<MelangeDbOptions> _options;
@@ -47,6 +47,18 @@ internal sealed partial class ShardNodeRuntime : IDisposable
     // open is retried on the beat after, which reports again if the hub has not adopted it yet.
     private readonly Dictionary<ShardKey, RecordedOriginatorDto> _originatorReports = [];
 
+    // Shards closed, or not opened, because this node could not reach their storage, sent once on
+    // the next heartbeat for the hub to place elsewhere (phase 39). Under _shardsLock.
+    private readonly HashSet<ulong> _unreachableStorage = [];
+
+    // The same shards, kept for the health check: when each was last found out of reach. Under _shardsLock.
+    private readonly Dictionary<ShardKey, long> _storageOutages = [];
+
+    // With shard storage that is not a filesystem, runtimes being closed on tasks of their own: a
+    // close can wait out the storage's deadline, and must not do so on the heartbeat or the lease
+    // watchdog. A reopen waits for its shard's. Under _shardsLock.
+    private readonly Dictionary<ShardKey, Task> _closing = [];
+
     /// <summary>The hub's latest assignment list as this node last received it, for opens that complete after it changed.</summary>
     private Dictionary<ShardKey, ShardAssignment> _assigned = [];
 
@@ -68,7 +80,7 @@ internal sealed partial class ShardNodeRuntime : IDisposable
     /// the delete arrives, or by expiry (2 x Cluster:FailureTimeoutMs) — after which the shard
     /// reopens from its untouched directory, which is what "the reap did not happen" has to mean.
     /// </summary>
-    private readonly Dictionary<ShardKey, (DateTimeOffset At, string Directory)> _reaping = [];
+    private readonly Dictionary<ShardKey, (DateTimeOffset At, string Directory, long Term)> _reaping = [];
     private readonly Dictionary<ShardKey, EventForwarder> _forwarders = [];
     private readonly Dictionary<ShardKey, BorderPublisher> _borderPublishers = [];
     private readonly Dictionary<ShardKey, BoundaryMonitor> _boundaryMonitors = [];
@@ -103,6 +115,40 @@ internal sealed partial class ShardNodeRuntime : IDisposable
 
     /// <summary>A hub outside the upgrade window: the node refuses it and does not retry.</summary>
     private sealed class HubLinkRefusedException(string message) : InvalidOperationException(message);
+
+    /// <summary>The hub has not registered this node, for where it keeps its shards. Tried again: the hub may be the side that is wrong.</summary>
+    private sealed class ShardStorageRefusedException(string message) : InvalidOperationException(message);
+
+    /// <summary>The storage's identity could not be read, so the node does not register yet.</summary>
+    private sealed class ShardStorageUnreadException(string message, Exception inner) : InvalidOperationException(message, inner);
+
+    /// <summary>Why the hub last refused this node's shard storage, or null once it has accepted it.</summary>
+    internal string? RefusedShardStorage { get; private set; }
+
+    private string? _shardStorageId;
+    private bool _shardStorageIdRead;
+    private bool _shardStorageIdFailed;
+
+    /// <summary>
+    /// What <see cref="IShardStorage.ReadIdentity"/> says of this node's storage, read once: its
+    /// settings take a restart to change. A node that cannot read it does not register, since it
+    /// could not open a shard either, and the hub could not tell whether it belongs.
+    /// </summary>
+    private string? ShardStorageIdentity()
+    {
+        if (_shardStorageIdRead)
+            return _shardStorageId;
+        try
+        {
+            _shardStorageId = ShardStorage.ReadIdentity();
+            _shardStorageIdRead = true;
+            return _shardStorageId;
+        }
+        catch (Exception exception)
+        {
+            throw new ShardStorageUnreadException(exception.Message, exception);
+        }
+    }
     private IShardStrategy? _strategy;
     /// <summary>
     /// When the lease ends, as a <see cref="TimeProvider.GetTimestamp"/> value: monotonic, so a
@@ -224,6 +270,40 @@ internal sealed partial class ShardNodeRuntime : IDisposable
     private readonly Dictionary<ulong, LogFollower> _followers = [];
     private Thread? _followerThread;
 
+    // The followers of shards whose storage is not their directory, with the copy each follows.
+    // Under _followersLock; each entry's own state under its follower's lock.
+    private readonly Dictionary<LogFollower, MirroredReplica> _mirrors = [];
+
+    /// <summary>A replica's local copy of a shard in storage elsewhere, and the refresh in flight.</summary>
+    private sealed class MirroredReplica(IShardMirror mirror)
+    {
+        public IShardMirror Mirror { get; } = mirror;
+
+        public Task? Refreshing { get; set; }
+
+        public long Started { get; set; }
+
+        /// <summary>Whether the last refresh that finished left a copy to follow.</summary>
+        public bool Ready { get; set; }
+
+        public bool Failing { get; set; }
+    }
+
+    /// <summary>
+    /// The shortest time between two reads of the storage for one replica. A replica fetches only
+    /// when the owner's stored LSN, relayed by the hub, is past its copy.
+    /// </summary>
+    internal TimeSpan ReplicaRefreshInterval { get; set; } = TimeSpan.FromMilliseconds(500);
+
+    /// <summary>Test hook: the copy <paramref name="shard"/>'s replica follows, when the storage needs one.</summary>
+    internal IShardMirror? TryGetMirror(ShardKey shard)
+    {
+        lock (_followersLock)
+        {
+            return _followers.TryGetValue(shard.Value, out var follower) ? _mirrors.GetValueOrDefault(follower)?.Mirror : null;
+        }
+    }
+
     /// <summary>Test hook: the follower keeping this node's replica of <paramref name="shard"/>, if any.</summary>
     internal LogFollower? TryGetFollower(ShardKey shard)
     {
@@ -267,7 +347,7 @@ internal sealed partial class ShardNodeRuntime : IDisposable
         }
 
         var wanted = replicas.Where(r => !owned.Contains(new ShardKey(r.Shard))).ToDictionary(static r => r.Shard);
-        List<LogFollower> stopped = [];
+        List<(LogFollower Follower, MirroredReplica? Mirrored)> stopped = [];
         lock (_followersLock)
         {
             foreach (var (shard, follower) in _followers.ToList())
@@ -275,14 +355,24 @@ internal sealed partial class ShardNodeRuntime : IDisposable
                 if (wanted.ContainsKey(shard) || promoting.Contains(new ShardKey(shard)))
                     continue;
                 _followers.Remove(shard);
-                stopped.Add(follower);
+                _mirrors.Remove(follower, out var mirrored);
+                stopped.Add((follower, mirrored));
             }
 
             foreach (var replica in wanted.Values)
             {
                 if (!_followers.TryGetValue(replica.Shard, out var follower))
                 {
-                    follower = CreateFollower(replica);
+                    try
+                    {
+                        follower = CreateFollower(replica);
+                    }
+                    catch (Exception exception)
+                    {
+                        LogReplicaFollowFailed(_logger, replica.Shard, exception.Message);
+                        continue;
+                    }
+
                     _followers[replica.Shard] = follower;
                 }
 
@@ -296,26 +386,125 @@ internal sealed partial class ShardNodeRuntime : IDisposable
             }
         }
 
-        foreach (var follower in stopped)
-        {
-            lock (follower)
-                follower.Dispose();
-        }
+        foreach (var (follower, mirrored) in stopped)
+            StopReplica(follower, mirrored);
     }
 
+    private static void StopReplica(LogFollower follower, MirroredReplica? mirrored)
+    {
+        Task? refreshing;
+        lock (follower)
+        {
+            follower.Dispose();
+            refreshing = mirrored?.Refreshing;
+        }
+
+        if (mirrored is null)
+            return;
+
+        // The copy goes once nothing is writing it; the caller does not wait for a download.
+        if (refreshing is { IsCompleted: false })
+            _ = refreshing.ContinueWith(_ => mirrored.Mirror.Dispose(), TaskScheduler.Default);
+        else
+            mirrored.Mirror.Dispose();
+    }
+
+    /// <summary>
+    /// A follower of the shard's log: the owner's own directory where the storage is the directory,
+    /// and otherwise a copy of the shard on this node, kept up from the storage. Caller holds
+    /// <see cref="_followersLock"/>.
+    /// </summary>
     private LogFollower CreateFollower(ReplicaDto replica)
     {
         var options = MelangeOptionsClone.DeepClone(_options.CurrentValue);
-        options.CommitLog.Path = Path.Combine(Cluster.ShardDataPath, $"shard-{replica.Shard}", "log");
+        var mirror = ShardStorage.Follow(replica.Shard, Cluster.ShardDataPath);
+        options.CommitLog.Path = Path.Combine(
+            mirror?.Directory ?? Path.Combine(Cluster.ShardDataPath, $"shard-{replica.Shard}"), "log");
         options.HotStore.Path = Path.Combine(LocalScratch, $"replica-{replica.Shard}");
         var schema = _services.GetRequiredService<SchemaRegistry>();
         ApplyReplicaResidency(options, schema, Cluster.ReplicaResidency);
-        return new LogFollower(
+        var follower = new LogFollower(
             options,
             schema,
             replica.Originator,
             _loggerFactory,
             _services.GetService<IHotStoreProvider>());
+        if (mirror is not null)
+            _mirrors[follower] = new MirroredReplica(mirror);
+        return follower;
+    }
+
+    /// <summary>
+    /// Brings a mirrored replica's copy on: starts a refresh when the owner's stored LSN is past it,
+    /// on a task of its own, so one replica's download does not hold up the others. True when the
+    /// copy can be read now. Caller holds the follower's lock.
+    /// </summary>
+    private bool AdvanceMirror(ulong shard, LogFollower follower, MirroredReplica mirrored)
+    {
+        if (mirrored.Refreshing is { } running)
+        {
+            if (!running.IsCompleted)
+                return false; // Its files are changing.
+            mirrored.Refreshing = null;
+            if (running.Exception is { } failure)
+            {
+                mirrored.Ready = false;
+                if (!mirrored.Failing)
+                    LogReplicaFollowFailed(_logger, shard, failure.GetBaseException().Message);
+                mirrored.Failing = true;
+            }
+            else
+            {
+                mirrored.Failing = false;
+            }
+        }
+
+        if ((!mirrored.Ready || follower.Ceiling > mirrored.Mirror.HeadLsn)
+            && (mirrored.Started == 0 || _time.GetElapsedTime(mirrored.Started) >= ReplicaRefreshInterval))
+        {
+            mirrored.Started = _time.GetTimestamp();
+            mirrored.Refreshing = Task.Run(() =>
+            {
+                mirrored.Ready = mirrored.Mirror.Refresh();
+            });
+            return false;
+        }
+
+        return mirrored.Ready;
+    }
+
+    /// <summary>
+    /// Takes this node's replica of a shard about to be opened, when it follows a copy: the copy goes
+    /// to the storage's open, which may keep it, so it must stop changing first. A replica of a
+    /// directory is taken later, by <see cref="TakeReplica"/>, once the open has fenced the owner.
+    /// </summary>
+    private (LogFollower? Follower, IShardMirror? Mirror) TakeMirroredReplica(ShardKey shard)
+    {
+        LogFollower? follower;
+        MirroredReplica? mirrored;
+        lock (_followersLock)
+        {
+            if (!_followers.TryGetValue(shard.Value, out follower) || !_mirrors.Remove(follower, out mirrored))
+                return (null, null);
+            _followers.Remove(shard.Value);
+        }
+
+        Task? refreshing;
+        lock (follower)
+        {
+            refreshing = mirrored.Refreshing;
+        }
+
+        try
+        {
+            refreshing?.Wait();
+        }
+        catch (AggregateException exception)
+        {
+            LogReplicaFollowFailed(_logger, shard.Value, exception.GetBaseException().Message);
+        }
+
+        return (follower, mirrored.Mirror);
     }
 
     /// <summary>
@@ -333,6 +522,11 @@ internal sealed partial class ShardNodeRuntime : IDisposable
                 return null;
         }
 
+        return ReleaseReplica(shard, follower);
+    }
+
+    private WarmStart? ReleaseReplica(ShardKey shard, LogFollower follower)
+    {
         // The poll loop may hold it mid-poll; the lock waits that out, and the loop skips a
         // disposed follower afterwards.
         lock (follower)
@@ -369,16 +563,29 @@ internal sealed partial class ShardNodeRuntime : IDisposable
     {
         while (!_stopped.IsCancellationRequested)
         {
-            List<(ulong Shard, LogFollower Follower)> followers;
+            List<(ulong Shard, LogFollower Follower, MirroredReplica? Mirrored)> followers;
             lock (_followersLock)
             {
-                followers = [.. _followers.Select(static pair => (pair.Key, pair.Value))];
+                followers = [.. _followers.Select(pair => (pair.Key, pair.Value, _mirrors.GetValueOrDefault(pair.Value)))];
             }
 
-            foreach (var (shard, follower) in followers)
+            foreach (var (shard, follower, mirrored) in followers)
             {
                 lock (follower)
                 {
+                    // Taken or stopped since the list was read: its copy is someone else's now.
+                    if (mirrored is not null)
+                    {
+                        lock (_followersLock)
+                        {
+                            if (!_mirrors.ContainsKey(follower))
+                                continue;
+                        }
+
+                        if (!AdvanceMirror(shard, follower, mirrored))
+                            continue;
+                    }
+
                     try
                     {
                         follower.Poll();
@@ -448,6 +655,8 @@ internal sealed partial class ShardNodeRuntime : IDisposable
         if (string.IsNullOrEmpty(cluster.HubAddress))
             throw new InvalidOperationException("Cluster:Role is Shard but Cluster:HubAddress is empty.");
 
+        _shardStorage = ResolveShardStorage(cluster);
+
         // The node-local DI engine holds only Local tables; everything else has a home elsewhere.
         var engine = _services.GetRequiredService<MelangeEngine>();
         engine.SetTableAccessGuard(PlacementGuards.NodeLocalAccess(cluster.NodeName));
@@ -480,6 +689,27 @@ internal sealed partial class ShardNodeRuntime : IDisposable
             {
                 return;
             }
+            catch (ShardStorageRefusedException refused)
+            {
+                // Once per reason, then quietly and seldom until one side has been put right.
+                if (RefusedShardStorage != refused.Message)
+                    LogHubShardStorageRefused(_logger, NodeName, refused.Message);
+                RefusedShardStorage = refused.Message;
+                try
+                {
+                    await Task.Delay(RefusedShardStorageRetry, ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+            }
+            catch (ShardStorageUnreadException unread)
+            {
+                if (!_shardStorageIdFailed)
+                    LogShardStorageIdentityUnread(_logger, NodeName, unread.Message);
+                _shardStorageIdFailed = true;
+            }
             catch (HubLinkRefusedException refused)
             {
                 // Retrying would make it worse: a hub from before 0.5.0 registers this node at
@@ -505,9 +735,16 @@ internal sealed partial class ShardNodeRuntime : IDisposable
         }
     }
 
+    /// <summary>How long a node the hub refused for its shard storage waits before asking again.</summary>
+    private static readonly TimeSpan RefusedShardStorageRetry = TimeSpan.FromSeconds(5);
+
     private async Task ConnectAndServeAsync(CancellationToken ct)
     {
         var cluster = Cluster;
+        var storageKind = cluster.ShardStorage.ToString();
+
+        // Before connecting, so that a slow read does not hold a link open unauthenticated.
+        var storageId = ShardStorageIdentity();
         var parts = cluster.HubAddress.Split(':');
         var client = new TcpClient();
         await client.ConnectAsync(parts[0], int.Parse(parts[1], System.Globalization.CultureInfo.InvariantCulture), ct)
@@ -531,7 +768,9 @@ internal sealed partial class ShardNodeRuntime : IDisposable
                 nodeNonce,
                 LinkProof.Compute(cluster.Secret, hubNonce, cluster.NodeName),
                 LinkCodec.BinaryFormat,
-                OriginatorInventory()), ct).ConfigureAwait(false);
+                OriginatorInventory(),
+                storageKind,
+                storageId), ct).ConfigureAwait(false);
             var auth = reply!.Value.Read<AuthReply>()!;
             if (!LinkProof.Verify(cluster.Secret, nodeNonce, "hub", auth.Proof))
                 throw new InvalidOperationException("The hub failed to prove possession of the cluster secret.");
@@ -546,6 +785,22 @@ internal sealed partial class ShardNodeRuntime : IDisposable
                     "This node stops connecting until it is restarted.");
             }
 
+            if (auth.Refusal is { } refusal)
+                throw new ShardStorageRefusedException(refusal);
+
+            // A hub from before the setting checks nothing and registers this node all the same; it
+            // keeps shards in a filesystem, and would back up none kept anywhere else.
+            var hubStorage = auth.ShardStorage ?? nameof(ShardStorageKind.FileSystem);
+            if (hubStorage != storageKind)
+            {
+                throw new HubLinkRefusedException(
+                    $"This node keeps its shards with Cluster:ShardStorage = {storageKind}, and the hub at {cluster.HubAddress} " +
+                    $"with {hubStorage}" + (auth.ShardStorage is null ? " (it says none: it is from before the setting)" : "") +
+                    ". The setting must be the same on every node of a cluster, the hub included. This node stops connecting " +
+                    "until it is restarted.");
+            }
+
+            RefusedShardStorage = null;
             link.SendsBinary = true;
 
             _link = link;
@@ -576,7 +831,7 @@ internal sealed partial class ShardNodeRuntime : IDisposable
                     continue;
                 var loads = CollectLoads();
                 var sent = _time.GetTimestamp();
-                var beat = await link.RequestAsync("heartbeat", new HeartbeatRequest(loads, StaleTermReports(), TakeOriginatorReports()), ct).ConfigureAwait(false);
+                var beat = await link.RequestAsync("heartbeat", new HeartbeatRequest(loads, StaleTermReports(), TakeOriginatorReports(), TakeUnreachableStorage()), ct).ConfigureAwait(false);
                 RenewLease(sent);
                 var beatReply = beat!.Value.Read<HeartbeatReply>()!;
                 ApplyAssignments(beatReply.Assignments);
@@ -735,12 +990,12 @@ internal sealed partial class ShardNodeRuntime : IDisposable
 
             _shards.Clear();
             _replicaSubscribedFrom = ulong.MaxValue;
+            CloseLaterLocked(parked);
         }
 
         Metrics.LeaseLapsed();
         _leaseLapses.Add(1, new KeyValuePair<string, object?>("node", NodeName));
-        foreach (var runtime in parked)
-            runtime.Dispose();
+        CloseNow(parked);
         if (parked.Count > 0)
             LogShardsParked(_logger, NodeName, parked.Count);
     }
@@ -814,6 +1069,14 @@ internal sealed partial class ShardNodeRuntime : IDisposable
                     reopenNextBeat.Add(shard);
                     shardSetChanged = true;
                     LogShardEngineFailed(_logger, shard.Value, NodeName, failure.Message);
+
+                    // Reopening here would fail the same way while the storage cannot be reached
+                    // from this node; another node may reach it.
+                    if (ShardStorage.Kind != ShardStorageKind.FileSystem && IsStorageUnreachable(failure))
+                    {
+                        ReportUnreachableLocked(shard, failure);
+                    }
+
                     continue;
                 }
 
@@ -884,10 +1147,122 @@ internal sealed partial class ShardNodeRuntime : IDisposable
             // A shard-set change moves the replication low-water mark; force a re-subscribe.
             if (shardSetChanged)
                 _replicaSubscribedFrom = ulong.MaxValue;
+            CloseLaterLocked(closed);
         }
 
-        foreach (var runtime in closed)
+        CloseNow(closed);
+    }
+
+    /// <summary>
+    /// Closes runtimes already out of the shard set, when the shard storage is not a filesystem: each
+    /// on a task of its own, side by side, remembered so that a reopen waits for it. Caller holds
+    /// <see cref="_shardsLock"/>. Nothing for a filesystem, whose closes are <see cref="CloseNow"/>'s.
+    /// </summary>
+    private void CloseLaterLocked(List<ShardRuntime> runtimes)
+    {
+        if (ShardStorage.Kind == ShardStorageKind.FileSystem)
+            return;
+        foreach (var runtime in runtimes)
+        {
+            var shard = runtime.Shard;
+            var before = _closing.GetValueOrDefault(shard) ?? Task.CompletedTask;
+            _closing[shard] = Task.WhenAll(before, Task.Run(() =>
+            {
+                try
+                {
+                    runtime.Dispose();
+                }
+                catch (Exception exception)
+                {
+                    LogShardCloseFailed(_logger, shard.Value, NodeName, exception.Message);
+                }
+            }));
+        }
+    }
+
+    /// <summary>A filesystem shard's close: here and now, outside the shard-set lock.</summary>
+    private void CloseNow(List<ShardRuntime> runtimes)
+    {
+        if (ShardStorage.Kind != ShardStorageKind.FileSystem)
+            return;
+        foreach (var runtime in runtimes)
             runtime.Dispose();
+    }
+
+    private void ReportUnreachableLocked(ShardKey shard, Exception failure)
+    {
+        _unreachableStorage.Add(shard.Value);
+        _storageOutages[shard] = _time.GetTimestamp();
+        LogShardStorageUnreachable(_logger, shard.Value, NodeName, failure.Message);
+    }
+
+    /// <summary>
+    /// The <c>melange-log</c> health of this node's shard logs, with shard storage that is not a
+    /// filesystem: unhealthy while a shard assigned here is not served because its log or storage
+    /// failed, degraded for a while after shards were handed back.
+    /// </summary>
+    (bool Unhealthy, string Description)? IShardLogHealth.Check()
+    {
+        if (_shardStorage is null or { Kind: ShardStorageKind.FileSystem })
+            return null;
+        var memory = TimeSpan.FromMilliseconds(Math.Max(30_000, 6L * Math.Max(1, _leaseTimeoutMs)));
+        lock (_shardsLock)
+        {
+            var unserved = _shards
+                .Where(static pair => pair.Value.Engine.LogFailure is not null || pair.Value.Engine.ProjectionFailure is not null)
+                .Select(static pair => pair.Key)
+                .ToList();
+            var recent = new List<ShardKey>();
+            foreach (var (shard, at) in _storageOutages.ToList())
+            {
+                if (!_shards.ContainsKey(shard) && _assigned.ContainsKey(shard))
+                    unserved.Add(shard);
+                else if (_time.GetElapsedTime(at) <= memory)
+                    recent.Add(shard);
+                else
+                    _storageOutages.Remove(shard);
+            }
+
+            if (unserved.Count > 0)
+            {
+                return (true, $"Shard(s) {string.Join(", ", unserved.Order().Select(static s => s.Value))} assigned to this node " +
+                    "are not served: their commit logs failed, or this node cannot reach their storage (EventIds 1018, 1777).");
+            }
+
+            return recent.Count == 0
+                ? null
+                : (false, $"This node could not reach the storage of shard(s) {string.Join(", ", recent.Order().Select(static s => s.Value))} " +
+                    "lately and handed them back (EventId 1777).");
+        }
+    }
+
+    /// <summary>Whether a failure is the shard storage not being reached, rather than another owner or damage.</summary>
+    private static bool IsStorageUnreachable(Exception exception)
+    {
+        for (Exception? current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is ShardStorageUnavailableException)
+                return true;
+            if (current is ShardStorageFencedException or StaleTermException)
+                return false;
+            if (current is AggregateException aggregate)
+                return aggregate.InnerExceptions.Any(IsStorageUnreachable);
+        }
+
+        return false;
+    }
+
+    /// <summary>The unreachable-storage reports for the next heartbeat, or null when there are none; taking them clears them.</summary>
+    private ulong[]? TakeUnreachableStorage()
+    {
+        lock (_shardsLock)
+        {
+            if (_unreachableStorage.Count == 0)
+                return null;
+            ulong[] shards = [.. _unreachableStorage];
+            _unreachableStorage.Clear();
+            return shards;
+        }
     }
 
     /// <summary>The stale-term reports for the next heartbeat, or null when there are none.</summary>
@@ -913,20 +1288,26 @@ internal sealed partial class ShardNodeRuntime : IDisposable
     }
 
     /// <summary>
-    /// Every originator recorded under <c>Cluster:ShardDataPath</c>, for the registration (#335).
-    /// A scan that fails is logged and skipped: registering matters more, and each shard's own open
-    /// still refuses a disagreeing record and reports it.
+    /// Every originator the shard storage's shards record, for the registration (#335): all of
+    /// them, not only those of shards this node has opened. A read that fails is logged and
+    /// skipped: registering matters more, and each shard's own open still refuses a disagreeing
+    /// record, or an originator another shard records, and reports it.
     /// </summary>
     private RecordedOriginatorDto[]? OriginatorInventory()
     {
         try
         {
-            var recorded = ShardOriginators.Inventory(Cluster.ShardDataPath);
+            var recorded = ShardOriginators.Inventory(ShardStorage);
             return recorded.Count == 0 ? null : [.. recorded.Select(RecordedOriginatorDto.From)];
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
+            || ShardStorage.Kind != ShardStorageKind.FileSystem)
         {
-            LogOriginatorInventoryFailed(_logger, NodeName, Cluster.ShardDataPath, exception.Message);
+            // A remote storage fails in ways of its own, such as refused credentials.
+            var where = ShardStorage.Kind == ShardStorageKind.FileSystem
+                ? Cluster.ShardDataPath
+                : $"Cluster:ShardStorage = {ShardStorage.Kind}";
+            LogOriginatorInventoryFailed(_logger, NodeName, where, exception.Message);
             return null;
         }
     }
@@ -963,6 +1344,9 @@ internal sealed partial class ShardNodeRuntime : IDisposable
     private void OpenShard(ShardKey shard)
     {
         ShardRuntime? runtime = null;
+        IShardStore? unowned = null;
+        LogFollower? replica = null;
+        IShardMirror? mirror = null;
         try
         {
             ShardAssignment assignment;
@@ -972,19 +1356,41 @@ internal sealed partial class ShardNodeRuntime : IDisposable
                     return;
             }
 
+            // This node's own close of the shard, if one is still under way.
+            Task? closing;
+            lock (_shardsLock)
+            {
+                _closing.Remove(shard, out closing);
+            }
+
+            closing?.Wait();
+
             BeforeOpen?.Invoke(shard);
             var started = _time.GetTimestamp();
-            var directory = Path.Combine(Cluster.ShardDataPath, $"shard-{shard.Value}");
-            Directory.CreateDirectory(directory);
+
+            // A replica that follows a copy hands the copy to the open (phase 39).
+            (replica, mirror) = TakeMirroredReplica(shard);
+
+            // The storage fences previous owners and hands over the shard's directory.
+            var store = ShardStorage.Open(new ShardStoreRequest
+            {
+                Shard = shard.Value,
+                Term = assignment.FencingToken,
+                Options = _options.CurrentValue,
+                LoggerFactory = _loggerFactory,
+                Mirror = mirror,
+            });
+            unowned = store;
 
             // Before the engine opens: a shard mints only under the originator its own directory
             // records, never one the hub re-minted after forgetting it (#335).
-            ShardOriginators.Claim(Cluster.ShardDataPath, shard, assignment.Originator);
+            ShardOriginators.Claim(ShardStorage, store.Directory, shard, assignment.Originator, store.PublishFile);
+            unowned = null; // The engine takes the store, and disposes it if it fails to open.
             runtime = new ShardRuntime(
                 shard,
                 assignment.FencingToken,
                 assignment.Originator,
-                directory,
+                store,
                 Path.Combine(LocalScratch, $"shard-{shard.Value}"),
                 NodeName,
                 _services.GetRequiredService<SchemaRegistry>(),
@@ -996,7 +1402,7 @@ internal sealed partial class ShardNodeRuntime : IDisposable
                 _time,
                 _authenticator,
                 _sessions,
-                () => TakeReplica(shard));
+                () => replica is { } taken ? ReleaseReplica(shard, taken) : TakeReplica(shard));
             CatchUpReplicated(shard, runtime);
             var openMs = _time.GetElapsedTime(started).TotalMilliseconds;
 
@@ -1037,6 +1443,15 @@ internal sealed partial class ShardNodeRuntime : IDisposable
                 }
             }
 
+            if (_shardStorage is { Kind: not ShardStorageKind.FileSystem } && IsStorageUnreachable(exception))
+            {
+                lock (_shardsLock)
+                {
+                    if (_assigned.ContainsKey(shard))
+                        ReportUnreachableLocked(shard, exception);
+                }
+            }
+
             if (FindStaleTerm(exception) is { } stale)
             {
                 lock (_shardsLock)
@@ -1049,12 +1464,51 @@ internal sealed partial class ShardNodeRuntime : IDisposable
         finally
         {
             runtime?.Dispose();
+            unowned?.Dispose();
+            replica?.Dispose(); // Nothing to do once its projection has been handed over.
+            mirror?.Dispose(); // Keeps what the store took.
             lock (_shardsLock)
             {
                 _opening.Remove(shard);
             }
         }
     }
+
+    /// <summary>Where this node's shards live, per <c>Cluster:ShardStorage</c>; set by <see cref="Start"/>.</summary>
+    private IShardStorage ShardStorage => _shardStorage ?? throw new InvalidOperationException("The node has not started.");
+
+    private IShardStorage? _shardStorage;
+
+    /// <summary>
+    /// <c>Cluster:ShardStorage</c>: the filesystem is built in; anything else is selected by its
+    /// package's registration, and asking for one that is not registered fails here rather than
+    /// running on the filesystem.
+    /// </summary>
+    private IShardStorage ResolveShardStorage(ClusterOptions cluster)
+    {
+        if (cluster.ShardStorage == ShardStorageKind.FileSystem)
+            return new FileSystemShardStorage(cluster.ShardDataPath);
+
+        var log = _options.CurrentValue.CommitLog;
+        if (log.FsyncPolicy == FsyncPolicy.OsBuffered || !log.GroupCommit)
+        {
+            throw new InvalidOperationException(
+                $"Cluster:ShardStorage is {cluster.ShardStorage}, which needs CommitLog:FsyncPolicy OnCommit or Interval " +
+                $"and CommitLog:GroupCommit true; they are {log.FsyncPolicy} and {log.GroupCommit}.");
+        }
+
+        var storage = _services.GetServices<IShardStorage>().FirstOrDefault(s => s.Kind == cluster.ShardStorage)
+            ?? throw new InvalidOperationException(
+                $"Cluster:ShardStorage is {cluster.ShardStorage} but no shard storage for it is registered. Reference " +
+                "the storage package (MelangeDB.Storage.AzureBlob) and register it on the builder " +
+                "(UseAzureBlobShardStorage()), or set Cluster:ShardStorage to FileSystem.");
+        LogShardStorageBeta(_logger, NodeName, cluster.ShardStorage);
+        return storage;
+    }
+
+    [LoggerMessage(EventId = 1776, EventName = "ShardStorageBeta", Level = LogLevel.Warning,
+        Message = "Node '{NodeName}' keeps its shards in Cluster:ShardStorage = {ShardStorage}, which is a beta feature in this release.")]
+    private static partial void LogShardStorageBeta(ILogger logger, string nodeName, ShardStorageKind shardStorage);
 
     /// <summary>
     /// Brings an opened, not yet published shard's Replicated tables up to the hub's head before
@@ -1099,7 +1553,7 @@ internal sealed partial class ShardNodeRuntime : IDisposable
             // since the last one that carried a Replicated op.
             var next = Math.Max(applied, reply.ScannedTo);
             if (next > cursor)
-                WriteReplicaCursor(runtime.Directory, next);
+                WriteReplicaCursor(runtime, next);
             if (next >= target)
                 break;
             if (next == cursor)
@@ -1141,6 +1595,8 @@ internal sealed partial class ShardNodeRuntime : IDisposable
     private void PublishLocked(ShardKey shard, ShardRuntime runtime)
     {
         _shards[shard] = runtime;
+        _storageOutages.Remove(shard);
+        _unreachableStorage.Remove(shard.Value); // Open now: nothing to ask the hub for.
         var forwarder = new EventForwarder(
             runtime.Engine,
             shard.Value,
@@ -1233,8 +1689,20 @@ internal sealed partial class ShardNodeRuntime : IDisposable
             _replicaSubscribedFrom = ulong.MaxValue;
         }
 
-        runtime.Engine.TakeSnapshot();
-        var head = runtime.Engine.Log.HeadLsn;
+        ulong head;
+        try
+        {
+            runtime.Engine.TakeSnapshot();
+            head = runtime.Engine.Log.HeadLsn;
+        }
+        catch (Exception) when (ShardStorage.Kind != ShardStorageKind.FileSystem)
+        {
+            // The snapshot could not be stored. The drain fails, and the shard, already out of the
+            // shard set, must not stay open: it reopens when the hub abandons the drain.
+            runtime.Dispose();
+            throw;
+        }
+
         runtime.Dispose();
         LogShardQuiesced(_logger, shard.Value, NodeName, head);
         return new ShardDrainReply(head);
@@ -1392,7 +1860,7 @@ internal sealed partial class ShardNodeRuntime : IDisposable
 
             // Closed but not destroyed, and marked so this node's own heartbeat cannot reopen it
             // while the hub retires the membership row. Everything up to here is undoable.
-            _reaping[shard] = (_time.GetUtcNow(), directory);
+            _reaping[shard] = (_time.GetUtcNow(), directory, reap.FencingToken);
         }
 
         LogShardSealedForReap(_logger, shard.Value, NodeName, directory);
@@ -1412,6 +1880,17 @@ internal sealed partial class ShardNodeRuntime : IDisposable
     /// </summary>
     private bool ShipEvents(EventForwarder forwarder, ShardRuntime runtime, TimeSpan within)
     {
+        // A shipped log holds what is forwarded to what the storage has, which under
+        // FsyncPolicy = Interval may be a whole interval behind: ship it now.
+        try
+        {
+            runtime.Engine.ShipThrough(runtime.Engine.Log.HeadLsn);
+        }
+        catch (InvalidOperationException)
+        {
+            return false; // The log can ship nothing more.
+        }
+
         forwarder.Kick();
         var deadline = _time.GetUtcNow() + within;
         while (forwarder.Cursor < runtime.Engine.Log.DurableLsn && _time.GetUtcNow() < deadline)
@@ -1437,6 +1916,7 @@ internal sealed partial class ShardNodeRuntime : IDisposable
     {
         var shard = new ShardKey(request.Shard);
         string directory;
+        var term = request.FencingToken;
         lock (_shardsLock)
         {
             if (_shards.ContainsKey(shard))
@@ -1449,13 +1929,20 @@ internal sealed partial class ShardNodeRuntime : IDisposable
 
             // The path is derived, not remembered, so a node that restarted between the two halves
             // still finishes the job rather than reporting success over a directory it left behind.
-            directory = _reaping.TryGetValue(shard, out var pending)
-                ? pending.Directory
-                : Path.Combine(Cluster.ShardDataPath, $"shard-{shard.Value}");
+            directory = Path.Combine(Cluster.ShardDataPath, $"shard-{shard.Value}");
+            if (_reaping.TryGetValue(shard, out var pending))
+            {
+                // A filesystem shard's directory as it was open; any other storage's working copies
+                // are all in the shard's folder.
+                if (ShardStorage.Kind == ShardStorageKind.FileSystem)
+                    directory = pending.Directory;
+                if (term == 0)
+                    term = pending.Term;
+            }
 
             // Re-marked with a fresh timestamp: the delete runs outside the lock, and an assignment
             // arriving mid-delete must not open an engine over a directory being emptied.
-            _reaping[shard] = (_time.GetUtcNow(), directory);
+            _reaping[shard] = (_time.GetUtcNow(), directory, term);
         }
 
         try
@@ -1463,12 +1950,33 @@ internal sealed partial class ShardNodeRuntime : IDisposable
             // Outside the lock: a slow delete must not hold every other shard on this node still.
             // The originator record goes first: a delete interrupted after it leaves a directory
             // that can never hand the retired originator back to the hub as a record (#335).
-            if (Directory.Exists(directory))
+            if (ShardStorage.Kind == ShardStorageKind.FileSystem)
             {
-                var record = Path.Combine(directory, "log", OriginatorRecord.FileName);
-                if (File.Exists(record))
-                    File.Delete(record);
-                Directory.Delete(directory, recursive: true);
+                if (Directory.Exists(directory))
+                {
+                    var record = Path.Combine(directory, "log", OriginatorRecord.FileName);
+                    if (File.Exists(record))
+                        File.Delete(record);
+                    Directory.Delete(directory, recursive: true);
+                }
+            }
+            else
+            {
+                if (term == 0)
+                {
+                    return new ShardReapReply(
+                        false, $"'{NodeName}' does not know the term {shard} was reaped under, so it deletes nothing.");
+                }
+
+                if (!ShardStorage.Delete(shard.Value, term))
+                {
+                    return new ShardReapReply(
+                        false, $"{shard} has been opened under a term above {term} since it was reaped; nothing was removed.");
+                }
+
+                // The working copies are copies of what has just gone. Only a folder the storage made.
+                if (File.Exists(Path.Combine(directory, ShardStoreRequest.WorkingCopyMarker)))
+                    Directory.Delete(directory, recursive: true);
             }
         }
         finally
@@ -1528,8 +2036,12 @@ internal sealed partial class ShardNodeRuntime : IDisposable
         return 0;
     }
 
-    private static void WriteReplicaCursor(string shardDirectory, ulong lsn) =>
-        File.WriteAllText(Path.Combine(shardDirectory, "replica.cursor"), lsn.ToString(System.Globalization.CultureInfo.InvariantCulture));
+    private static void WriteReplicaCursor(ShardRuntime runtime, ulong lsn)
+    {
+        var path = Path.Combine(runtime.Directory, "replica.cursor");
+        File.WriteAllText(path, lsn.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        runtime.Engine.NotifyFileSaved(path);
+    }
 
     private Task<object?> HandleAsync(NodeLink link, string type, LinkBody? body, TaskCompletionSource<string> challenge)
     {
@@ -1798,7 +2310,7 @@ internal sealed partial class ShardNodeRuntime : IDisposable
                 continue;
             var applied = ApplyReplicaRecords(runtime, cursor, batch.Lsns, batch.Records);
             if (applied > cursor)
-                WriteReplicaCursor(runtime.Directory, applied);
+                WriteReplicaCursor(runtime, applied);
         }
     }
 
@@ -1872,7 +2384,7 @@ internal sealed partial class ShardNodeRuntime : IDisposable
         }
 
         runtime.Engine.ApplyInternal(ClusterRecordNames.Replica, ReplicaCaller, ops, reconcile: true);
-        WriteReplicaCursor(runtime.Directory, reset.Lsn);
+        WriteReplicaCursor(runtime, reset.Lsn);
     }
 
     private static readonly Identity ReplicaCaller = Identity.Hash("melange/replica");
@@ -2048,16 +2560,16 @@ internal sealed partial class ShardNodeRuntime : IDisposable
         // its thread, which then exits.
         _handoffScheduler.Dispose();
         _livenessMeter.Dispose();
+        List<(LogFollower Follower, MirroredReplica? Mirrored)> replicas;
         lock (_followersLock)
         {
-            foreach (var follower in _followers.Values)
-            {
-                lock (follower)
-                    follower.Dispose();
-            }
-
+            replicas = [.. _followers.Values.Select(follower => (follower, _mirrors.GetValueOrDefault(follower)))];
             _followers.Clear();
+            _mirrors.Clear();
         }
+
+        foreach (var (follower, mirrored) in replicas)
+            StopReplica(follower, mirrored);
 
         // An open in flight holds the shard's log and store; let it finish and close itself (it
         // sees the stop and abandons) rather than leave those handles to a node that no longer
@@ -2071,6 +2583,7 @@ internal sealed partial class ShardNodeRuntime : IDisposable
 
         if (opening.Length > 0)
             Task.WaitAll(opening, TimeSpan.FromSeconds(30));
+        Task[] closing;
         lock (_shardsLock)
         {
             foreach (var forwarder in _forwarders.Values)
@@ -2082,10 +2595,23 @@ internal sealed partial class ShardNodeRuntime : IDisposable
             foreach (var monitor in _boundaryMonitors.Values)
                 monitor.Dispose();
             _boundaryMonitors.Clear();
-            foreach (var runtime in _shards.Values)
-                runtime.Dispose();
+            if (_shardStorage is null or { Kind: ShardStorageKind.FileSystem })
+            {
+                foreach (var runtime in _shards.Values)
+                    runtime.Dispose();
+            }
+            else
+            {
+                CloseLaterLocked([.. _shards.Values]);
+            }
+
             _shards.Clear();
+            closing = [.. _closing.Values];
         }
+
+        // Side by side, and bounded: with the storage out, each waits out its deadline.
+        if (closing.Length > 0)
+            Task.WaitAll(closing, TimeSpan.FromSeconds(30));
     }
 
     [LoggerMessage(EventId = 1707, EventName = "ShardOpened", Level = LogLevel.Information,
@@ -2111,6 +2637,22 @@ internal sealed partial class ShardNodeRuntime : IDisposable
     [LoggerMessage(EventId = 1769, EventName = "OriginatorInventoryFailed", Level = LogLevel.Warning,
         Message = "Node '{NodeName}' could not read the originator records under '{ShardDataPath}' ({Reason}); it registers without them, and each shard's open still checks its own record.")]
     private static partial void LogOriginatorInventoryFailed(ILogger logger, string nodeName, string shardDataPath, string reason);
+
+    [LoggerMessage(EventId = 1783, EventName = "HubShardStorageRefused", Level = LogLevel.Error,
+        Message = "The hub refused node '{NodeName}' for its shard storage: {Refusal} The node serves nothing until it is accepted, and asks again meanwhile.")]
+    private static partial void LogHubShardStorageRefused(ILogger logger, string nodeName, string refusal);
+
+    [LoggerMessage(EventId = 1784, EventName = "ShardStorageIdentityUnread", Level = LogLevel.Warning,
+        Message = "Node '{NodeName}' cannot read the identity of its shard storage ({Reason}); it does not register with the hub until it can.")]
+    private static partial void LogShardStorageIdentityUnread(ILogger logger, string nodeName, string reason);
+
+    [LoggerMessage(EventId = 1777, EventName = "ShardStorageUnreachable", Level = LogLevel.Warning,
+        Message = "Node '{NodeName}' cannot reach the shard storage for shard {Shard} ({Reason}); it has closed it and asks the hub to give it to another node.")]
+    private static partial void LogShardStorageUnreachable(ILogger logger, ulong shard, string nodeName, string reason);
+
+    [LoggerMessage(EventId = 1780, EventName = "ShardCloseFailed", Level = LogLevel.Warning,
+        Message = "Closing shard {Shard} on node '{NodeName}' failed ({Reason}); its next open takes it from the shard storage whatever was left here.")]
+    private static partial void LogShardCloseFailed(ILogger logger, ulong shard, string nodeName, string reason);
 
     [LoggerMessage(EventId = 1753, EventName = "ShardOpenFailed", Level = LogLevel.Warning,
         Message = "Shard {Shard} could not be opened on node '{NodeName}' ({Reason}); the next heartbeat retries. The hub link and this node's other shards are unaffected.")]

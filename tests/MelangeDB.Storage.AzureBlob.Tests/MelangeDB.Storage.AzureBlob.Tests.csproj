@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <EmitCompilerGeneratedFiles>true</EmitCompilerGeneratedFiles>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\MelangeDB.Core\MelangeDB.Core.csproj" />
+    <ProjectReference Include="..\..\src\MelangeDB.Storage.AzureBlob\MelangeDB.Storage.AzureBlob.csproj" />
+    <ProjectReference Include="..\..\src\MelangeDB.CodeGen\MelangeDB.CodeGen.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <!-- Azurite in a container, one per collection; tests isolate by a container name per test.
+         When Docker is unavailable the Azure tests self-skip with the reason, and CI requires zero
+         skips. The filesystem half of the storage suite needs no Docker. -->
+    <PackageReference Include="Testcontainers.Azurite" Version="4.14.0" />
+    <PackageReference Include="xunit.v3" Version="3.0.0" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.0" />
+  </ItemGroup>
+
+</Project>

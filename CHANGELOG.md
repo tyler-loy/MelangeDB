@@ -78,6 +78,60 @@ runs all of them against this release.
 
 ### Added
 
+- **Beta: cluster shard storage on Azure Blob** (road-to-0.6 phase 39,
+  [plan](docs/road-to-0.6/plan-phase-39.md), [docs](docs/CLUSTERING.md#shards-on-azure-blob-storage-beta)).
+  A cluster no longer needs a filesystem every shard node reaches: with
+  `Cluster:ShardStorage = AzureBlob` a shard's commit log, snapshot and sidecars live in a storage
+  account, the account refuses a stale owner, and each node needs only local disk.
+  - **It is beta.** It was built against Azurite, the emulator, and its tests passed once against a
+    real Standard and a real Premium account, from a VM in their region with a managed identity. A
+    shard node logs EventId 1776 at startup saying so. Appends took 5 to 6 ms typically; a cold
+    takeover is mostly the download of the shard (about 3 s for 294 MiB), so give
+    `Cluster:ShardDataPath` a disk fast enough for it, and warm replicas avoid it on failover
+    ([figures](docs/LOAD-TESTING.md#the-window-with-shards-on-azure-blob-storage)). Throttling and
+    the `MinAppendIntervalMs` default under steady load have not been measured.
+  - **To use it:** add the new package `MelangeDB.Storage.AzureBlob`, call
+    `UseAzureBlobShardStorage()` on every shard node and on the hub (the hub needs it for backups),
+    and set `Cluster:ShardStorage = AzureBlob` with `Cluster:AzureBlob:ServiceUri` (managed identity)
+    or `Cluster:AzureBlob:ConnectionString`, the same on every node. `Cluster:ShardDataPath` becomes a
+    node-local working directory and **must not** be shared.
+  - **Settings** ([CONFIGURATION.md](docs/CONFIGURATION.md)): `Cluster:ShardStorage`
+    (`FileSystem`, the default, or `AzureBlob`), `Cluster:AzureBlob:ServiceUri`, `ConnectionString`,
+    `Container`, `Prefix` and `MinAppendIntervalMs` (default 50).
+  - **`IShardStorage`** and its companion types in `MelangeDB.Core` are public so that a driver can
+    live in its own package, and are **unstable before 1.0**: they change in any release.
+  - **What durability means there.** Under `CommitLog:FsyncPolicy = OnCommit` a commit waits for the
+    account to accept it. **Under `Interval`, commits not yet appended are lost even on a mere process
+    crash**, which on local disk loses nothing: a restarted node trusts only the account.
+    `OsBuffered` and `CommitLog:GroupCommit = false` are refused at startup.
+  - **Every node must keep its shards in the same place, and the cluster enforces it.** A node states
+    `Cluster:ShardStorage` as it registers, with `AzureBlob` also an identity the storage keeps in
+    `{Prefix}/cluster.id` (not a secret), and a hub refuses a mismatch before registering the node,
+    saying why on both sides, and refuses its online backup while the node asks. A node or hub from
+    before the setting states none, which means `FileSystem`: **a 0.5 filesystem cluster upgrades as
+    before, in either order**, and no 0.5 node or hub can be part of an `AzureBlob` cluster.
+  - **In a cluster:** failover, warm replicas (a copy on the replica's node, downloaded only when the
+    owner has stored more), reaping, the hub's online cluster backup, AutoInc originators checked
+    against every shard in the account, and a node that cannot reach a shard's storage handing it to
+    one that can.
+  - **What it costs:** every append is a billed write, an idle shard appends nothing, and a busy one at
+    most once per `MinAppendIntervalMs`. Replicas and backups add reads.
+  - **New EventIds:** `1018 ShardLogShipFailed`, `1019 ShardStorageTruncationFailed`,
+    `1776 ShardStorageBeta`, `1777 ShardStorageUnreachable`, `1778 ShardMovedOffStorageFailure`,
+    `1779 NoNodeForUnreachableShard`, `1780 ShardCloseFailed`, `1781 ShardStorageMoveFailed`,
+    `1782 NodeShardStorageRefused`, `1783 HubShardStorageRefused`, `1784 ShardStorageIdentityUnread`,
+    `1785 HubShardStorageUnread`, and from the driver `1901`–`1907`.
+  - **New metrics:** `melange.storage.append.duration`, `melange.storage.append.size`,
+    `melange.storage.retries`, `melange.storage.unavailable`. On a shard node with this storage,
+    `melange-log` also covers the shard engines.
+  - **Not supported yet:** putting a restored backup or an existing filesystem cluster into an account
+    (the CLI's pull and push are not built), the Aspire integration, other object stores, and the
+    hub's own log, which stays on its local disk. There is no automatic move between storage kinds and
+    no mixed cluster: every node has the same `Cluster:ShardStorage`.
+  - **The filesystem storage is the default and behaves as before.**
+  - **Load tool:** `failover --azure-blob` times failover by shard size, cold and warm
+    ([LOAD-TESTING.md](docs/LOAD-TESTING.md#the-window-with-shards-on-azure-blob-storage)).
+
 - **An Aspire integration, `MelangeDB.Aspire.Hosting`** (road-to-0.6 phase 38,
   [plan](docs/road-to-0.6/plan-phase-38.md), [docs](docs/ASPIRE.md)). A new package for an Aspire
   AppHost: `AddMelangeCluster(name)` adds a cluster with a generated secret parameter and a data

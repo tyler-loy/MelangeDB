@@ -138,6 +138,75 @@ public static class MelangeBackup
     }
 
     /// <summary>
+    /// <see cref="CreateClusterOnline(MelangeEngine, string, Stream)"/> for a cluster whose shards
+    /// live in <paramref name="shards"/> rather than in a filesystem the hub reaches (beta): the
+    /// hub's engine, then every shard the storage holds, each read while its owner keeps writing it.
+    /// The archive is the same, per-shard consistent and not globally consistent, and restores into
+    /// the same directories. A shard's capture holds what the storage held when it was read: commits
+    /// the owner has not yet stored (<c>CommitLog:FsyncPolicy = Interval</c>) are not in it.
+    /// </summary>
+    /// <param name="hubEngine">The hub's live engine.</param>
+    /// <param name="shards">The shard storage. Nothing in it is opened, fenced or changed.</param>
+    /// <param name="scratchDirectory">A local directory of the caller's own; one shard at a time is fetched into it, and removed once captured.</param>
+    /// <param name="destination">Where the archive is streamed.</param>
+    /// <param name="whileReading">Brackets each fetch from the storage, during which nothing reaches <paramref name="destination"/>.</param>
+    /// <exception cref="InvalidOperationException">A shard was removed while the backup ran.</exception>
+    public static BackupSummary CreateClusterOnline(
+        MelangeEngine hubEngine, IShardStorage shards, string scratchDirectory, Stream destination, Func<IDisposable>? whileReading = null)
+    {
+        ArgumentNullException.ThrowIfNull(hubEngine);
+        ArgumentNullException.ThrowIfNull(shards);
+        ArgumentException.ThrowIfNullOrEmpty(scratchDirectory);
+        ArgumentNullException.ThrowIfNull(destination);
+
+        // A shard that has published its epoch has opened at least once; one that has not holds
+        // nothing to restore. The manifest names them all before any is fetched.
+        List<(ulong Shard, string Key)> booted;
+        using (whileReading?.Invoke())
+        {
+            booted = shards.ReadPublishedFiles("log/" + FileCommitLog.EpochFileName)
+                .Select(static file => (file.Shard, Key: ArchiveFormat.ShardEngineKeyPrefix + file.Shard))
+                .OrderBy(static shard => shard.Key, StringComparer.Ordinal)
+                .ToList();
+        }
+
+        var writer = new ArchiveFrameWriter(destination);
+        writer.WriteHeader();
+        writer.WriteFrame(
+            ArchiveFrameType.Manifest,
+            System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new ArchiveManifest
+            {
+                CapturedAtUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                Engines = [ArchiveFormat.HubEngineKey, .. booted.Select(static shard => shard.Key)],
+            }));
+
+        var engines = new List<BackupEngineSummary>
+        {
+            OnlineEngineCapture.Capture(hubEngine, ArchiveFormat.HubEngineKey, writer),
+        };
+        foreach (var (shard, key) in booted)
+        {
+            IShardCopy? copy;
+            using (whileReading?.Invoke())
+            {
+                copy = shards.Read(shard, scratchDirectory);
+            }
+
+            using (copy)
+            {
+                if (copy is null)
+                    throw new InvalidOperationException($"Shard {shard} was removed while the backup ran; take the backup again.");
+                engines.Add(SharedStorageCapture.Capture(copy.Directory, key, writer));
+            }
+        }
+
+        writer.WriteFrame(
+            ArchiveFrameType.ArchiveEnd,
+            System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new ArchiveFooter { Engines = engines.Count }));
+        return new BackupSummary(engines, writer.BytesWritten);
+    }
+
+    /// <summary>
     /// Materializes data directories from <paramref name="archivePath"/> into an empty
     /// <paramref name="targetDirectory"/> — a rewind, for replacement, not cloning: a fresh epoch
     /// is always minted, so clients holding pre-restore resume cursors are refused resume and

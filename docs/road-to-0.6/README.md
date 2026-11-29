@@ -43,12 +43,13 @@ Each phase gets its own `plan-phase-NN.md` when it starts; until then this secti
 | | Phase | Status |
 | --- | --- | --- |
 | [32](plan-phase-32.md) | MelangeLog holds any key the codec can encode | **Built** 2026-11-28: any key up to the commit log's 65,535 bytes, on every engine; no short-key regression |
-| [33](plan-phase-33.md) | One paged engine: remove FASTER, and name the paged store for what it is | **In progress** 2026-11-28 |
+| [33](plan-phase-33.md) | One paged engine: remove FASTER, and name the paged store for what it is | **Built** 2026-11-28: FASTER removed; `MelangeDB.Storage.Paged`, `UsePagedHotStore()`, `HotStore:Engine = Paged` |
 | [34](plan-phase-34.md) | Keep the promises: finish the 0.4 deprecation, and retire the compatibility paths 0.6 no longer needs | **Built** 2026-11-28: out-of-contract subscription parameters refused, `StorageTier.Relational` deleted, protocol 2 and JSON-only node links refused with messages naming releases |
 | [35](plan-phase-35.md) | Rolling upgrades, tested | **Built** 2026-11-28: the suite runs 0.5.3 and the current build in one cluster, both orders; found one bug, fixed, with a 0.5.x Upgrading note |
 | [36](plan-phase-36.md) | Handoffs off the shared thread pool | **Built** 2026-11-28: saga mean 60–96 ms against 0.5.3's 197–282 ms in the game's shape at 1,200–1,600 players |
 | [37](plan-phase-37.md) | Smooth motion: conflation for position-like tables, and a client interpolation buffer | **Built** 2026-11-28: a quarter fewer rows per viewer for a conflated position table; at 1,600 players p50 1.1–1.7 s to 0.37–0.44 s |
 | [38](plan-phase-38.md) | An Aspire integration: a hub, shard nodes and Postgres from one AppHost, MelangeDB's telemetry in the dashboard | **Built** 2026-11-28: `MelangeDB.Aspire.Hosting` on Aspire 13.6.5, run mode only; a sample AppHost whose end-to-end test runs nightly and before publish |
+| [39](plan-phase-39.md) | Shard storage on Azure Blob (beta): a cluster with no shared filesystem | Building: steps 1 to 3 built (2026-11-29); CLI pull and push, Aspire and the rest of the docs remain |
 
 ### 32. MelangeLog holds any key the codec can encode
 

@@ -1,5 +1,10 @@
 # Shard storage on S3 or Azure Blob
 
+**Update (2026-11-28):** the Azure half is planned as
+[phase 39](../road-to-0.6/plan-phase-39.md), which supersedes the shape below for Azure: append
+blobs and sealing rather than one object per flush. Phase 30 did not build the storage interface
+this entry refers to; phase 39 designs it. **S3 is still undecided** and the shape below is its.
+
 **Shape:** a second driver behind the shard storage interface that
 [phase 30](../design/shard-ha.md) introduces. Shard logs, snapshots, and small metadata live in an
 object store rather than on a shared filesystem. `Cluster:ShardStorage` picks the driver; the

@@ -12,10 +12,13 @@ namespace MelangeDB.Cluster.Tests;
 /// </summary>
 public class ReplicaResubscribeTests
 {
+    /// <summary>Where this class's clusters keep their shards; overridden to run it on another storage.</summary>
+    private protected virtual IClusterStorage? Storage => null;
+
     [Fact]
     public async Task A_shard_kept_open_across_a_new_hub_link_still_receives_Replicated_writes()
     {
-        await using var cluster = await ClusterFixture.StartAsync(shardNodes: 1);
+        await using var cluster = await ClusterFixture.StartAsync(storage: Storage, shardNodes: 1);
         var owner = await cluster.EnsureShardOwnedAsync(60);
         cluster.HubReducers.Call("UpsertItemDef", ClusterFixture.Caller, 1L, "before");
         await ClusterFixture.WaitUntilAsync(

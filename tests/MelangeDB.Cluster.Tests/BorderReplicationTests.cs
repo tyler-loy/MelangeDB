@@ -10,6 +10,9 @@ namespace MelangeDB.Cluster.Tests;
 /// </summary>
 public class BorderReplicationTests
 {
+    /// <summary>Where this class's clusters keep their shards; overridden to run it on another storage.</summary>
+    private protected virtual IClusterStorage? Storage => null;
+
     private static readonly ulong BlockA = SpatialShardStrategy.ShardOfBlock(0, 0).Value; // Chunks x 0..3.
     private static readonly ulong BlockB = SpatialShardStrategy.ShardOfBlock(1, 0).Value; // Chunks x 4..7.
 
@@ -24,7 +27,7 @@ public class BorderReplicationTests
     public async Task Authoritative_row_counts_exclude_the_neighbours_rows_a_shard_only_borrows()
     {
         await using var cluster = await ClusterFixture.StartAsync(
-            shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 60_000, spatial: true);
+            storage: Storage, shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 60_000, spatial: true);
         var shardA = (await cluster.EnsureShardOwnedAsync(BlockA)).Runtime.TryGetShard(new ShardKey(BlockA))!;
         var shardB = (await cluster.EnsureShardOwnedAsync(BlockB)).Runtime.TryGetShard(new ShardKey(BlockB))!;
 
@@ -85,7 +88,7 @@ public class BorderReplicationTests
     public async Task A_band_landing_does_not_clamp_a_shard_that_owns_rows_down_to_empty()
     {
         await using var cluster = await ClusterFixture.StartAsync(
-            shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 60_000, spatial: true);
+            storage: Storage, shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 60_000, spatial: true);
         var shardA = (await cluster.EnsureShardOwnedAsync(BlockA)).Runtime.TryGetShard(new ShardKey(BlockA))!;
         var shardB = (await cluster.EnsureShardOwnedAsync(BlockB)).Runtime.TryGetShard(new ShardKey(BlockB))!;
 
@@ -128,7 +131,7 @@ public class BorderReplicationTests
     public async Task A_quiesced_shard_reports_its_drain_and_drops_out_of_the_narrowing()
     {
         await using var cluster = await ClusterFixture.StartAsync(
-            shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 60_000, spatial: true);
+            storage: Storage, shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 60_000, spatial: true);
         var owner = await cluster.EnsureShardOwnedAsync(BlockA);
 
         // An untouched shard: no critters, so nothing of its own to lose.
@@ -155,7 +158,7 @@ public class BorderReplicationTests
     public async Task Border_band_entities_are_visible_on_the_neighbouring_node_and_not_mutable_there()
     {
         await using var cluster = await ClusterFixture.StartAsync(
-            shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 60_000, spatial: true);
+            storage: Storage, shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 60_000, spatial: true);
         var shardA = (await cluster.EnsureShardOwnedAsync(BlockA)).Runtime.TryGetShard(new ShardKey(BlockA))!;
         var shardB = (await cluster.EnsureShardOwnedAsync(BlockB)).Runtime.TryGetShard(new ShardKey(BlockB))!;
 
@@ -184,7 +187,7 @@ public class BorderReplicationTests
     public async Task A_row_leaving_the_band_is_retracted_from_the_observer_and_a_delete_propagates()
     {
         await using var cluster = await ClusterFixture.StartAsync(
-            shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 60_000, spatial: true);
+            storage: Storage, shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 60_000, spatial: true);
         var shardA = (await cluster.EnsureShardOwnedAsync(BlockA)).Runtime.TryGetShard(new ShardKey(BlockA))!;
         var shardB = (await cluster.EnsureShardOwnedAsync(BlockB)).Runtime.TryGetShard(new ShardKey(BlockB))!;
 
@@ -215,7 +218,7 @@ public class BorderReplicationTests
     public async Task The_read_only_registry_survives_the_observers_own_snapshot_and_restart()
     {
         await using var cluster = await ClusterFixture.StartAsync(
-            shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 60_000, spatial: true);
+            storage: Storage, shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 60_000, spatial: true);
         var ownerA = await cluster.EnsureShardOwnedAsync(BlockA);
         var shardB = (await cluster.EnsureShardOwnedAsync(BlockB)).Runtime.TryGetShard(new ShardKey(BlockB))!;
         var shardA = ownerA.Runtime.TryGetShard(new ShardKey(BlockA))!;
@@ -247,7 +250,7 @@ public class BorderReplicationTests
     public async Task An_observer_whose_cursor_the_owner_truncated_past_is_reset_deletions_included()
     {
         await using var cluster = await ClusterFixture.StartAsync(
-            shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 60_000, spatial: true);
+            storage: Storage, shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 60_000, spatial: true);
         var ownerA = await cluster.EnsureShardOwnedAsync(BlockA);
         var ownerB = await cluster.EnsureShardOwnedAsync(BlockB);
         Assert.NotEqual(ownerA.Name, ownerB.Name);
@@ -290,7 +293,7 @@ public class BorderReplicationTests
     public async Task Border_bandwidth_is_measured_as_bytes_on_the_link_not_inferred()
     {
         await using var cluster = await ClusterFixture.StartAsync(
-            shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 60_000, spatial: true);
+            storage: Storage, shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 60_000, spatial: true);
         var observer = await cluster.EnsureShardOwnedAsync(BlockA);
         var shardB = (await cluster.EnsureShardOwnedAsync(BlockB)).Runtime.TryGetShard(new ShardKey(BlockB))!;
         var shardA = observer.Runtime.TryGetShard(new ShardKey(BlockA))!;

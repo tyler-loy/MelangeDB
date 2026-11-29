@@ -2,9 +2,20 @@ using MelangeDB.Core;
 using MelangeDB.Protocol;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace MelangeDB.Server;
+
+/// <summary>
+/// What the cluster tells the backup endpoint on a hub: whether some node is being refused for where it
+/// keeps its shards. While one is, the hub may not be looking where the cluster's shards are.
+/// </summary>
+internal interface IShardStorageAgreement
+{
+    /// <summary>Why the cluster does not agree where its shards are, or null when nothing says so.</summary>
+    string? Mismatch { get; }
+}
 
 /// <summary>
 /// GET {path}/backup — the online form of <c>melange backup</c>: streams a <c>.mbak</c> archive
@@ -45,6 +56,34 @@ internal static class MelangeBackupEndpoint
             return;
         }
 
+        // A node refused for where it keeps its shards means one side is wrong, and it may be this
+        // one: an archive taken now could hold none of the cluster's shards and say nothing.
+        if (transport.Options.Cluster.Role == ClusterRole.Hub
+            && context.RequestServices.GetService<IShardStorageAgreement>()?.Mismatch is { } disagreement)
+        {
+            await MelangeHttpEndpoints.WriteErrorAsync(
+                context, StatusCodes.Status403Forbidden, MelangeErrorCodes.BackupDisabled,
+                "The cluster does not agree where its shards are, so a backup could leave them out. " + disagreement).ConfigureAwait(false);
+            return;
+        }
+
+        // A cluster backup reads every shard directory under Cluster:ShardDataPath. With shard
+        // storage elsewhere the hub's disk holds none of them, so it reads the storage instead, and
+        // without it registered would archive a world without its shards.
+        IShardStorage? shards = null;
+        if (transport.Options.Cluster is { Role: ClusterRole.Hub, ShardStorage: not ShardStorageKind.FileSystem } elsewhere)
+        {
+            shards = context.RequestServices.GetServices<IShardStorage>().FirstOrDefault(s => s.Kind == elsewhere.ShardStorage);
+            if (shards is null)
+            {
+                await MelangeHttpEndpoints.WriteErrorAsync(
+                    context, StatusCodes.Status403Forbidden, MelangeErrorCodes.BackupDisabled,
+                    $"Cluster:ShardStorage is {elsewhere.ShardStorage}, and the hub has no shard storage for it registered, " +
+                    "so a backup would leave every shard out. Register it on the hub too (UseAzureBlobShardStorage()).").ConfigureAwait(false);
+                return;
+            }
+        }
+
         // The archive writer is synchronous by design (its other callers write files), so this
         // request opts into synchronous body writes; the watchdog below is what bounds them.
         if (context.Features.Get<IHttpBodyControlFeature>() is { } bodyControl)
@@ -76,16 +115,20 @@ internal static class MelangeBackupEndpoint
             // Cluster:ShardDataPath, over shared storage, one fenced LSN per engine — the whole
             // cluster under one manifest, per-shard consistent.
             var cluster = transport.Options.Cluster;
-            var summary = cluster.Role == ClusterRole.Hub
-                ? MelangeBackup.CreateClusterOnline(transport.Engine, cluster.ShardDataPath, guard)
-                : MelangeBackup.CreateOnline(transport.Engine, guard);
+            var summary = cluster.Role != ClusterRole.Hub
+                ? MelangeBackup.CreateOnline(transport.Engine, guard)
+                : shards is null
+                    ? MelangeBackup.CreateClusterOnline(transport.Engine, cluster.ShardDataPath, guard)
+                    : CreateFromStorage(transport, shards, guard);
             await context.Response.Body.FlushAsync(context.RequestAborted).ConfigureAwait(false);
             var elapsed = transport.Time.GetElapsedTime(started).TotalMilliseconds;
             LogMessages.BackupStreamCompleted(transport.Logger, summary.TotalBytes, elapsed, summary.Engines[0].HeadLsn);
             transport.Telemetry?.RecordBackupStream(summary.TotalBytes, elapsed, "completed");
         }
-        catch (Exception exception) when (exception is IOException or OperationCanceledException or ObjectDisposedException or InvalidOperationException)
+        catch (Exception exception) when (exception is IOException or OperationCanceledException or ObjectDisposedException or InvalidOperationException
+            || shards is not null)
         {
+            // Shard storage fails in ways of its own (a refused credential, a service error).
             // The pin released when CreateOnline unwound; abort the transfer so the client sees a
             // broken download, never a 200 with a truncated body that might pass for an archive.
             context.Abort();
@@ -94,6 +137,33 @@ internal static class MelangeBackupEndpoint
                 transport.Logger, guard.Stalled ? "the client stalled past Backup:StreamStallTimeoutMs" : "the client disconnected or the capture failed",
                 guard.BytesWritten, exception);
             transport.Telemetry?.RecordBackupStream(guard.BytesWritten, elapsed, "aborted");
+        }
+    }
+
+    private static BackupSummary CreateFromStorage(MelangeTransport transport, IShardStorage shards, StallGuardedStream guard)
+    {
+        // The hub's own scratch: each shard is fetched into it, captured, and removed.
+        var options = transport.Options;
+        var scratch = Path.Combine(
+            string.IsNullOrEmpty(options.Cluster.LocalScratchPath)
+                ? Path.Combine(options.HotStore.Path, "cluster")
+                : options.Cluster.LocalScratchPath,
+            "backup-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            return MelangeBackup.CreateClusterOnline(transport.Engine, shards, scratch, guard, guard.Waiting);
+        }
+        finally
+        {
+            try
+            {
+                if (Directory.Exists(scratch))
+                    Directory.Delete(scratch, recursive: true);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                // Scratch left behind; nothing reads it again.
+            }
         }
     }
 
@@ -112,7 +182,34 @@ internal static class MelangeBackupEndpoint
 
         public bool Stalled => _stalled;
 
-        public TimeSpan SinceLastProgress() => time.GetElapsedTime(Volatile.Read(ref _lastProgress));
+        public TimeSpan SinceLastProgress() =>
+            _waiting ? TimeSpan.Zero : time.GetElapsedTime(Volatile.Read(ref _lastProgress));
+
+        /// <summary>
+        /// Brackets a wait that is not the client's: a shard being fetched from storage, under no
+        /// truncation pin. The stall clock starts over when it ends.
+        /// </summary>
+        public IDisposable Waiting()
+        {
+            _waiting = true;
+            return new Wait(this);
+        }
+
+        private volatile bool _waiting;
+
+        private sealed class Wait(StallGuardedStream stream) : IDisposable
+        {
+            public void Dispose()
+            {
+                stream.Resume();
+            }
+        }
+
+        private void Resume()
+        {
+            Volatile.Write(ref _lastProgress, time.GetTimestamp());
+            _waiting = false;
+        }
 
         public void MarkStalled() => _stalled = true;
 

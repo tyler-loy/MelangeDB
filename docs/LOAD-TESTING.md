@@ -115,7 +115,9 @@ noted.
 | `--rows` | 10000,100000,1000000 | `failover`: ballast rows on the measured shard, one sweep entry each. |
 | `--row-bytes` | 256 | `failover`, and serve/all with `--ballast-rows`: payload bytes per ballast row (minimum 8; 16 under churn). |
 | `--tail` | 10000 | `failover`: records committed after the pre-kill snapshot, which recovery replays. |
-| `--replicas` | 1 | `failover`: `Cluster:ShardReplicas`. With 1 the survivor promotes its warm replica, and the run reports how many kills promoted and how far behind the replica was; 0 measures the cold reopen. |
+| `--replicas` | 1 | `failover`: `Cluster:ShardReplicas`. With 1 the survivor promotes its warm replica, and the run reports how many kills promoted and how far behind the replica was; 0 measures the cold reopen. A list such as `0,1` times each size both ways. |
+| `--azure-blob` | — | `failover`: keeps the shards in Azure Blob storage (`Cluster:ShardStorage = AzureBlob`, beta). `env:NAME` reads a connection string from that environment variable; anything else is an account's blob endpoint, used with `DefaultAzureCredential`. See [on Azure Blob storage](#the-window-with-shards-on-azure-blob-storage). |
+| `--azure-min-append-ms` | the library's 50 | `failover` with `--azure-blob`: `Cluster:AzureBlob:MinAppendIntervalMs`. |
 | `--repeat` | 3 | `failover`: kills per sweep entry. `link-bench`: rounds of every shape. |
 | `--clients` | 20 | `failover`: gateway clients on the measured shard, each calling Move at `--tick-hz`. |
 
@@ -908,6 +910,60 @@ reader thread) and synchronous link sends under a plain lock, the same sweep:
 - **The first pass found two gateway bugs** that refused 11% of calls at 100 players: shards for
   negative-x blocks were unreachable, and the retries exhausted the port range; and a failed swap
   wedged its client. Fixed in #228 before these numbers were taken.
+
+#### The window with shards on Azure Blob storage
+
+With `--azure-blob`, `failover` runs the same measurement with the shard in an account, each node a
+working directory of its own (phase 39, beta). Each size and `--replicas` value makes a container of
+its own and removes it afterwards. Rows are seeded through the shard's reducers, so a big size takes
+a while to append. It adds:
+
+- `stored_mib`, the bytes the account holds for the shard, in place of the shard directory's size.
+- `takeover_isolated_ms`, three takeovers into an empty directory after the cluster has stopped:
+  seal, download the snapshot and the log, write the new manifest. `open_isolated_ms` is then the
+  recovery of what that fetched. Their sum is what a cold failover pays beyond detection and a
+  heartbeat; a warm one pays `reopen_ms`.
+
+**Cold and warm, by shard size**, with the account from an environment variable:
+
+```
+MELANGE_AZURE_FAILOVER="<connection string>" \
+dotnet run -c Release --project tools/MelangeDB.LoadTest -- \
+  failover --azure-blob env:MELANGE_AZURE_FAILOVER --rows 10000,100000,1000000 --replicas 0,1
+```
+
+Against a real account, give the endpoint instead (`--azure-blob https://<account>.blob.core.windows.net`,
+signed in so that `DefaultAzureCredential` finds an identity with Storage Blob Data Contributor) and run
+it **from a VM in the account's region**, or the numbers measure the network in between. It writes and
+downloads real data, which is billed.
+
+**An Azurite run says nothing about Azure.** Azurite is a local process: its request latency, its
+append throughput and its download speed are this machine's, and the tool prints a line saying so.
+It is how the tool itself is checked, nothing more. No figure from it belongs in this document or in
+a decision.
+
+**On real accounts (2026-11-29)**, from a `Standard_D4as_v7` in the accounts' region, with
+`--tail 2000 --azure-min-append-ms 0` (the tail is written commit by commit, so the 50 ms default
+would make it take minutes). Reopen after the new owner was named, median of three kills, in seconds:
+
+| Rows (stored) | Shared directory, cold | Standard, cold | Premium, cold | Shared directory, warm | Standard, warm | Premium, warm |
+| --- | --- | --- | --- | --- | --- | --- |
+| 10k (7.5 MiB) | 0.2 | 0.7 | 0.6 | 0.2 | 0.3 | 0.3 |
+| 100k (58 MiB) | 0.7 | 3.3 | 2.6 | 0.2 | 0.6 | 0.4 |
+| 1M (563 MiB) | 7.1 | 46 | 42 | 1.7 | 6.5 | 1.4 |
+
+Read them with three things in mind. **The VM's 30 GiB Premium SSD, limited to 25 MB/s, set the cold
+times at 1M rows**: a takeover with nothing else running took 14 to 16 s, and the same takeover of a
+294 MiB shard into memory took about 3 s. **The harness slows down kill after kill** at 1M rows, on
+the shared directory too (7.1 s is the middle of 3.6, 7.1 and 15.3), as its one process fills with
+the killed nodes' memory. And **at 1M rows with a replica it ran out of the VM's 16 GiB** after one or
+two kills, on the shared directory as well, so the warm 1M figures are a single kill each. Detection
+was about 5 s throughout (`Cluster:FailureTimeoutMs`). The driver then downloaded each blob in one
+stream; it now fetches 8 MiB ranges eight at a time, which took 12 to 15% off a cold takeover into
+memory in interleaved runs on both accounts. Detection is unaffected by the storage
+(`Cluster:FailureTimeoutMs`); everything the storage adds is in reopen, takeover and recovery. With the
+storage, the node's failure timeout is also how long a request is retried, so raising one raises the
+other.
 
 ### The node link's framing — JSON against binary, 2026-11-24
 

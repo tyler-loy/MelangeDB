@@ -13,14 +13,17 @@ namespace MelangeDB.Cluster.Tests;
 /// </summary>
 public class SeamlessWalkTests
 {
+    /// <summary>Where this class's clusters keep their shards; overridden to run it on another storage.</summary>
+    private protected virtual IClusterStorage? Storage => null;
+
     private static readonly ulong BlockA = SpatialShardStrategy.ShardOfBlock(0, 0).Value; // x 0..3
     private static readonly ulong BlockB = SpatialShardStrategy.ShardOfBlock(1, 0).Value; // x 4..7
     private static readonly ulong BlockC = SpatialShardStrategy.ShardOfBlock(2, 0).Value; // x 8..11
 
     // Band 3: the band must cover the distance walked during one handoff window (the derivation
     // behind the default), and this walk steps faster than the reference workload moves.
-    private static Task<ClusterFixture> StartAsync(int shardNodes = 3) => ClusterFixture.StartAsync(
-        shardNodes: shardNodes,
+    private Task<ClusterFixture> StartAsync(int shardNodes = 3) => ClusterFixture.StartAsync(
+        storage: Storage, shardNodes: shardNodes,
         heartbeatMs: 150,
         failureTimeoutMs: 60_000,
         spatial: true,

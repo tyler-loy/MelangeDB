@@ -13,10 +13,13 @@ namespace MelangeDB.Cluster.Tests;
 /// </summary>
 public class GatewayFailoverTests
 {
+    /// <summary>Where this class's clusters keep their shards; overridden to run it on another storage.</summary>
+    private protected virtual IClusterStorage? Storage => null;
+
     [Fact]
     public async Task A_call_to_a_shard_whose_machine_died_completes_on_the_new_owner_instead_of_hanging()
     {
-        await using var cluster = await ClusterFixture.StartAsync(shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 1_500);
+        await using var cluster = await ClusterFixture.StartAsync(storage: Storage, shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 1_500);
         var ct = TestContext.Current.CancellationToken;
         var owner = await cluster.EnsureShardOwnedAsync(14);
         await using var client = cluster.CreateClient(TestTokens.For("caller-on-a-dead-machine"));

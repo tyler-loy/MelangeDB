@@ -156,7 +156,7 @@ internal sealed class EventForwarder : ICommitObserver, IDisposable
         // Records not yet forwarded to the hub must survive log truncation — the log is this
         // forwarder's buffer, exactly as it is for the local bus's subscribers, and the cursor
         // (everything at or below it is delivered) is the highest removable LSN.
-        _engine.AddTruncationFloor(TruncationFloorNames.ClusterEvents, () => ReadCursor());
+        _engine.AddTruncationFloor(TruncationFloorNames.ClusterEvents, () => FloorCursor());
         _loop = Task.Run(LoopAsync);
     }
 
@@ -219,8 +219,9 @@ internal sealed class EventForwarder : ICommitObserver, IDisposable
 
         // Durable, not head: ReadFrom serves nothing beyond the durability watermark, so judging
         // availability by the head would report more-to-do through a gap the scan cannot reach yet
-        // and drain-until-done would spin through it.
-        var head = _engine.Log.DurableLsn;
+        // and drain-until-done would spin through it. The egress LSN: the hub keeps these events,
+        // so a shard on shard storage forwards only what that storage holds.
+        var head = _engine.EgressLsn;
         if (cursor >= head)
             return false;
 
@@ -231,6 +232,9 @@ internal sealed class EventForwarder : ICommitObserver, IDisposable
         var records = 0;
         foreach (var record in _engine.Log.ReadFrom(cursor + 1))
         {
+            // Under Interval a shipped log reads past what is stored.
+            if (_engine.IsLogShipped && record.Lsn > head)
+                break;
             upTo = record.Lsn;
             foreach (var @event in record.Events)
             {
@@ -266,15 +270,8 @@ internal sealed class EventForwarder : ICommitObserver, IDisposable
     {
         try
         {
-            if (File.Exists(_cursorPath))
-            {
-                var parts = File.ReadAllText(_cursorPath).Split('|');
-                if (parts.Length == 2 && Guid.TryParse(parts[0], out var epoch) && epoch == _engine.Log.EpochId
-                    && ulong.TryParse(parts[1], out var lsn))
-                {
-                    return lsn;
-                }
-            }
+            if (File.Exists(_cursorPath) && ParseCursor(File.ReadAllText(_cursorPath)) is { } lsn)
+                return lsn;
         }
         catch (IOException)
         {
@@ -283,8 +280,35 @@ internal sealed class EventForwarder : ICommitObserver, IDisposable
         return _engine.Log.BaseLsn;
     }
 
-    private void WriteCursor(ulong lsn) =>
+    /// <summary>
+    /// The cursor truncation is held to: the stored one, where the shard's storage is not its
+    /// directory, since the next owner forwards from that.
+    /// </summary>
+    private ulong FloorCursor()
+    {
+        var cursor = ReadCursor();
+        if (!_engine.IsLogShipped)
+            return cursor;
+        return _engine.ReadStoredElsewhere(_cursorPath) is { } stored
+            && ParseCursor(System.Text.Encoding.UTF8.GetString(stored)) is { } lsn
+                ? Math.Min(cursor, lsn)
+                : _engine.Log.BaseLsn;
+    }
+
+    private ulong? ParseCursor(string text)
+    {
+        var parts = text.Split('|');
+        return parts.Length == 2 && Guid.TryParse(parts[0], out var epoch) && epoch == _engine.Log.EpochId
+            && ulong.TryParse(parts[1], out var lsn)
+                ? lsn
+                : null;
+    }
+
+    private void WriteCursor(ulong lsn)
+    {
         File.WriteAllText(_cursorPath, $"{_engine.Log.EpochId}|{lsn}");
+        _engine.NotifyFileSaved(_cursorPath);
+    }
 
     public void Dispose()
     {

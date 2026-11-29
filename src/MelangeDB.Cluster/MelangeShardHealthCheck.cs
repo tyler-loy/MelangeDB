@@ -1,9 +1,30 @@
 using MelangeDB.Core;
+using MelangeDB.Server;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Options;
 
 namespace MelangeDB.Cluster;
+
+/// <summary>
+/// The shard half of <c>melange-log</c>, asked of the node's runtime only on a shard node: resolving
+/// the runtime anywhere else would start the machinery of a role this node does not play.
+/// </summary>
+internal sealed class ShardLogHealth(IServiceProvider services, IOptionsMonitor<MelangeDbOptions> options) : IShardLogHealth
+{
+    public (bool Unhealthy, string Description)? Check() =>
+        options.CurrentValue.Cluster.Role == ClusterRole.Shard
+            ? ((IShardLogHealth)services.GetRequiredService<ShardNodeRuntime>()).Check()
+            : null;
+}
+
+/// <summary>The hub's word on whether its nodes agree where shards are kept, for the backup endpoint.</summary>
+internal sealed class ShardStorageAgreement(IServiceProvider services, IOptionsMonitor<MelangeDbOptions> options) : IShardStorageAgreement
+{
+    public string? Mismatch => options.CurrentValue.Cluster.Role == ClusterRole.Hub
+        ? services.GetRequiredService<HubRuntime>().ShardStorageMismatch
+        : null;
+}
 
 /// <summary>
 /// The <c>melange-shard</c> health check: unhealthy when this shard node's ownership is unknown

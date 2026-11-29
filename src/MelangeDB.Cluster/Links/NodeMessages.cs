@@ -40,8 +40,22 @@ internal sealed record ShardAssignmentDto(ulong Shard, string? NodeName, long Fe
 /// <c>Cluster:ShardDataPath</c> (#335), so a hub that forgot its membership learns them back before
 /// it assigns anything. A node from before the records sends none; a hub from before them ignores it.
 /// </para>
+/// <para>
+/// <see cref="ShardStorage"/> is the node's <c>Cluster:ShardStorage</c> (phase 39), which the hub
+/// holds to its own; a node from before it sends none, which reads as <c>FileSystem</c>.
+/// <see cref="ShardStorageId"/> is <c>IShardStorage.ReadIdentity()</c>, null where the storage has
+/// none. Neither is a secret.
+/// </para>
 /// </summary>
-internal sealed record AuthRequest(string NodeName, string PublicAddress, string NodeNonce, string Proof, int LinkFormat = 0, RecordedOriginatorDto[]? Originators = null);
+internal sealed record AuthRequest(
+    string NodeName,
+    string PublicAddress,
+    string NodeNonce,
+    string Proof,
+    int LinkFormat = 0,
+    RecordedOriginatorDto[]? Originators = null,
+    string? ShardStorage = null,
+    string? ShardStorageId = null);
 
 /// <summary>A shard directory's recorded originator (#335).</summary>
 internal sealed record RecordedOriginatorDto(ulong Shard, ushort Originator)
@@ -53,9 +67,17 @@ internal sealed record RecordedOriginatorDto(ulong Shard, ushort Originator)
 
 /// <summary>
 /// The hub's answer. <see cref="LinkFormat"/> is the frame format the hub will send and accepts back:
-/// 0 (JSON only) from a hub before 0.5.0, which the node refuses.
+/// 0 (JSON only) from a hub before 0.5.0, which the node refuses. <see cref="ShardStorage"/> is the
+/// hub's <c>Cluster:ShardStorage</c>, none from a hub before it, which reads as <c>FileSystem</c>.
+/// <see cref="Refusal"/>, when set, is why the hub has not registered the node.
 /// </summary>
-internal sealed record AuthReply(string Proof, ShardAssignmentDto[] Assignments, int FailureTimeoutMs, int LinkFormat = 0);
+internal sealed record AuthReply(
+    string Proof,
+    ShardAssignmentDto[] Assignments,
+    int FailureTimeoutMs,
+    int LinkFormat = 0,
+    string? ShardStorage = null,
+    string? Refusal = null);
 
 /// <summary>
 /// A shard this node keeps a warm replica of (phase 30): the originator its sequences continue
@@ -83,11 +105,16 @@ internal sealed record ShardLoadDto(
 
 /// <summary>
 /// The heartbeat's body: every owned shard's current load sample, the shards this node could not
-/// open because their logs are at a higher ownership term than it was given (#314), and the
-/// originator records that refused an open because they disagree with the assignment (#335). A hub
-/// from before the reports ignores them.
+/// open because their logs are at a higher ownership term than it was given (#314), the
+/// originator records that refused an open because they disagree with the assignment (#335), and
+/// the shards this node has closed or could not open because it cannot reach their storage, which
+/// it asks the hub to give to another node (phase 39). A hub from before a report ignores it.
 /// </summary>
-internal sealed record HeartbeatRequest(ShardLoadDto[] Loads, StaleTermDto[]? StaleTerms = null, RecordedOriginatorDto[]? Originators = null);
+internal sealed record HeartbeatRequest(
+    ShardLoadDto[] Loads,
+    StaleTermDto[]? StaleTerms = null,
+    RecordedOriginatorDto[]? Originators = null,
+    ulong[]? UnreachableStorage = null);
 
 /// <summary>
 /// One shard whose log refused to open: the node held <see cref="HeldToken"/>, and the log is
@@ -123,11 +150,13 @@ internal sealed record ShardReap(ulong Shard, long FencingToken);
 
 /// <summary>
 /// The hub telling the owner the membership row is retired and the sealed shard's directory may
-/// go. Carries no fencing token: the shard has no term any more, which is the point. Sent only
-/// after <see cref="ShardReap"/> succeeded, so that an interruption anywhere leaves a shard that
-/// is still openable rather than a retired originator that a stale assignment can re-mint under.
+/// go. Sent only after <see cref="ShardReap"/> succeeded, so that an interruption anywhere leaves a
+/// shard that is still openable rather than a retired originator that a stale assignment can
+/// re-mint under. <see cref="FencingToken"/> is the term the shard was reaped under, which shard
+/// storage other than a filesystem needs to tell the reaped shard from a later one; 0 from a hub
+/// that does not send it.
 /// </summary>
-internal sealed record ShardReapDelete(ulong Shard);
+internal sealed record ShardReapDelete(ulong Shard, long FencingToken = 0);
 
 /// <summary>
 /// What the owner did. <see cref="Refusal"/> is null when the shard was removed, and otherwise

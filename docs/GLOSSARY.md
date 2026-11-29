@@ -838,6 +838,34 @@ rows mutated in one transaction must resolve to the same shard key.
 **Shard node** — A node owning one or more shards and running their `Partitioned` tables and scheduled
 reducers. Originally "daughter node."
 
+**Shard storage (`Cluster:ShardStorage`, `IShardStorage`)** — Where a cluster's shards live, and what fences
+a shard's former owner. `FileSystem`, the default, is a directory per shard on a filesystem every shard node
+reaches; there the directory is the system of record and the fence is the term-segmented log. `AzureBlob`
+(beta, road-to-0.6 phase 39) keeps the shard in a storage account, and each node works in a **working copy**:
+a directory of its own under `{ShardDataPath}/shard-{key}` (marked `melange.workingcopy`) for every open of
+a shard and every replica of one, materialized from the account, never shared. The interface is unstable
+before 1.0. Every node of a cluster, the hub included, must keep its shards in the same place: a hub
+refuses a node that states another kind or reads another **storage identity** (`{Prefix}/cluster.id`, a
+random value, not a secret).
+
+**Shard manifest** (Azure Blob storage) — `shard-{key}/manifest.json`, the one pointer of a stored shard:
+its owner, the log's segments, the snapshot and the rarely written files. Replaced only if unchanged, so
+whoever replaced it last is the owner and every earlier one is refused.
+
+**Shard tombstone** (Azure Blob storage) — What a deleted shard leaves: its manifest, marked deleted, at a
+term above every owner's, so that none of them can create it again.
+
+**Shard mirror** (`IShardMirror`) — A warm replica's local copy of a shard whose storage is not a directory it
+can follow: refreshed from the storage when the owner has stored more, and handed to the open that promotes it.
+
+**Seal** — Closing an Azure append blob to further appends. A takeover seals every segment the manifest
+names, after which a former owner's appends are refused and the length the new owner reads is final.
+
+**Shipping** (`IShardLogShipper`) — What a commit log does instead of `fsync` when shard storage is not its
+file: send the new records to the storage and wait for them to be accepted. Under
+`CommitLog:FsyncPolicy = Interval`, what has been shipped, not the log's head, bounds what may leave the
+process to something that outlives it.
+
 **Shard strategy (`IShardStrategy`)** — The developer-supplied definition of what a shard *means*. MelangeDB
 supplies the mechanism; spatial partitioning and instancing are both first-class, and they compose.
 

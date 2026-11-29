@@ -37,6 +37,20 @@ internal sealed class EventCheckpointStore
     /// <summary>The full path of the checkpoint sidecar.</summary>
     public string FilePath => _path;
 
+    /// <summary>The lowest live checkpoint in a sidecar's bytes; null when it holds none or does not parse.</summary>
+    public static ulong? MinimumLive(ReadOnlySpan<byte> sidecar)
+    {
+        try
+        {
+            var entries = JsonSerializer.Deserialize<Dictionary<string, Entry>>(sidecar);
+            return entries?.Values.Where(static e => !e.Evicted).Select(static e => (ulong?)e.Lsn).Min();
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>All entries, keyed by subscriber name. Mutated by the bus under its own lock.</summary>
     public Dictionary<string, Entry> Entries { get; } = [];
 

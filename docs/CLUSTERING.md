@@ -164,6 +164,93 @@ where the alternative is a subscription that works. So `/bulk` on the **hub** fa
 see [Bulk ingestion in a cluster](#bulk-ingestion-in-a-cluster). On a shard node it is still the
 wrong engine, and now says so at the commit point rather than accepting the rows.
 
+## Shards on Azure Blob storage (beta)
+
+Shard reassignment needs the new owner to read what the old one wrote. By default that is a
+filesystem every shard node reaches (`Cluster:ShardStorage = FileSystem`). With `AzureBlob` the
+shard lives in a storage account instead and every node needs only local disk. **It is beta**
+(road-to-0.6 [phase 39](road-to-0.6/plan-phase-39.md)): built against the Azurite emulator, its tests
+passed against a real Standard and a real Premium account once (2026-11-29), and the `IShardStorage`
+interface behind it is unstable before 1.0.
+
+**Give `Cluster:ShardDataPath` a disk that can take a whole shard quickly.** A cold takeover
+downloads the shard's snapshot and log there before it opens. From a VM in the account's region a
+294 MiB shard took about 3 s with the working directory in memory, and a 563 MiB one 14 to 16 s on a 30 GiB
+Premium SSD, whose 25 MB/s limit was the bottleneck. Warm replicas (`Cluster:ShardReplicas`) avoid
+the download on failover.
+
+**Setting it up.** Reference `MelangeDB.Storage.AzureBlob`, register it on every shard node and on the
+hub, and set the same storage on every node:
+
+```csharp
+builder.Services.AddMelangeDb(melange => melange
+    .AddTablesFrom(typeof(Mob).Assembly)
+    .UseAzureBlobShardStorage());
+```
+
+```json
+"Cluster": {
+  "ShardStorage": "AzureBlob",
+  "AzureBlob": { "ServiceUri": "https://<account>.blob.core.windows.net", "Container": "world" },
+  "ShardDataPath": "./data/working"
+}
+```
+
+`ShardDataPath` is then the node's own working directory and must not be shared. The identity needs
+Storage Blob Data Contributor, and **whoever can write the container controls the data**. The settings
+are in [CONFIGURATION.md](CONFIGURATION.md).
+
+**The cluster holds every node to it.** A node states its `Cluster:ShardStorage` as it registers; a hub
+with another refuses it before it is registered or assigned anything, both sides log why, and the hub
+refuses its online backup while the node goes on asking, because the hub may be the side that is wrong.
+A node that is refused asks again every few seconds, so putting the hub right and restarting it is
+enough. With `AzureBlob` the place is compared as well: the storage keeps a random value in
+`{Prefix}/cluster.id`, and a node pointing at another account, container or prefix reads another one.
+Register the storage on the hub too, and the hub's own reading is the measure; without it, the first
+node accepted since the hub started is, and a cluster moved to a new place needs the hub restarted.
+What this does not catch: a container copied with its `cluster.id`, a filesystem cluster whose nodes
+mount different directories, and a backup taken after a hub restart before any node has asked.
+
+**How a shard is stored.** The owner writes its log to local disk as it always has; "durable" means
+the account accepted the bytes, appended to an append blob. One manifest per shard names the owner's
+term, the log's segments and the snapshot, and is only ever replaced conditionally. Taking a shard
+seals every segment, after which the account refuses the former owner's appends, then downloads, then
+replaces the manifest. That is the fence: the storage enforces it, whatever the former owner believes.
+
+**Durability.** `CommitLog:FsyncPolicy = OnCommit` (the default) waits for each append, at most one in
+flight per shard and at least `Cluster:AzureBlob:MinAppendIntervalMs` apart. `Interval` does not wait:
+**what was not yet appended is lost when the node fails, and also when only the process crashes**,
+because a restarted node trusts nothing local. A client recovers from that by itself: it reaches the
+shard through the gateway, which re-subscribes it when the attachment is lost, and the lost rows leave
+its cache. Replicas, forwarded events, border copies, saved cursors and truncation are all held to
+what the account has, under either policy, and a handoff's markers are appended before the saga moves on.
+
+**Failover, cold and warm.** A node with nothing of the shard downloads the snapshot and the log since
+it, so a cold failover grows with the shard. With a [warm replica](design/shard-ha.md) (the default,
+`Cluster:ShardReplicas = 1`) the replica's node keeps a copy: it downloads when the owner's stored LSN,
+relayed by the hub, passes the copy, at most twice a second, so it is never ahead of the account.
+Promotion seals, fetches what the copy lacks and carries on. A copy that truncation has passed is
+fetched whole instead.
+
+**A node that cannot reach the storage** while its heartbeats still arrive closes the shard once a
+write has failed for `Cluster:FailureTimeoutMs` (or the account refuses its credential), and asks the
+hub to give it to another node; the hub prefers the replica, and will not hand it straight back. When
+every node says so, the account is down: each shard stays where it is, unserved, and is retried until
+it returns. An idle shard writes nothing and is not noticed until something writes to it.
+
+**AutoInc originators** are checked against every shard in the account, not only those a node has
+opened, and a new one is reserved with a create-if-absent blob
+([below](#what-holds-regardless-of-strategy)). **Reaping** deletes the shard from the account and
+leaves a tombstone ([above](#reaping-a-shard-that-holds-nothing)). **Backups** are taken by the hub
+from the account ([BACKUP.md](BACKUP.md#a-cluster-whose-shards-are-in-azure-blob-storage-beta)).
+
+**What it costs.** Every append is a billed write: at most 20 a second per busy shard with the default
+interval, none when idle. Replicas and backups read, and a replica in another region pays egress.
+
+**Not supported yet:** moving an existing filesystem cluster or a restored backup into an account,
+the Aspire integration, other object stores, and a mixed cluster. The hub's own log stays on its
+local disk.
+
 ## Sharding is user-defined
 
 MelangeDB supplies the mechanism — one writer per shard, per-shard logs, handoff, interest — and the
@@ -358,6 +445,18 @@ error:
   watermark instead of reading a floor; a cursor that will not get there means the hub is not taking
   the events, and they would go with the directory.
 - **Not mid-drain.** A drain and a reap both decide where the shard ends up, so they cannot overlap.
+
+**With `Cluster:ShardStorage = AzureBlob`** (beta) the third step deletes the shard from the account
+rather than a directory, and the account refuses late owners, which a filesystem cannot. The shard's
+manifest is not removed but replaced by a tombstone carrying a term above the one the shard was reaped
+under; every owner of that term or earlier is refused, whether it has the shard open, is opening it,
+or was only ever assigned it. Everything those owners wrote is then deleted. A shard that someone has
+opened under a later term is left alone, and the hub abandons a reap if the shard was reassigned while
+the owner was deciding. One small blob per reaped shard remains. A shard key visited again starts at
+the first term, is refused once by the tombstone, and opens on the next heartbeat after the hub raises
+its term, as for any term a log refused ([#314](https://github.com/tyler-loy/MelangeDB/issues/314)).
+If the delete fails (the account was unreachable), the hub logs it (EventId 1752) and the shard's data
+stays: a later visit to the key takes it over again, data and originator.
 
 **The shard key is not reserved.** Arriving there again simply creates a new shard — with a new
 fencing term and a **new originator**, because originators are allocated from a high-water mark and
@@ -582,6 +681,11 @@ from its key on the first transfer. The shard id is its own column.
   backup) learns every recorded originator from each node's registration, and from any open a record
   refused, instead of minting them again in first-visit order. The cost is a heartbeat's delay before such
   a shard first opens after the hub forgot.
+  With `Cluster:ShardStorage = AzureBlob` (beta) the records are in the storage account, not in any one
+  node's directories, so both reads go there: a node reads every shard's manifest as it registers and as a
+  new shard first opens. A new record is stored before the shard's engine opens, and the originator is also
+  reserved with a create-if-absent blob (`originator/{n}`), so two new shards cannot pass the check at once.
+  A reservation is never removed, a reaped shard's included.
 - **Scheduled reducers partition with their rows.** Timers are rows (DESIGN.md §3), so a timer fires on
   whichever node owns its shard — no global timer wheel, no leader election. The reference workload's single
   global `CreatureAiTick` row becomes one row per shard, and the hand-written "only chunks near a player"
@@ -677,7 +781,8 @@ bigger term and needs no coordination layer at all.
 
 - **Shard assignment and rebalancing.** Static assignment shipped in phase 09: shards are created at
   runtime, assigned least-loaded-first by the hub's membership store, and reassigned only on node death
-  (fencing tokens bumped; the new owner recovers the shard from the shard's own log on shared storage).
+  (fencing tokens bumped; the new owner recovers the shard from the shard's own log, on shared storage or
+  from the [storage account](#shards-on-azure-blob-storage-beta)).
   **The assignment half is design-settled, not built:** load-following ships as *fixed shard boundaries,
   dynamic shard → node assignment* — heartbeat-carried load metrics, a hub-side rebalance loop, a graceful
   drain (the node-death path minus the death), and a provisioner seam for obtaining capacity — see

@@ -8,12 +8,15 @@ namespace MelangeDB.Cluster.Tests;
 /// Each test stands up its own cluster — drains mutate topology, and a shared fixture's other
 /// tests must not observe a world mid-move.
 /// </summary>
-public sealed class DrainTests
+public class DrainTests
 {
+    /// <summary>Where this class's clusters keep their shards; overridden to run it on another storage.</summary>
+    private protected virtual IClusterStorage? Storage => null;
+
     [Fact]
     public async Task A_drain_moves_a_live_shard_and_its_connected_client_observes_a_pause_not_a_disconnect()
     {
-        await using var fixture = await ClusterFixture.StartAsync(shardNodes: 2);
+        await using var fixture = await ClusterFixture.StartAsync(storage: Storage, shardNodes: 2);
         var origin = await fixture.EnsureShardOwnedAsync(70);
         var destination = fixture.Nodes.Single(n => n.Name != origin.Name);
 
@@ -70,7 +73,7 @@ public sealed class DrainTests
     [Fact]
     public async Task A_drain_without_a_destination_picks_the_least_loaded_node_and_the_data_survives()
     {
-        await using var fixture = await ClusterFixture.StartAsync(shardNodes: 2);
+        await using var fixture = await ClusterFixture.StartAsync(storage: Storage, shardNodes: 2);
         var origin = await fixture.EnsureShardOwnedAsync(71);
         for (var i = 0; i < 5; i++)
         {
@@ -98,7 +101,7 @@ public sealed class DrainTests
     [Fact]
     public async Task A_drain_with_an_undrainable_target_is_refused_and_the_shard_keeps_serving()
     {
-        await using var fixture = await ClusterFixture.StartAsync(shardNodes: 2);
+        await using var fixture = await ClusterFixture.StartAsync(storage: Storage, shardNodes: 2);
         var origin = await fixture.EnsureShardOwnedAsync(72);
 
         // To its own owner: refused rather than silently done.
@@ -125,7 +128,7 @@ public sealed class DrainTests
     [Fact]
     public async Task A_drain_that_fails_after_quiesce_hands_the_shard_back_to_the_origin_intact()
     {
-        await using var fixture = await ClusterFixture.StartAsync(shardNodes: 2);
+        await using var fixture = await ClusterFixture.StartAsync(storage: Storage, shardNodes: 2);
         var origin = await fixture.EnsureShardOwnedAsync(73);
         await fixture.Coordinator.ExecuteOnShardAsync(
             new ShardKey(73), nameof(ClusterReducers.SpawnMob), ClusterFixture.Caller, [73u, 42],

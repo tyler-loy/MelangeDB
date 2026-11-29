@@ -349,6 +349,10 @@ Meter name: `MelangeDB`.
 | `melange.cluster.lease.renewal_gap` | histogram | `ms` | `node` | 30 |
 | `melange.cluster.lease.lapses` | counter | `{lapse}` | `node` | 30 |
 | `melange.cluster.replica.lag` | gauge | `{record}` | `shard` | 30 |
+| `melange.storage.append.duration` | histogram | `ms` | `shard` | 39 |
+| `melange.storage.append.size` | histogram | `By` | `shard` | 39 |
+| `melange.storage.retries` | counter | `{retry}` | `operation` | 39 |
+| `melange.storage.unavailable` | counter | `{request}` | `operation` | 39 |
 | `melange.backup.bytes` | counter | `By` | `outcome` | 15 |
 | `melange.backup.duration` | histogram | `ms` | `outcome` | 15 |
 
@@ -492,7 +496,12 @@ an open reader does not refuse it; on a filesystem without them (FAT), another h
 log does, and one now and then is a race with a read. Every compaction failing means something
 holds the file open without sharing delete. `1017 CompactionSwapPoisoned` — a compaction closed the log's file
 and could not reopen it, or its rename happened but could not be made durable; Critical, the log
-rejects appends until restart like `1007`, and `melange-log` goes unhealthy; `1003 SlowReducer` —
+rejects appends until restart like `1007`, and `melange-log` goes unhealthy;
+`1018 ShardLogShipFailed` — on shard storage that is not a filesystem (road-to-0.6 phase 39), the
+storage did not accept appended records: another owner took the shard, or the storage did not
+answer within the deadline. Critical; their outcome is unknown, and the log rejects appends like
+`1007`; `1019 ShardStorageTruncationFailed`, Warning — the storage could not drop what a
+truncation removed and keeps it until a later one; `1003 SlowReducer` —
 also emitted as `SlowReducerDeferredFsync` when the fsync policy defers the flush, and
 `SlowReducerAborted` when the transaction did not commit, both under the same id —
 `1004 SnapshotIsolationUnavailable`, once per engine when a store offers no pinned reads,
@@ -580,12 +589,13 @@ its retries for a shard-forwarded event; foreign events have no dead-letter file
 plainly — `1705 HandoffCompleted` and `1706 HandoffAborted` (the two ends every transfer saga reaches),
 `1766 HandoffAbortedBeforeImport` (a transfer that failed before its import was sent: the origin refused the freeze, or the freeze or the destination could not be reached; nothing was imported, so the player stays on the origin, its freeze is dropped and its gateway stops holding its calls, [#320](https://github.com/tyler-loy/MelangeDB/issues/320)),
 `1767 ShardTermRaised` (Warning: a shard's owner found its log at a higher ownership term than the membership store's token, so the store had forgotten a term it minted, as an in-memory store does across a hub restart or a store restored from an older backup; the token now passes the log's term and the node reopens the shard under it, once per affected shard, [#314](https://github.com/tyler-loy/MelangeDB/issues/314)), `1768 ShardTermRaiseFailed` (the store could not record that raise, usually a membership-store outage; the node reports again on its next heartbeat),
-`1770 ShardOriginatorAdopted` (Warning: the membership store had forgotten the AutoInc originator it gave a shard, and now takes the one the shard's own directory records (or a fresh one, if another shard's directory records the one it held), from a node's registration or from an open the record refused, once per affected shard after a forget such as a cluster restored from an archive, [#335](https://github.com/tyler-loy/MelangeDB/issues/335)), `1771 ShardOriginatorContested` (Error: two shard directories record the same originator, so neither is adopted; their ids may already repeat each other's, and an operator has to decide which shard keeps it), `1772 ShardOriginatorAdoptFailed` (the store could not record an adoption, usually a membership-store outage; it is reported again), `1769 OriginatorInventoryFailed` (a node could not read the originator records under `Cluster:ShardDataPath` and registered without them; each shard's open still checks its own),
+`1770 ShardOriginatorAdopted` (Warning: the membership store had forgotten the AutoInc originator it gave a shard, and now takes the one the shard's own directory records (or a fresh one, if another shard's directory records the one it held), from a node's registration or from an open the record refused, once per affected shard after a forget such as a cluster restored from an archive, [#335](https://github.com/tyler-loy/MelangeDB/issues/335)), `1771 ShardOriginatorContested` (Error: two shard directories record the same originator, so neither is adopted; their ids may already repeat each other's, and an operator has to decide which shard keeps it), `1772 ShardOriginatorAdoptFailed` (the store could not record an adoption, usually a membership-store outage; it is reported again), `1769 OriginatorInventoryFailed` (a node could not read the originator records under `Cluster:ShardDataPath`, or from the shard storage, and registered without them; each shard's open still checks its own),
 `1773 HandoffSchedulerStalled` (Warning: every one of a hub's or node's handoff threads has been inside one saga step for over 2 s while more were queued, so the queued steps moved to the shared thread pool, the path they took before phase 36; logged once per stall. A step stuck that long is waiting on the write lock or the disk, or on an application callback, `IHandoffSet` on a node or `IShardTransferListener` on the hub),
 `1774 NodeLinkFormatRefused` (Error, on the hub, once per node name per process: a node offered JSON-only node-link frames, so it is from before 0.5.0, and was refused at authentication before it was registered; the message names the node and the releases, and the node's own log repeats it each time it retries. Upgrade the node through 0.5.x; road-to-0.6 phase 34), `1775 HubLinkFormatRefused` (Error, on a shard node: its hub accepts only JSON node-link frames, so it is from before 0.5.0; the node stops connecting until it is restarted, rather than re-registering with a hub that would assign it shards it never serves. Upgrade the hub to 0.5.x first),
+`1776 ShardStorageBeta` (Warning, on a shard node, once at startup: `Cluster:ShardStorage` selects storage that is a beta feature in this release, `AzureBlob` in 0.6), `1782 NodeShardStorageRefused` (Error, on the hub: a node keeps its shards with another `Cluster:ShardStorage`, or in another account, container or prefix, so it was not registered, and the online backup is refused while it asks; once per node until it is accepted), `1783 HubShardStorageRefused` (Error, on that node: why the hub refused it; once per reason, and the node asks again every few seconds), `1784 ShardStorageIdentityUnread` (a node cannot read its storage's identity and does not register until it can; once), `1785 HubShardStorageUnread` (the hub cannot read it either, and compares nodes with one another meanwhile),
 `1707 ShardOpened` (which node, how long recovery took, recovered to which LSN — reassignment is recovery, and this is its receipt; the duration is the part of a failover window that grows with the shard),
 `1753 ShardOpenFailed` (an open that threw — the previous owner still holding the log, a damaged directory — retried on the next heartbeat; since #198 it no longer drops the hub link, so a recurring one is a stuck shard, not a flapping node), `1754 ShardOpenAbandoned` (a recovery that finished after the hub had moved the shard, or a drain, reap, or shutdown began — closed unused, expected under reassignment churn),
-`1755 DeadNodeSweepFailed` (the failure detector's tick threw, usually a membership-store outage; no node was declared dead that tick and the next one retries, where it used to take the hub process down, [#217](https://github.com/tyler-loy/MelangeDB/issues/217)), `1756 ShardsParkedOnLeaseExpiry` (a node's lease lapsed without a hub heartbeat, so it closed its shard engines and released their logs for whichever node the hub names; registering again reopens any still assigned, [#216](https://github.com/tyler-loy/MelangeDB/issues/216)), `1757 FailureTimeoutMismatch` (a node configured with a different `Cluster:FailureTimeoutMs` from its hub; the lease follows the hub's, [#214](https://github.com/tyler-loy/MelangeDB/issues/214)), `1759 NodeLinkLostDeclaredDead` (with `Cluster:FastFailoverOnLinkLoss` on, a node whose link closed and stayed closed for a heartbeat interval was declared dead before its failure timeout, naming how long since its last heartbeat and how many shards moved; 1702 is the timeout path), `1761 ReplicaFollowFailed` (a replica's follower threw reading its shard's log; the next poll, 50 ms later, retries, and `melange.cluster.replica.lag` shows whether it is falling behind), `1762 ShardPromoted` (a shard opened on its replica's node from the replica's projection rather than by recovery: 1707's counterpart on the fast path, naming the open time, the replica's LSN and the head it reached), `1758 UnownedSourceRefused` (the hub refused a border batch, border reset, or forwarded event from a node that no longer owns the source shard: a fenced node still publishing, [#218](https://github.com/tyler-loy/MelangeDB/issues/218)), `1763 ShardReplicaCaughtUp` (a shard being opened pulled its `Replicated` tables up to the hub's head before serving: how many records, the LSN range, and how long it took, which is how much the open waited for it, [#283](https://github.com/tyler-loy/MelangeDB/issues/283)), `1764`, retired in 0.6.0 (it was `ReplicaCatchUpUnsupported`, a hub too old to answer that pull; every hub a 0.6 node accepts answers it, so the id is not reused), `1765 ShardEngineFailed` (Error: a shard's engine closed itself to writes, its hot store having failed to apply a committed record (1517) or its commit log poisoned; the node closes the shard and reopens it on the next heartbeat, rebuilding it from its log. Repeating means the cause, usually a full or failing disk, is still there),
+`1755 DeadNodeSweepFailed` (the failure detector's tick threw, usually a membership-store outage; no node was declared dead that tick and the next one retries, where it used to take the hub process down, [#217](https://github.com/tyler-loy/MelangeDB/issues/217)), `1756 ShardsParkedOnLeaseExpiry` (a node's lease lapsed without a hub heartbeat, so it closed its shard engines and released their logs for whichever node the hub names; registering again reopens any still assigned, [#216](https://github.com/tyler-loy/MelangeDB/issues/216)), `1757 FailureTimeoutMismatch` (a node configured with a different `Cluster:FailureTimeoutMs` from its hub; the lease follows the hub's, [#214](https://github.com/tyler-loy/MelangeDB/issues/214)), `1759 NodeLinkLostDeclaredDead` (with `Cluster:FastFailoverOnLinkLoss` on, a node whose link closed and stayed closed for a heartbeat interval was declared dead before its failure timeout, naming how long since its last heartbeat and how many shards moved; 1702 is the timeout path), `1761 ReplicaFollowFailed` (a replica's follower threw reading its shard's log; the next poll, 50 ms later, retries, and `melange.cluster.replica.lag` shows whether it is falling behind. On shard storage that is not a filesystem it also reports a copy that could not be refreshed from the storage, once until a refresh succeeds again), `1762 ShardPromoted` (a shard opened on its replica's node from the replica's projection rather than by recovery: 1707's counterpart on the fast path, naming the open time, the replica's LSN and the head it reached), `1758 UnownedSourceRefused` (the hub refused a border batch, border reset, or forwarded event from a node that no longer owns the source shard: a fenced node still publishing, [#218](https://github.com/tyler-loy/MelangeDB/issues/218)), `1763 ShardReplicaCaughtUp` (a shard being opened pulled its `Replicated` tables up to the hub's head before serving: how many records, the LSN range, and how long it took, which is how much the open waited for it, [#283](https://github.com/tyler-loy/MelangeDB/issues/283)), `1764`, retired in 0.6.0 (it was `ReplicaCatchUpUnsupported`, a hub too old to answer that pull; every hub a 0.6 node accepts answers it, so the id is not reused), `1765 ShardEngineFailed` (Error: a shard's engine closed itself to writes, its hot store having failed to apply a committed record (1517) or its commit log poisoned; the node closes the shard and reopens it on the next heartbeat, rebuilding it from its log. Repeating means the cause, usually a full or failing disk, is still there),
 `1708 ShardReleased`, `1709 HubLinkLost` — the node's own view of a partition, ending in self-fencing if
 `Cluster:FailureTimeoutMs` passes first — `1710 HandoffUnresolved` — an import request that timed out or lost
 its link: the destination may or may not hold the import, so the player deliberately stays frozen until the
@@ -737,6 +747,38 @@ rate and lag** come from the fact that a shard *is* an engine: each per-shard en
 engine telemetry (transaction counters, applier lag, log head) under `Telemetry:*` exactly as a single node
 does, and a shard's log head LSN over time is its transaction rate.
 
+Azure Blob shard storage (`MelangeDB.Storage.AzureBlob`, beta, road-to-0.6 phase 39):
+`1901 ShardStorageRetrying` (Debug: a request failed transiently and is retried until
+`Cluster:FailureTimeoutMs`); `1902 ShardStorageFenced` (Warning: another owner has the shard, and this one
+writes no more; the commits waiting report an unknown outcome and later ones are refused as transient);
+`1903 ShardStorageOpened` (Information: a shard was taken from the account — term, LSN, segments, and how
+long it took, the part of a failover window that grows with the shard); `1904 ShardStorageUploadFailed`
+(Warning: a cursor, sidecar or dead letter could not be stored and is tried again; a new owner would read the
+older version, which means redelivery or a re-subscribe); `1905 ShardStorageCleanupFailed` (Debug: a blob
+nothing names could not be deleted); `1906 ShardStorageSegmentRolled` (Debug); `1907 ShardStorageRollFailed`
+(Warning: the next log segment could not be prepared or the last sealed; tried again).
+
+**A shard whose storage stays out** past the deadline logs `1018 ShardLogShipFailed` and refuses writes.
+Its node closes it and reports it with its next heartbeat (`1777 ShardStorageUnreachable`, Warning, also
+when the account or this node's credential refused an open or an append), and the hub gives it to another
+live node that has not said the same lately, its replica first (`1778 ShardMovedOffStorageFailure`,
+Warning). With no such node the shard stays where it is, unserved, and its node goes on trying
+(`1779 NoNodeForUnreachableShard`, Error: when every node logs it, the account itself is unreachable).
+A node does not report a shard that is idle and has nothing to write, which needs nothing from the storage.
+`1780 ShardCloseFailed` (closing a shard's runtime threw) and `1781 ShardStorageMoveFailed` (the hub could
+not record the move; the node reports again) are both Warnings. The `melange-log` health check covers
+these shard engines too (see [health checks](#health-checks)).
+
+**Its metrics** are on the `MelangeDB` meter, from the `MelangeDB.Storage.AzureBlob` package.
+`melange.storage.append.duration` is what a commit waits for: from the first try of an append until the
+account accepted it, retries and backoff included, to a shard's log or its dead letters.
+`melange.storage.append.size` is the bytes of each accepted append, and its count is the number of appends,
+which is most of the bill. `melange.storage.retries` counts requests that failed transiently and were
+tried again, and `melange.storage.unavailable` those given up on at the deadline, both tagged with
+`operation` (`append`, `read`, `write`, `create`, `seal`, `delete`, `upload`, `download`, `list`). A rising
+retry rate with a steady append duration is throttling or a flaky path; `unavailable` above zero means a
+shard was closed and reported.
+
 ## Health checks
 
 Standard `IHealthCheck` registrations, since they're nearly free once the metrics exist. These require a DI
@@ -746,7 +788,7 @@ host to register into, so the first one landed with phase 02's host integration 
 
 | Check | Unhealthy when | Phase |
 | --- | --- | --- |
-| `melange-log` | The commit log is unwritable or out of disk — concretely, before startup opens it, or once a failed append has poisoned it (**shipped, 02**); or the hot store failed to apply a committed record, which closes the database to writes the same way (EventId 1517, 0.5.0) | 02 |
+| `melange-log` | The commit log is unwritable or out of disk — concretely, before startup opens it, or once a failed append has poisoned it (**shipped, 02**); or the hot store failed to apply a committed record, which closes the database to writes the same way (EventId 1517, 0.5.0). On a shard node with `Cluster:ShardStorage = AzureBlob` (beta) it also covers the shard engines: unhealthy while a shard assigned to the node is not served because its log failed or the node cannot reach its storage, degraded for a while (six times the failure timeout, at least 30 s) after the node handed shards back for that reason (phase 39) | 02 |
 | `melange-applier` | Any applier's lag exceeds `HealthChecks:ApplierLagThreshold` (**shipped, 08**) — the silent-stall alarm in health-endpoint form; `melange.applier.lag` is its metric form. **Degraded** while an applier reports a condition lag cannot show (`IApplierCondition`): the Postgres applier does so while `__melange_archive_dead_letter` holds rows, because a dead-lettered row leaves the checkpoint advancing and the lag at zero (road-to-0.3 phase 25) | 08 |
 | `melange-shard` | This node's shard ownership is contested — its hub lease expired and it has self-fenced (**shipped, 09**). Degraded while registered but owning nothing; healthy on hubs and single-node deployments, where ownership is not a question. | 09 |
 | `melange-capacity` | Two provision attempts failed or expired and the loop has stopped asking (**shipped, 14**) — EventId 1738 in health-endpoint form, cleared when a ticket-named node joins. Degraded while a ticket is outstanding; healthy off the hub or with no provisioner registered. | 14 |
@@ -768,7 +810,9 @@ disk. This is the sequence of looks that names the cause.
    one governing. `snapshot` being lowest means nothing is holding the log back at all; anything else names a
    mechanism: `event-bus` (the slowest live subscriber's checkpoint), an applier name such as `postgres`,
    `resume-window`, `archive-retention`, `backup-pin`, `shard-freeze` / `shard-import` (a handoff saga that never resolved),
-   `cluster-events`, or `unnamed` for a floor some third-party code registered without naming.
+   `cluster-events`, or `unnamed` for a floor some third-party code registered without naming. With
+   `Cluster:ShardStorage = AzureBlob`, `cluster-events` and `shard-sidecar` hold truncation to the copies
+   stored in the account, which lag the local files by up to a few seconds.
 3. **Confirm against the log line.** Every truncation decision says the same thing at Information level:
    `1503 LogTruncated` when records went, `1510 LogTruncationPinned` when the decision removed nothing because
    a floor pinned it. Both carry `FloorName`, `FloorLsn`, `PinnedRecords`, and `LogBytes`. A stream of 1510

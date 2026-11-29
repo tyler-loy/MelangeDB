@@ -125,6 +125,9 @@ public class HandoffPoolSaturationTests
 /// </summary>
 public class HandoffSchedulingTests
 {
+    /// <summary>Where this class's clusters keep their shards; overridden to run it on another storage.</summary>
+    private protected virtual IClusterStorage? Storage => null;
+
     /// <summary>
     /// A step that never answers holds one of the origin's handoff threads. The saga's own request
     /// timeout still ends it, from the timer, whatever the threads are doing; the saga aborts before
@@ -133,7 +136,7 @@ public class HandoffSchedulingTests
     [Fact]
     public async Task A_blocked_step_still_times_out_and_other_handoffs_proceed()
     {
-        await using var cluster = await ClusterFixture.StartAsync(shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 60_000);
+        await using var cluster = await ClusterFixture.StartAsync(storage: Storage, shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 60_000);
         var originOwner = await cluster.EnsureShardOwnedAsync(1);
         var destinationOwner = await cluster.EnsureShardOwnedAsync(2);
         Assert.NotEqual(originOwner.Name, destinationOwner.Name);
@@ -186,7 +189,7 @@ public class HandoffSchedulingTests
     [Fact]
     public async Task The_handoff_threads_stop_with_their_runtime()
     {
-        var cluster = await ClusterFixture.StartAsync(shardNodes: 1, heartbeatMs: 150, failureTimeoutMs: 60_000);
+        var cluster = await ClusterFixture.StartAsync(storage: Storage, shardNodes: 1, heartbeatMs: 150, failureTimeoutMs: 60_000);
         var node = cluster.Nodes.Single();
         var nodeThreads = node.Runtime.HandoffScheduler;
         var hubThreads = cluster.Hub.HandoffScheduler;

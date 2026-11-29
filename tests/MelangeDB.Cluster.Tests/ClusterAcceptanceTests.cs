@@ -5,11 +5,13 @@ using Xunit;
 
 namespace MelangeDB.Cluster.Tests;
 
-public sealed class SharedClusterFixture : IAsyncLifetime
+public class SharedClusterFixture : IAsyncLifetime
 {
     internal ClusterFixture Cluster { get; private set; } = null!;
 
-    public async ValueTask InitializeAsync() => Cluster = await ClusterFixture.StartAsync();
+    private protected virtual IClusterStorage? Storage => null;
+
+    public async ValueTask InitializeAsync() => Cluster = await ClusterFixture.StartAsync(storage: Storage);
 
     public async ValueTask DisposeAsync() => await Cluster.DisposeAsync();
 }

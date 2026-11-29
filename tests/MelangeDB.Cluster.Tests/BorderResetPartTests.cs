@@ -12,6 +12,9 @@ namespace MelangeDB.Cluster.Tests;
 /// </summary>
 public class BorderResetPartTests
 {
+    /// <summary>Where this class's clusters keep their shards; overridden to run it on another storage.</summary>
+    private protected virtual IClusterStorage? Storage => null;
+
     private static readonly ulong BlockA = SpatialShardStrategy.ShardOfBlock(0, 0).Value; // Chunks x 0..3.
     private static readonly ulong BlockB = SpatialShardStrategy.ShardOfBlock(1, 0).Value; // Chunks x 4..7.
 
@@ -49,7 +52,7 @@ public class BorderResetPartTests
     public async Task A_reset_in_many_parts_converges_the_observer_deletions_included()
     {
         await using var cluster = await ClusterFixture.StartAsync(
-            shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 60_000, spatial: true);
+            storage: Storage, shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 60_000, spatial: true);
         foreach (var node in cluster.Nodes)
             node.Runtime.BorderResetPartBytes = 1; // One row per part.
         var ownerA = await cluster.EnsureShardOwnedAsync(BlockA);
@@ -93,7 +96,7 @@ public class BorderResetPartTests
     public async Task Nothing_applies_before_the_final_part_and_a_part_out_of_sequence_is_refused()
     {
         await using var cluster = await ClusterFixture.StartAsync(
-            shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 60_000, spatial: true);
+            storage: Storage, shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 60_000, spatial: true);
         var ownerA = await cluster.EnsureShardOwnedAsync(BlockA);
         await cluster.EnsureShardOwnedAsync(BlockB);
         var shardA = ownerA.Runtime.TryGetShard(new ShardKey(BlockA))!;
