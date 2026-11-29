@@ -117,6 +117,58 @@ public sealed class MessagePackFrameSerializer : IMelangeSerializer
         return writer.ToArray();
     }
 
+    /// <summary>
+    /// The encoded length of one row op inside a <see cref="TransactionUpdateFrame"/>'s op array.
+    /// With <see cref="MeasureUpdateHeader"/> and <see cref="MeasureTransactionHeader"/> it lets a
+    /// frame that is still being built (a conflated entry, road-to-0.6 phase 37) keep its exact
+    /// encoded length without walking every op on each change.
+    /// </summary>
+    internal static int MeasureOp(in WireRowOp op)
+    {
+        var writer = MsgPackWriter.Counting();
+        writer.WriteArrayHeader(4);
+        writer.WriteInt64((byte)op.Kind);
+        writer.WriteBinary(op.Key);
+        writer.WriteBinary(op.Row.Span);
+        writer.WriteBinary(op.ColumnMask.Span);
+        return writer.Length;
+    }
+
+    /// <summary>The encoded length of one subscription update's <c>[id, [ops...]]</c> wrapper, ops excluded.</summary>
+    internal static int MeasureUpdateHeader(uint subscriptionId, int opCount)
+    {
+        var writer = MsgPackWriter.Counting();
+        writer.WriteArrayHeader(2);
+        writer.WriteUInt64(subscriptionId);
+        writer.WriteArrayHeader(opCount);
+        return writer.Length;
+    }
+
+    /// <summary>The encoded length of one whole subscription update, shared encoded ops included.</summary>
+    internal static int MeasureUpdate(SubscriptionUpdate update)
+    {
+        var writer = MsgPackWriter.Counting();
+        writer.WriteArrayHeader(2);
+        writer.WriteUInt64(update.SubscriptionId);
+        if (update.EncodedOps.IsEmpty)
+            WriteOps(ref writer, update.Ops);
+        else
+            writer.WriteRaw(update.EncodedOps.Span);
+        return writer.Length;
+    }
+
+    /// <summary>The encoded length of a <see cref="TransactionUpdateFrame"/>'s envelope, its updates excluded.</summary>
+    internal static int MeasureTransactionHeader(ulong lsn, int channel, int updateCount)
+    {
+        var writer = MsgPackWriter.Counting();
+        writer.WriteArrayHeader(4);
+        writer.WriteInt64((byte)FrameType.TransactionUpdate);
+        writer.WriteInt64(channel);
+        writer.WriteUInt64(lsn);
+        writer.WriteArrayHeader(updateCount);
+        return writer.Length;
+    }
+
     private static void WriteOps(ref MsgPackWriter writer, IReadOnlyList<WireRowOp> ops)
     {
         writer.WriteArrayHeader(ops.Count);

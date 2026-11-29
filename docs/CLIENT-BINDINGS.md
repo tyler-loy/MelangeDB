@@ -253,6 +253,57 @@ continuation runs on a thread-pool thread, and node access from it is the interm
 crash the pump exists to prevent. The same applies to code after `await sub.UnsubscribeAsync()`: the
 cache-eviction `OnDelete` events it triggers fire on the resuming thread.
 
+## Smoothing motion: the interpolation buffer
+
+A table declared `[Table(Public = true, Conflate = true)]` (road-to-0.6 phase 37) conflates: a
+client that is behind receives each row's newest state, composed, rather than every intermediate
+one ([CLIENT-CONFORMANCE.md](CLIENT-CONFORMANCE.md#7-deltas), C7.4). The bindings say so: the
+table handle's `Conflated` is true, and the manifest marks the table `"conflate": true`. Updates
+to such a table arrive fewer and at uneven times, which is what a game has to smooth over.
+
+`InterpolationBuffer<TKey, TRow>` is the mechanical half of that smoothing, and only that half. It
+records each state a row reaches with the time it arrived, and answers with the two states around
+**render time**, which is now minus a fixed delay. It never blends values, so it knows nothing about
+which columns are positions or how a genre wants motion to look: the interpolation curve, what to do
+across a gap, and when to snap instead of blend are yours.
+
+```csharp
+var buffer = new InterpolationBuffer<Identity, PlayerPos>(TimeSpan.FromMilliseconds(100));
+using var feed = buffer.FeedFrom(conn.Db.PlayerPos.Cache, static p => p.PlayerId);
+
+// Each frame, on the game's thread:
+foreach (var id in buffer.Keys)
+{
+    if (!buffer.TrySample(id, out var s))
+        continue;                                   // not shown yet, or deleted by render time
+    var t = s.IsPastNewest ? 1 : s.Fraction;         // hold at the newest across a gap: your choice
+    Draw(id, Lerp(s.From.Row.X, s.To.Row.X, t), Lerp(s.From.Row.Y, s.To.Row.Y, t));
+}
+```
+
+- **The answer.** `From` is the newest state at or before render time and `To` the next one, with
+  `Fraction` in [0, 1). When nothing newer has arrived for longer than the delay, the pair is the two
+  newest states and `Fraction` is above 1 (`IsPastNewest`): extrapolate, hold, or snap. With one
+  state, both ends are that state and `Fraction` is 0. Each state carries the row and its arrival
+  time (`At`).
+- **Appearance and removal follow the delay too.** A row that arrived less than a delay ago is not
+  sampled yet, and a deleted row is still sampled until render time reaches its deletion, so
+  spawns and despawns stay in step with movement.
+- **The delay** should be a little more than the gap between updates you expect. Too short and rows
+  spend time past their newest state; too long and the world lags input.
+- **Feeding.** `FeedFrom(cache, keyOf)` attaches to a typed `ClientCache<TRow>`, and
+  `FeedFrom(subscription, keyOf)` to an untyped `MelangeSubscription`; both seed from the rows already
+  held, and disposing the result detaches. `Push(key, row)` and `Remove(key)` feed it by hand.
+- **Threads and time.** Thread-safe: events fire on the receive loop or in `FrameTick`, and sampling
+  runs wherever the game samples. Times come from the `TimeProvider` passed in (the system clock by
+  default), monotonic. States older than the one before `From` are dropped as render time passes,
+  and `maxStatesPerRow` (32 by default) caps a row the game never samples.
+- **Your own row** is never conflated (C7.4), so a client predicting its own movement can reconcile
+  against every one of its commits. Whether it reads its own row through the buffer is its choice.
+
+The TypeScript client has the same buffer, `InterpolationBuffer`, with milliseconds for times
+(below, and the package [README](../clients/typescript/README.md)).
+
 ## TypeScript
 
 `@melangedb/client` (in `clients/typescript`) is the browser client, held to the same
@@ -296,6 +347,10 @@ conn.identity;
 - **Browsers and tokens.** A browser cannot set WebSocket headers, so the token travels in
   `Hello`. With `useTicket: true` it is exchanged for a single-use connect ticket and only the
   ticket goes in the URL.
+- **Interpolation.** `new InterpolationBuffer<K, R>({ delayMs })` with `feedFrom(conn.db.T.cache,
+  keyOf)` and `sample(key)` is the C# buffer above, with times in milliseconds from
+  `performance.now()` (or an injected `now`). A codec for a conflated table carries
+  `conflated: true`.
 - **Ad-hoc SQL.** `MelangeSql.query()` reads `/melange/sql` results as untyped rows, aggregates
   included, which neither client covered before. `queryTable(codec, "SELECT * FROM ...")`
   returns typed rows for the one shape the manifest describes. The endpoint writes 64-bit

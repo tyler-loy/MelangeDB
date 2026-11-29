@@ -74,7 +74,9 @@ internal static class ManifestParser
 
             if (columns.Count(static c => c.IsPrimaryKey) != 1)
                 throw new ManifestException($"Table '{tableName}' does not declare exactly one primary-key column.");
-            tables.Add(new ClientTableModel(tableName, GetString(table, "type"), new EquatableArray<ClientColumnModel>([.. columns])));
+            // Optional: written only when true (road-to-0.6 phase 37), so older manifests parse as before.
+            var conflate = table.TryGetValue("conflate", out var conflateValue) && conflateValue is true;
+            tables.Add(new ClientTableModel(tableName, GetString(table, "type"), new EquatableArray<ClientColumnModel>([.. columns]), conflate));
         }
 
         var reducers = new List<ClientReducerModel>();

@@ -55,6 +55,22 @@ public partial struct Secret
     public string Hidden;
 }
 
+/// <summary>
+/// A position-shaped table declared <c>Conflate = true</c> (road-to-0.6 phase 37, C7.4): the corpus's
+/// conflated frames and the suite's <c>conflation</c> and <c>interpolation-buffer</c> scenarios.
+/// </summary>
+[Table(Public = true, Conflate = true)]
+public partial struct Mover
+{
+    [PrimaryKey]
+    public long Id;
+
+    [Index]
+    public int Zone;
+
+    public int X;
+}
+
 /// <summary>Hides <see cref="Secret.Hidden"/> from everyone but the row's owner.</summary>
 public sealed class OwnerSeesHidden : IColumnPolicy<Secret>
 {
@@ -96,6 +112,20 @@ public sealed class ConformanceReducers
         row.Blob = [.. Enumerable.Range(0, size).Select(static i => (byte)(i * 31))];
         ctx.Db.Sample.Insert(row);
     }
+
+    /// <summary>Inserts a <see cref="Mover"/>, or moves it: the conflated table's writes.</summary>
+    [Reducer]
+    public void PutMover(ReducerContext ctx, long id, int zone, int x)
+    {
+        var mover = new Mover { Id = id, Zone = zone, X = x };
+        if (ctx.Db.Mover.Id.Find(id) is not null)
+            ctx.Db.Mover.Update(mover);
+        else
+            ctx.Db.Mover.Insert(mover);
+    }
+
+    [Reducer]
+    public void DeleteMover(ReducerContext ctx, long id) => ctx.Db.Mover.Id.Delete(id);
 
     /// <summary>Always refuses: the corpus's <c>rejected</c> result.</summary>
     [Reducer]

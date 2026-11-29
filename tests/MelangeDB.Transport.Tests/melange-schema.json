@@ -1,7 +1,7 @@
 {
   "format": 2,
   "generator": "0.5.4.0",
-  "schemaHash": "7b13f9862ca01eccca496ceda85f8a59c0e058a353ceccb52cd84af20b3497f8",
+  "schemaHash": "4d18b9ea65997ef01bedb536e813660a9ae968e9affc5f40b3a1a20d5743d311",
   "module": "MelangeDB.Transport.Tests",
   "enums": [
     {
@@ -292,6 +292,37 @@
       ]
     },
     {
+      "name": "Mover",
+      "type": "Mover",
+      "conflate": true,
+      "columns": [
+        {
+          "name": "Id",
+          "kind": "Int64",
+          "primaryKey": true,
+          "autoInc": false,
+          "unique": false,
+          "indexed": false
+        },
+        {
+          "name": "Zone",
+          "kind": "Int32",
+          "primaryKey": false,
+          "autoInc": false,
+          "unique": false,
+          "indexed": true
+        },
+        {
+          "name": "X",
+          "kind": "Int32",
+          "primaryKey": false,
+          "autoInc": false,
+          "unique": false,
+          "indexed": false
+        }
+      ]
+    },
+    {
       "name": "PlayerState",
       "type": "PlayerState",
       "columns": [
@@ -442,6 +473,16 @@
       ]
     },
     {
+      "name": "DeleteMover",
+      "params": [
+        {
+          "name": "id",
+          "kind": "Int64",
+          "isArray": false
+        }
+      ]
+    },
+    {
       "name": "EditChunk",
       "params": [
         {
@@ -566,6 +607,51 @@
         {
           "name": "nextThinkAt",
           "kind": "UInt64",
+          "isArray": false
+        }
+      ]
+    },
+    {
+      "name": "PutMover",
+      "params": [
+        {
+          "name": "id",
+          "kind": "Int64",
+          "isArray": false
+        },
+        {
+          "name": "zone",
+          "kind": "Int32",
+          "isArray": false
+        },
+        {
+          "name": "x",
+          "kind": "Int32",
+          "isArray": false
+        }
+      ]
+    },
+    {
+      "name": "PutMoverAndChunk",
+      "params": [
+        {
+          "name": "id",
+          "kind": "Int64",
+          "isArray": false
+        },
+        {
+          "name": "zone",
+          "kind": "Int32",
+          "isArray": false
+        },
+        {
+          "name": "x",
+          "kind": "Int32",
+          "isArray": false
+        },
+        {
+          "name": "chunkId",
+          "kind": "Int64",
           "isArray": false
         }
       ]

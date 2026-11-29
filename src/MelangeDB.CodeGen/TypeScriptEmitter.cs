@@ -95,6 +95,8 @@ internal static class TypeScriptEmitter
         Line(b);
         Line(b, $"export const {name}Codec: TableCodec<{name}> = {{");
         Line(b, $"  tableName: {Quote(table.TableName)},");
+        if (table.Conflate)
+            Line(b, "  conflated: true,");
         Line(b, "  columns: [");
         foreach (var column in table.Columns.Items)
             Line(b, $"    [{Quote(column.Name)}, ColumnKind.{column.Kind}],");

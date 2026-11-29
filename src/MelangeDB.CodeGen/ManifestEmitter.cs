@@ -129,6 +129,10 @@ internal static class ManifestEmitter
             json.BeginObject();
             json.String("name", table.TableName);
             json.String("type", table.TypeName);
+
+            // Only when set: a manifest that conflates nothing, and its hash, stay as they were.
+            if (table.Conflate)
+                json.Bool("conflate", true);
             json.BeginArray("columns");
             foreach (var column in table.Columns.Items)
             {

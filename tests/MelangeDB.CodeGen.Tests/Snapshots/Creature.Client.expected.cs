@@ -65,6 +65,13 @@ namespace MelangeDB.Types
             _cache = caches.GetOrAdd(CreatureRowCodec.Instance);
         }
 
+        /// <summary>
+        /// Whether the server conflates this table (the manifest's <c>conflate</c>): a frame may carry
+        /// several commits' net effect on its rows, each row as of the frame's LSN, rather than one frame
+        /// per commit. Smooth such rows with an <c>InterpolationBuffer</c>.
+        /// </summary>
+        public bool Conflated => false;
+
         /// <summary>The merged cache under this handle, for advanced use.</summary>
         public global::MelangeDB.Client.ClientCache<Creature> Cache => _cache;
 

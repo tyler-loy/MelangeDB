@@ -69,6 +69,9 @@ public sealed record ServerStats
     // every shard, and each shard's cumulative write-lock busy time, keyed by shard value.
     public long RescopeCount { get; init; }
 
+    /// <summary>Row deltas conflation composed away before sending, every node summed (phase 37).</summary>
+    public long ConflatedRows { get; init; }
+
     public double RescopeMsSum { get; init; }
 
     public Dictionary<string, double> WriteLockBusyMsByShard { get; init; } = [];

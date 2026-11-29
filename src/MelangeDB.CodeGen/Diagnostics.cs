@@ -251,6 +251,15 @@ public static class Diagnostics
         DiagnosticSeverity.Error,
         isEnabledByDefault: true);
 
+    public static readonly DiagnosticDescriptor ConflateOnUnsubscribableTable = new(
+        "MELANGE0033",
+        "Conflate on a table no client can subscribe to",
+        "Table '{0}' declares Conflate but is {1}. Conflation merges a subscriber's pending updates to a row before they " +
+        "are sent, so on a table no client can subscribe to it does nothing. Drop Conflate, or declare Public = true.",
+        Category,
+        DiagnosticSeverity.Warning,
+        isEnabledByDefault: true);
+
     public static readonly DiagnosticDescriptor InvalidProducerSignature = new(
         "MELANGE0028",
         "Producer signature is invalid",

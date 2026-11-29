@@ -18,6 +18,13 @@ internal interface IDeltaSink
     /// </summary>
     void EnqueueDeltaQuietly(TransactionUpdateFrame frame) => EnqueueDelta(frame);
 
+    /// <summary>
+    /// <see cref="EnqueueDeltaQuietly"/> for a commit whose frame carries a conflated table's ops
+    /// (road-to-0.6 phase 37), with the commit's caller, so the sink can tell its own client's
+    /// commits (never merged) from everyone else's. A sink that does not conflate queues as usual.
+    /// </summary>
+    void EnqueueCommitQuietly(TransactionUpdateFrame frame, Identity caller) => EnqueueDeltaQuietly(frame);
+
     /// <summary>Wakes the sender for frames queued by <see cref="EnqueueDeltaQuietly"/>. Never under the write lock.</summary>
     void Wake()
     {

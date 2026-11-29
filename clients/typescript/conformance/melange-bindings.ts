@@ -24,7 +24,7 @@ import {
 } from "@melangedb/client";
 
 /** The schema these bindings were generated from: compare it to the server's to see drift. */
-export const schemaHash = "8c99ab9ed45aac6951ad242708df6d6aba435524c42d7df6f5a4d2af37b9efbd";
+export const schemaHash = "a3fd3b02a0d85421d622cd06d48ba72a214bc24c9891893a0ced72deb614ecf9";
 export const moduleName = "MelangeDB.Conformance";
 
 export const Mood = {
@@ -33,6 +33,122 @@ export const Mood = {
   Furious: 255,
 } as const;
 export type Mood = (typeof Mood)[keyof typeof Mood];
+
+/** One row of table 'Mover', as the wire carries it to clients. */
+export interface Mover {
+  Id: bigint;
+  Zone: number;
+  X: number;
+}
+
+export const MoverCodec: TableCodec<Mover> = {
+  tableName: "Mover",
+  conflated: true,
+  columns: [
+    ["Id", ColumnKind.Int64],
+    ["Zone", ColumnKind.Int32],
+    ["X", ColumnKind.Int32],
+  ],
+  create: (values: Readonly<Record<string, ColumnValue>>) => ({
+    Id: values["Id"] as bigint,
+    Zone: values["Zone"] as number,
+    X: values["X"] as number,
+  }),
+  encodeKey: (row: Mover) => encodeKey(ColumnKind.Int64, row.Id),
+};
+
+/** Typed access to the 'Mover' merged cache: rows, events, lookups, subscriptions. */
+export class MoverTable {
+  readonly cache: TableCache<Mover>;
+  readonly Id: MoverIdAccessor;
+  readonly Zone: MoverZoneAccessor;
+
+  constructor(private readonly caches: TableCaches) {
+    this.cache = caches.getOrAdd(MoverCodec);
+    this.Id = new MoverIdAccessor(caches, this.cache);
+    this.Zone = new MoverZoneAccessor(caches, this.cache);
+  }
+
+  /** Rows the client's subscriptions cover, not the table's. */
+  get count(): number {
+    return this.cache.count;
+  }
+
+  rows(): Mover[] {
+    return this.cache.rows();
+  }
+
+  onInsert(listener: (row: Mover) => void): () => void {
+    return this.cache.onInsert(listener);
+  }
+
+  onUpdate(listener: (previous: Mover, current: Mover) => void): () => void {
+    return this.cache.onUpdate(listener);
+  }
+
+  onDelete(listener: (row: Mover) => void): () => void {
+    return this.cache.onDelete(listener);
+  }
+
+  subscribeAll(): Promise<TypedSubscription<Mover>> {
+    return this.caches.subscribe(MoverCodec, "SELECT * FROM Mover");
+  }
+}
+
+export class MoverIdAccessor {
+  constructor(private readonly caches: TableCaches, private readonly cache: TableCache<Mover>) {}
+
+  /** The cached row with this primary key, found by encoded key. */
+  find(value: bigint): Mover | undefined {
+    return this.cache.findByKey(encodeKey(ColumnKind.Int64, value));
+  }
+
+  subscribe(value: bigint): Promise<TypedSubscription<Mover>> {
+    return this.caches.subscribe(MoverCodec, "SELECT * FROM Mover WHERE Id = :p", { p: value as Parameters[string] });
+  }
+
+  rescope(subscription: TypedSubscription<Mover>, value: bigint): Promise<void> {
+    return subscription.rescope({ p: value as Parameters[string] });
+  }
+
+  subscribeRange(low: bigint, high: bigint): Promise<TypedSubscription<Mover>> {
+    return this.caches.subscribe(MoverCodec, "SELECT * FROM Mover WHERE Id BETWEEN :lo AND :hi", { lo: low as Parameters[string], hi: high as Parameters[string] });
+  }
+
+  rescopeRange(subscription: TypedSubscription<Mover>, low: bigint, high: bigint): Promise<void> {
+    return subscription.rescope({ lo: low as Parameters[string], hi: high as Parameters[string] });
+  }
+}
+
+export class MoverZoneAccessor {
+  constructor(private readonly caches: TableCaches, private readonly cache: TableCache<Mover>) {}
+
+  /** Cached rows whose value is in [low, high] (one value when high is left off), by key order. */
+  filter(low: number, high: number = low): Mover[] {
+    const lowKey = encodeKey(ColumnKind.Int32, low);
+    const highKey = encodeKey(ColumnKind.Int32, high);
+    return this.cache.rows().filter((row) => {
+      const candidate = encodeKey(ColumnKind.Int32, row.Zone);
+      return compareBytes(candidate, lowKey) >= 0 && compareBytes(candidate, highKey) <= 0;
+    });
+  }
+
+  subscribe(value: number): Promise<TypedSubscription<Mover>> {
+    return this.caches.subscribe(MoverCodec, "SELECT * FROM Mover WHERE Zone = :p", { p: value as Parameters[string] });
+  }
+
+  rescope(subscription: TypedSubscription<Mover>, value: number): Promise<void> {
+    return subscription.rescope({ p: value as Parameters[string] });
+  }
+
+  subscribeRange(low: number, high: number): Promise<TypedSubscription<Mover>> {
+    return this.caches.subscribe(MoverCodec, "SELECT * FROM Mover WHERE Zone BETWEEN :lo AND :hi", { lo: low as Parameters[string], hi: high as Parameters[string] });
+  }
+
+  rescopeRange(subscription: TypedSubscription<Mover>, low: number, high: number): Promise<void> {
+    return subscription.rescope({ lo: low as Parameters[string], hi: high as Parameters[string] });
+  }
+}
 
 /** One row of table 'Sample', as the wire carries it to clients. */
 export interface Sample {
@@ -304,10 +420,12 @@ function readGroupSummary(reader: TaggedReader): GroupSummary {
 
 /** Every public table's typed cache handle. */
 export class MelangeDbView {
+  readonly Mover: MoverTable;
   readonly Sample: SampleTable;
   readonly Secret: SecretTable;
 
   constructor(readonly caches: TableCaches) {
+    this.Mover = new MoverTable(caches);
     this.Sample = new SampleTable(caches);
     this.Secret = new SecretTable(caches);
   }
@@ -321,12 +439,20 @@ export class MelangeReducers {
     return this.client.callReducer("ChangeSample", encodeArguments([arg.int64(id), arg.int64(variant)]));
   }
 
+  deleteMover(id: bigint): Promise<bigint> {
+    return this.client.callReducer("DeleteMover", encodeArguments([arg.int64(id)]));
+  }
+
   deleteSample(id: bigint): Promise<bigint> {
     return this.client.callReducer("DeleteSample", encodeArguments([arg.int64(id)]));
   }
 
   putBlob(id: bigint, group: number, size: number): Promise<bigint> {
     return this.client.callReducer("PutBlob", encodeArguments([arg.int64(id), arg.int64(group), arg.int64(size)]));
+  }
+
+  putMover(id: bigint, zone: number, x: number): Promise<bigint> {
+    return this.client.callReducer("PutMover", encodeArguments([arg.int64(id), arg.int64(zone), arg.int64(x)]));
   }
 
   putSample(id: bigint, variant: number, group: number): Promise<bigint> {

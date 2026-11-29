@@ -5,6 +5,7 @@
 //   dotnet run --project tools/MelangeDB.Conformance -c Release -- run -- node clients/typescript/build-test/conformance/adapter.js
 import { createInterface } from "node:readline";
 import {
+  InterpolationBuffer,
   MelangeClient,
   MelangeError,
   RowReader,
@@ -22,12 +23,18 @@ import {
   type TypedSubscription,
   type WireDescriptor,
 } from "@melangedb/client";
-import { SampleCodec, SecretCodec } from "./melange-bindings.js";
+import { MoverCodec, SampleCodec, SecretCodec } from "./melange-bindings.js";
 import { parseTagged, parseValue, renderFrame, renderTagged, renderValue, type Json } from "./canonical.js";
 
 type Request = { id: number; op: string; [field: string]: unknown };
 
-const codecs: TableCodec<any>[] = [SampleCodec, SecretCodec];
+const codecs: TableCodec<any>[] = [MoverCodec, SampleCodec, SecretCodec];
+
+// C7.5: interpolation buffers over a table's merged cache, keyed by encoded primary key, on a
+// clock the suite sets.
+let clockMs = 0;
+const buffers = new Map<number, { buffer: InterpolationBuffer<string, any>; codec: TableCodec<any>; stop: () => void }>();
+let nextBuffer = 0;
 
 let client: MelangeClient | null = null;
 let caches: TableCaches | null = null;
@@ -158,6 +165,34 @@ async function handle(request: Request): Promise<Record<string, Json>> {
       return { rows: caches!.getOrAdd(codec).rows().map((row) => renderTyped(codec, row as Record<string, unknown>)) };
     }
 
+    case "bufferCreate": {
+      const codec = codecs.find((c) => c.tableName === request.table);
+      if (codec === undefined || caches === null) throw new Error(`No bindings for table '${String(request.table)}'.`);
+      const buffer = new InterpolationBuffer<string, any>({ delayMs: request.delayMs as number, now: () => clockMs });
+      const stop = buffer.feedFrom(caches.getOrAdd(codec), (row) => toHex(codec.encodeKey(row)));
+      const id = ++nextBuffer;
+      buffers.set(id, { buffer, codec, stop });
+      return { buffer: id };
+    }
+
+    case "bufferClock":
+      clockMs = request.ms as number;
+      return {};
+
+    case "bufferSample": {
+      const entry = buffers.get(request.buffer as number);
+      if (entry === undefined) throw new Error(`No buffer ${String(request.buffer)}.`);
+      const sample = entry.buffer.sample(request.key as string);
+      if (sample === undefined) return { present: false };
+      return {
+        present: true,
+        from: { row: renderTyped(entry.codec, sample.from.row), at: sample.from.at },
+        to: { row: renderTyped(entry.codec, sample.to.row), at: sample.to.at },
+        renderTime: sample.renderTime,
+        fraction: sample.fraction,
+      };
+    }
+
     case "drop":
       current().drop();
       return {};
@@ -170,6 +205,8 @@ async function handle(request: Request): Promise<Record<string, Json>> {
       return {};
 
     case "close":
+      for (const { stop } of buffers.values()) stop();
+      buffers.clear();
       client?.close();
       client = null;
       caches = null;

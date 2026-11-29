@@ -235,6 +235,15 @@ durable. This is what buys atomicity across heterogeneous stores with no 2PC.
 
 **ConnectionId** — Identifies one client socket. Distinct from Identity.
 
+**Conflation** — For a table declared `[Table(Conflate = true)]` (road-to-0.6 phase 37), merging a
+subscriber's pending updates to one row into one before they are sent: while a connection's newest
+frame waits in its **send window**, later commits to the table compose into it the way a client cache
+composes ops, and the frame's LSN becomes the last of them. Every row in a conflated frame shows its
+state as of that LSN. A client's own commits are never merged, and other tables keep one frame per
+commit. No frame type and no protocol change: a conflated frame is an ordinary `TransactionUpdate`
+with fewer ops. Merging happens on the node serving the subscription, never at the gateway. C7.4 in
+CLIENT-CONFORMANCE.md.
+
 **Delta** — A row insert, update, or delete sent to a subscribed client. May carry a partial row when the
 subscription projects columns or a policy masks them.
 
@@ -474,6 +483,12 @@ assignment. Every client holds a permanent hub attachment. Originally "master no
 
 **Identity** — The stable identifier for who is acting: a hash of a token's **issuer and subject**. Issuer
 included so subjects from two token sources can never collide into one identity.
+
+**Interpolation buffer** — `InterpolationBuffer` in both clients (road-to-0.6 phase 37): a delay
+line over a row's states, each recorded with its arrival time, that answers with the two states
+around render time (now minus a fixed delay), or the two newest past a gap. It does not interpolate:
+the curve, the gap policy, and the snap threshold are the caller's, which keeps it genre-neutral. The
+client half of smooth motion without UDP; conflation is the server half.
 
 **Initial set** — The rows a subscription matches at registration, computed consistent at one anchor LSN and
 streamed as chunks on the subscription's own bulk channel. The delta stream carries only LSNs above the
@@ -839,6 +854,12 @@ it, kept in managed memory beside the data by both storage engines. Held as one 
 *(value, key)* **index entries** rather than a dictionary of nested key sets, which is what lets a range query
 seek to its lower bound instead of walking from the leftmost value and discarding everything below the window.
 A null column value is not indexed — the zero-length key is the sentinel.
+
+**Send window** — The time a connection's newest queued delta frame waits before its send loop takes it
+(road-to-0.6 phase 37). **Conflation** merges a conflated table's later commits into the frame while
+it waits. No timer opens or closes it: a client that keeps up has a window of a pool dispatch and a
+durability wait and merges little; a client whose socket or mux session is backed up has a long one
+and merges a lot.
 
 **Subscription** — A standing single-table query producing an initial result set and then a delta stream.
 Anchored to one LSN across that boundary so a client observes no gap or duplicate.

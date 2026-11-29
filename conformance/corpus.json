@@ -2104,6 +2104,297 @@
           ]
         }
       ]
+    },
+    {
+      "name": "conflation",
+      "description": "Mover is declared Conflate = true; the manifest marks it \"conflate\": true (C7.4). While this connection's frames wait to be sent, another identity's commits to the table merge into the waiting frame: one TransactionUpdate at the last commit's LSN, each row at its state as of that LSN, composed the way a client cache composes ops. It decodes and applies like any other frame. The connection's own commits are never merged.",
+      "descriptorsFrom": null,
+      "steps": [
+        {
+          "send": "Hello offering protocol versions 3-3 with a bearer token.",
+          "receive": [
+            {
+              "hex": "98020003c4100000000000000000000000000000c0dec410000000000000000000000000000e70c411a8485454502f312e31c4206f5043b83b1d20c3ec91d9fda0c42c744a3507ff849d1bcb26a86c2fd05ae56d",
+              "expect": {
+                "type": "Welcome",
+                "channel": 0,
+                "version": 3,
+                "connectionId": "0000000000000000000000000000c0de",
+                "epochId": "000000000000000000000000000e70c4",
+                "headLsn": "17",
+                "httpProtocol": "HTTP/1.1",
+                "identity": "6f5043b83b1d20c3ec91d9fda0c42c744a3507ff849d1bcb26a86c2fd05ae56d"
+              }
+            }
+          ]
+        },
+        {
+          "send": "CallReducer 1: PutMover({\"tag\":\"Int64\",\"value\":\"1\"}, {\"tag\":\"Int64\",\"value\":\"1\"}, {\"tag\":\"Int64\",\"value\":\"10\"}).",
+          "receive": [
+            {
+              "hex": "97040101c312c0c0",
+              "expect": {
+                "type": "ReducerResult",
+                "channel": 1,
+                "requestId": 1,
+                "ok": true,
+                "lsn": "18",
+                "errorCode": null,
+                "message": null
+              }
+            }
+          ]
+        },
+        {
+          "send": "CallReducer 2: PutMover({\"tag\":\"Int64\",\"value\":\"2\"}, {\"tag\":\"Int64\",\"value\":\"1\"}, {\"tag\":\"Int64\",\"value\":\"20\"}).",
+          "receive": [
+            {
+              "hex": "97040102c313c0c0",
+              "expect": {
+                "type": "ReducerResult",
+                "channel": 1,
+                "requestId": 2,
+                "ok": true,
+                "lsn": "19",
+                "errorCode": null,
+                "message": null
+              }
+            }
+          ]
+        },
+        {
+          "send": "CallReducer 3: PutMover({\"tag\":\"Int64\",\"value\":\"5\"}, {\"tag\":\"Int64\",\"value\":\"1\"}, {\"tag\":\"Int64\",\"value\":\"50\"}).",
+          "receive": [
+            {
+              "hex": "97040103c314c0c0",
+              "expect": {
+                "type": "ReducerResult",
+                "channel": 1,
+                "requestId": 3,
+                "ok": true,
+                "lsn": "20",
+                "errorCode": null,
+                "message": null
+              }
+            }
+          ]
+        },
+        {
+          "send": "Subscribe 1: SELECT * FROM Mover WHERE Zone = :z (:z = 1).",
+          "receive": [
+            {
+              "hex": "980811011400c392a54d6f7665729392a249640892a45a6f6e650692a158069393c4088000000000000001c4100100000000000000010000000a000000c40093c4088000000000000002c41002000000000000000100000014000000c40093c4088000000000000005c41005000000000000000100000032000000c400",
+              "expect": {
+                "type": "SubscriptionApplied",
+                "channel": 17,
+                "subscriptionId": 1,
+                "anchorLsn": "20",
+                "chunkIndex": 0,
+                "isLast": true,
+                "descriptor": {
+                  "table": "Mover",
+                  "columns": [
+                    {
+                      "name": "Id",
+                      "kind": 8
+                    },
+                    {
+                      "name": "Zone",
+                      "kind": 6
+                    },
+                    {
+                      "name": "X",
+                      "kind": 6
+                    }
+                  ]
+                },
+                "rows": [
+                  {
+                    "key": "8000000000000001",
+                    "mask": "",
+                    "columns": {
+                      "Id": "1",
+                      "Zone": 1,
+                      "X": 10
+                    }
+                  },
+                  {
+                    "key": "8000000000000002",
+                    "mask": "",
+                    "columns": {
+                      "Id": "2",
+                      "Zone": 1,
+                      "X": 20
+                    }
+                  },
+                  {
+                    "key": "8000000000000005",
+                    "mask": "",
+                    "columns": {
+                      "Id": "5",
+                      "Zone": 1,
+                      "X": 50
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "send": "This connection's delta lane is held (the recorder's stand-in for a slow socket) while another identity commits ten times: row 1 updated to 11 then 12; row 2 updated to 21 then deleted; row 3 inserted at 30 then updated to 31; row 4 inserted at 40 then deleted; row 5 deleted then inserted at 51. Released, one frame arrives at the tenth commit's LSN: row 1 an update to 12, row 2 a delete, row 3 an insert at 31, row 5 an update to 51, and nothing for row 4.",
+          "receive": [
+            {
+              "hex": "9409021e919201949402c4088000000000000001c4100100000000000000010000000c000000c4009403c4088000000000000002c400c4009401c4088000000000000003c4100300000000000000010000001f000000c4009402c4088000000000000005c41005000000000000000100000033000000c400",
+              "expect": {
+                "type": "TransactionUpdate",
+                "channel": 2,
+                "lsn": "30",
+                "updates": [
+                  {
+                    "subscriptionId": 1,
+                    "ops": [
+                      {
+                        "kind": 2,
+                        "key": "8000000000000001",
+                        "mask": "",
+                        "columns": {
+                          "Id": "1",
+                          "Zone": 1,
+                          "X": 12
+                        }
+                      },
+                      {
+                        "kind": 3,
+                        "key": "8000000000000002",
+                        "mask": "",
+                        "columns": null
+                      },
+                      {
+                        "kind": 1,
+                        "key": "8000000000000003",
+                        "mask": "",
+                        "columns": {
+                          "Id": "3",
+                          "Zone": 1,
+                          "X": 31
+                        }
+                      },
+                      {
+                        "kind": 2,
+                        "key": "8000000000000005",
+                        "mask": "",
+                        "columns": {
+                          "Id": "5",
+                          "Zone": 1,
+                          "X": 51
+                        }
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "send": "CallReducer 4: PutMover({\"tag\":\"Int64\",\"value\":\"1\"}, {\"tag\":\"Int64\",\"value\":\"1\"}, {\"tag\":\"Int64\",\"value\":\"14\"}).",
+          "receive": [
+            {
+              "hex": "97040104c320c0c0",
+              "expect": {
+                "type": "ReducerResult",
+                "channel": 1,
+                "requestId": 4,
+                "ok": true,
+                "lsn": "32",
+                "errorCode": null,
+                "message": null
+              }
+            }
+          ]
+        },
+        {
+          "send": "Another identity moves row 1 again, and the lane is released. Three frames: the other identity's first move, this connection's own commit at its own LSN with its own op (never merged), and the last move.",
+          "receive": [
+            {
+              "hex": "9409021f919201919402c4088000000000000001c4100100000000000000010000000d000000c400",
+              "expect": {
+                "type": "TransactionUpdate",
+                "channel": 2,
+                "lsn": "31",
+                "updates": [
+                  {
+                    "subscriptionId": 1,
+                    "ops": [
+                      {
+                        "kind": 2,
+                        "key": "8000000000000001",
+                        "mask": "",
+                        "columns": {
+                          "Id": "1",
+                          "Zone": 1,
+                          "X": 13
+                        }
+                      }
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "hex": "94090220919201919402c4088000000000000001c4100100000000000000010000000e000000c400",
+              "expect": {
+                "type": "TransactionUpdate",
+                "channel": 2,
+                "lsn": "32",
+                "updates": [
+                  {
+                    "subscriptionId": 1,
+                    "ops": [
+                      {
+                        "kind": 2,
+                        "key": "8000000000000001",
+                        "mask": "",
+                        "columns": {
+                          "Id": "1",
+                          "Zone": 1,
+                          "X": 14
+                        }
+                      }
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "hex": "94090221919201919402c4088000000000000001c4100100000000000000010000000f000000c400",
+              "expect": {
+                "type": "TransactionUpdate",
+                "channel": 2,
+                "lsn": "33",
+                "updates": [
+                  {
+                    "subscriptionId": 1,
+                    "ops": [
+                      {
+                        "kind": 2,
+                        "key": "8000000000000001",
+                        "mask": "",
+                        "columns": {
+                          "Id": "1",
+                          "Zone": 1,
+                          "X": 15
+                        }
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ]
     }
   ],
   "columnVectors": [

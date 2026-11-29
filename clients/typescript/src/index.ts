@@ -3,6 +3,12 @@
 export { MelangeClient, type MelangeClientOptions, type DispatchMode, type ReconnectPolicy, type WebSocketFactory, type WebSocketLike } from "./client.js";
 export { Subscription, CachedRow, MelangeError, SchemaMismatchError, type SubscriptionSink } from "./subscription.js";
 export { TableCache, TableCaches, TypedSubscription, CacheBinding, type TableCodec } from "./cache.js";
+export {
+  InterpolationBuffer,
+  type InterpolationBufferOptions,
+  type InterpolationSample,
+  type BufferedState,
+} from "./interpolation.js";
 export { MelangeSql, type MelangeSqlOptions, type SqlResult, type SqlValue } from "./sql.js";
 export { arg, trimDefaults, encodeArguments, decodeArguments, decodeTagged, encodeKey, TaggedReader, ArgTag, type Arg } from "./encoding.js";
 export {

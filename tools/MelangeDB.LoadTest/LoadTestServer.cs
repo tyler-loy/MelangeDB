@@ -44,6 +44,7 @@ internal sealed class LoadTestServer : IAsyncDisposable
     private Timer? _lagSampler;
     private LockSplitListener? _lockSplit;
     private readonly RescopeListener _rescopes = new();
+    private readonly ConflationListener _conflation = new();
     private WebApplication _hubApp = null!;
     private int _hubHttpPort;
     private int _nodeListenPort;
@@ -259,6 +260,7 @@ internal sealed class LoadTestServer : IAsyncDisposable
             LockedMsSum = _lockSplit?.LockedMs ?? 0,
             PostCommitMsSum = _lockSplit?.PostCommitMs ?? 0,
             RescopeCount = _rescopes.Count,
+            ConflatedRows = _conflation.Rows,
             RescopeMsSum = _rescopes.Milliseconds,
             WriteLockBusyMsByShard = WriteLockBusyMsByShard(),
             HandoffSteps = new Dictionary<string, StepStat>
@@ -416,6 +418,8 @@ internal sealed class LoadTestServer : IAsyncDisposable
                 .AddReducersFrom(typeof(WalkerReducers).Assembly);
             if (_options.HotStore == "paged")
                 melange.UsePagedHotStore();
+            if (_options.ConflatePositions)
+                melange.ConflateTableForMeasurement(nameof(PlayerPos));
         });
         builder.Services.AddSingleton<IShardStrategy>(provider => new SpatialShardStrategy(
             provider.GetRequiredService<SchemaRegistry>(),
@@ -585,6 +589,7 @@ internal sealed class LoadTestServer : IAsyncDisposable
             await StopAsync(_hubApp).ConfigureAwait(false);
         _lockSplit?.Dispose();
         _rescopes.Dispose();
+        _conflation.Dispose();
         if (_ownsRoot)
         {
             try

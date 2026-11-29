@@ -2,6 +2,7 @@ using System.Net.WebSockets;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using MelangeDB.Protocol;
+using MelangeDB.Server;
 
 namespace MelangeDB.Conformance;
 
@@ -48,6 +49,9 @@ public static class CorpusRecorder
         foreach (var session in await ResumeAsync(server, cancellationToken).ConfigureAwait(false))
             sessions.Add(session);
         sessions.Add(await ReauthenticateAsync(server, cancellationToken).ConfigureAwait(false));
+
+        // Last, so no earlier session's LSNs move.
+        sessions.Add(await ConflationAsync(server, cancellationToken).ConfigureAwait(false));
 
         return new JsonObject
         {
@@ -284,6 +288,70 @@ public static class CorpusRecorder
         session.Note("Reauthenticate with a token for a different subject.");
         await session.SendAsync(new ReauthenticateFrame(server.TokenFor("someone-else")), ct).ConfigureAwait(false);
         await session.ReceiveUntilClosedAsync(ct).ConfigureAwait(false);
+        return session.ToJson();
+    }
+
+    private static async Task<JsonObject> ConflationAsync(ConformanceServer server, CancellationToken ct)
+    {
+        await using var session = await RecordingSession.OpenAsync(
+            server,
+            "conflation",
+            "Mover is declared Conflate = true; the manifest marks it \"conflate\": true (C7.4). While this connection's frames wait to be sent, another identity's commits to the table merge into the waiting frame: one TransactionUpdate at the last commit's LSN, each row at its state as of that LSN, composed the way a client cache composes ops. It decodes and applies like any other frame. The connection's own commits are never merged.",
+            ct).ConfigureAwait(false);
+
+        var zone = new Dictionary<string, object?> { ["z"] = 1L };
+        await session.CallAsync(1, "PutMover", ReducerArgs.Encode(1L, 1, 10), ct).ConfigureAwait(false);
+        await session.CallAsync(2, "PutMover", ReducerArgs.Encode(2L, 1, 20), ct).ConfigureAwait(false);
+        await session.CallAsync(3, "PutMover", ReducerArgs.Encode(5L, 1, 50), ct).ConfigureAwait(false);
+        await session.SubscribeAsync(1, "SELECT * FROM Mover WHERE Zone = :z", zone, ct).ConfigureAwait(false);
+
+        session.Note(
+            "This connection's delta lane is held (the recorder's stand-in for a slow socket) while another identity commits ten times: " +
+            "row 1 updated to 11 then 12; row 2 updated to 21 then deleted; row 3 inserted at 30 then updated to 31; row 4 inserted at 40 then deleted; " +
+            "row 5 deleted then inserted at 51. Released, one frame arrives at the tenth commit's LSN: row 1 an update to 12, row 2 a delete, " +
+            "row 3 an insert at 31, row 5 an update to 51, and nothing for row 4.");
+        ulong last;
+        using (DeltaLaneHold.Hold(ConformanceServer.Caller))
+        {
+            server.CallAsWriter("PutMover", 1L, 1, 11);
+            server.CallAsWriter("PutMover", 2L, 1, 21);
+            server.CallAsWriter("PutMover", 3L, 1, 30);
+            server.CallAsWriter("PutMover", 4L, 1, 40);
+            server.CallAsWriter("DeleteMover", 5L);
+            server.CallAsWriter("PutMover", 1L, 1, 12);
+            server.CallAsWriter("DeleteMover", 2L);
+            server.CallAsWriter("PutMover", 3L, 1, 31);
+            server.CallAsWriter("DeleteMover", 4L);
+            last = server.CallAsWriter("PutMover", 5L, 1, 51);
+        }
+
+        var merged = await session.ReceiveAsync(frames => frames.Any(f => f is TransactionUpdateFrame t && t.Lsn == last), ct).ConfigureAwait(false);
+        if (merged.OfType<TransactionUpdateFrame>().Count() != 1)
+            throw new InvalidOperationException($"Expected one merged frame, got [{string.Join(", ", merged)}].");
+
+        session.Note("Held again: another identity moves row 1, then this connection calls PutMover on row 1 itself.");
+        ulong own;
+        IDisposable hold = DeltaLaneHold.Hold(ConformanceServer.Caller);
+        try
+        {
+            server.CallAsWriter("PutMover", 1L, 1, 13);
+            var result = await session.CallAsync(4, "PutMover", ReducerArgs.Encode(1L, 1, 14), ct).ConfigureAwait(false);
+            own = result.OfType<ReducerResultFrame>().Single().Lsn;
+
+            session.Note(
+                "Another identity moves row 1 again, and the lane is released. Three frames: the other identity's first move, this connection's " +
+                "own commit at its own LSN with its own op (never merged), and the last move.");
+            last = server.CallAsWriter("PutMover", 1L, 1, 15);
+        }
+        finally
+        {
+            hold.Dispose();
+        }
+
+        var separate = await session.ReceiveAsync(frames => frames.Any(f => f is TransactionUpdateFrame t && t.Lsn == last), ct).ConfigureAwait(false);
+        var lsns = separate.OfType<TransactionUpdateFrame>().Select(static f => f.Lsn).ToList();
+        if (lsns.Count != 3 || lsns[1] != own)
+            throw new InvalidOperationException($"Expected three frames with the own commit's LSN {own} second, got [{string.Join(", ", lsns)}].");
         return session.ToJson();
     }
 

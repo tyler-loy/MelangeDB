@@ -420,8 +420,13 @@ internal sealed class SubscriptionEngine
         foreach (var (sink, touched) in _touched)
         {
             var updates = new List<SubscriptionUpdate>(touched.Count);
+            var conflated = false;
             foreach (var subscription in touched)
             {
+                // A conflated table's update is marked for the connection, which may merge it with
+                // the subscription's pending ops (road-to-0.6 phase 37); the mark is not on the wire.
+                var conflate = subscription.Schema.Conflate;
+                conflated |= conflate;
                 SubscriptionUpdate update;
                 if (subscription.Group is { } group)
                 {
@@ -429,11 +434,11 @@ internal sealed class SubscriptionEngine
                     // bytes are shared; a lone member's frame is encoded on its send loop as before.
                     if (group.Members.Count > 1)
                         group.EncodedOps ??= MessagePackFrameSerializer.EncodeOps(group.Ops!);
-                    update = new SubscriptionUpdate(subscription.Id, group.Ops!) { EncodedOps = group.EncodedOps };
+                    update = new SubscriptionUpdate(subscription.Id, group.Ops!) { EncodedOps = group.EncodedOps, Conflated = conflate };
                 }
                 else
                 {
-                    update = new SubscriptionUpdate(subscription.Id, subscription.PendingOps!);
+                    update = new SubscriptionUpdate(subscription.Id, subscription.PendingOps!) { Conflated = conflate };
                     subscription.PendingOps = null;
                 }
 
@@ -441,7 +446,11 @@ internal sealed class SubscriptionEngine
                 _telemetry?.RecordDeltaRows(subscription.Schema.Name, update.Ops.Count);
             }
 
-            sink.EnqueueDeltaQuietly(new TransactionUpdateFrame(record.Lsn, updates) { Channel = MelangeChannels.Data });
+            var frame = new TransactionUpdateFrame(record.Lsn, updates) { Channel = MelangeChannels.Data };
+            if (conflated)
+                sink.EnqueueCommitQuietly(frame, record.Caller);
+            else
+                sink.EnqueueDeltaQuietly(frame);
             woken[next++] = sink;
         }
 

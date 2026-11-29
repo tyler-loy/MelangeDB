@@ -32,6 +32,8 @@ public static partial class ConformanceSuite
         new("reauthenticate", "C13.1, C13.2", ReauthenticateAsync),
         new("resume-new-epoch", "C10.2, C10.4, C8.2", ResumeNewEpochAsync),
         new("overflow-resync", "C11.1, C8.2", OverflowResyncAsync),
+        new("conflation", "C7.4, C8.1", ConflationAsync),
+        new("interpolation-buffer", "C7.5", InterpolationBufferAsync),
 
         // Last: it moves the shared server's clock, which every later resume window would feel.
         new("heartbeat", "C12.1", HeartbeatAsync),

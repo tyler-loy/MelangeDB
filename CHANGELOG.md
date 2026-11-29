@@ -78,6 +78,45 @@ runs all of them against this release.
 
 ### Added
 
+- **Conflation for position-like tables** (road-to-0.6 phase 37,
+  [plan](docs/road-to-0.6/plan-phase-37.md)). Declare `[Table(Public = true, Conflate = true)]` and
+  a subscriber that is behind receives each row's newest state instead of every intermediate one:
+  while a connection's newest frame waits to be sent, later commits to the table merge into it.
+  - **What a merged frame guarantees** (C7.4 in
+    [CLIENT-CONFORMANCE.md](docs/CLIENT-CONFORMANCE.md#7-deltas)): every row in it shows its state
+    as of the frame's LSN, and ops compose the way a client cache composes them (insert then update
+    is an insert, update then delete a delete, insert then delete nothing, delete then insert an
+    update). A client that keeps up merges nothing. A client's own commits are never merged: its
+    call's frame arrives at the call's LSN with that commit's ops. Tables that do not declare it
+    keep one frame per commit, byte for byte.
+  - **No protocol change.** A merged frame is an ordinary `TransactionUpdate` with fewer ops, so
+    clients of any supported version apply it unchanged, and the gateway relays it undecoded.
+    Merging happens on the node serving the subscription (the shard node, or the hub), in the
+    connection's own queue; the backpressure ledger is credited by what a merge changes, so a slow
+    client on a conflated table stays under `Subscriptions:MaxBufferedBytes` far longer.
+  - **Measured** (the game's shape, 16 shards, the position table conflated against the same build
+    without it, interleaved): rows delivered per viewer fell by about a quarter, from 314–327 to
+    239–245 a second at 1,200 players and from 367–387 to 284–291 at 1,600, with about 30% fewer
+    bytes. At 1,600 players call-to-delta p50 fell from 1.1–1.7 s to 0.37–0.44 s and p99 from
+    7.5–8.3 s to 4.1–4.3 s, and rejected calls from about 10,000 and 21,000 to 0 and 450
+    ([LOAD-TESTING.md](docs/LOAD-TESTING.md#conflation-phase-37-2026-11-28)).
+  - **The schema says so:** the manifest marks the table `"conflate": true` (omitted otherwise, so
+    existing manifests and schema hashes are unchanged), C# table handles expose `Conflated`, and
+    TypeScript codecs carry `conflated: true`. `Conflate` on a table no client can subscribe to is
+    warning `MELANGE0033`, and ignored.
+  - **Metric:** `melange.subscription.conflated_rows`, the ops composed away, by table.
+  - **Load tool:** `--conflate-positions` marks the game shape's `PlayerPos` conflated for an A/B,
+    and the summary gains a `Conflation:` line.
+- **An interpolation buffer in both clients** (road-to-0.6 phase 37). `InterpolationBuffer<TKey,
+  TRow>` in `MelangeDB.Client` and `InterpolationBuffer` in `@melangedb/client` are a delay line
+  over row states: each state is recorded with the time it arrived, and a sample answers with the
+  two states around now minus the delay (or the two newest, with a fraction above 1, across a gap
+  longer than the delay). It never blends values: the curve, the gap policy and the snap
+  threshold are the caller's. `FeedFrom`/`feedFrom` attaches it to a typed cache or an untyped
+  subscription. See [CLIENT-BINDINGS.md](docs/CLIENT-BINDINGS.md#smoothing-motion-the-interpolation-buffer).
+- **The conformance suite covers both** (`conflation`, `interpolation-buffer`), and the corpus
+  records a merged frame (session `conflation`). The adapter protocol gains `bufferCreate`,
+  `bufferClock` and `bufferSample`.
 - **Rolling upgrades are a tested contract** (road-to-0.6 phase 35). The 0.5.0 notes said mixed-version
   clusters keep working; now a compatibility suite proves it, and the window it proves is written down
   in [docs/RELEASING.md](docs/RELEASING.md#the-upgrade-window): a cluster may run two adjacent minor

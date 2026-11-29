@@ -75,6 +75,7 @@ internal sealed record DiagnosticInfo(string DescriptorId, LocationInfo Location
         "MELANGE0027" => Diagnostics.KeepKeysOnNonArchiveTable,
         "MELANGE0028" => Diagnostics.InvalidProducerSignature,
         "MELANGE0029" => Diagnostics.UnserializableProducerResult,
+        "MELANGE0033" => Diagnostics.ConflateOnUnsubscribableTable,
         _ => throw new InvalidOperationException($"Unknown diagnostic id {id}."),
     };
 }
@@ -156,9 +157,10 @@ internal sealed record TableModel(
     EquatableArray<ColumnModel> Columns,
     EquatableArray<DiagnosticInfo> Diagnostics,
     EquatableArray<EnumModel> Enums = default,
-    bool KeepKeys = false)
+    bool KeepKeys = false,
+    bool Conflate = false)
 {
-    public bool IsValid => Diagnostics.Items.All(d => d.DescriptorId is "MELANGE0003" or "MELANGE0007");
+    public bool IsValid => Diagnostics.Items.All(d => d.DescriptorId is "MELANGE0003" or "MELANGE0007" or "MELANGE0033");
 }
 
 internal sealed record ParameterModel(

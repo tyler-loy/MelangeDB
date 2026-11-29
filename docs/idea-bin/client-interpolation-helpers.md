@@ -4,10 +4,12 @@
 behind the wire, interpolate positional columns between the last two known states, and expose the
 smoothed value to the game.
 
-**Status:** **scheduled** (2026-11-28) as half of [road-to-0.6](../road-to-0.6/README.md) phase 37,
-in the narrower form below: the delay-line buffer, with the interpolation curve left to the caller.
-It ships beside conflation, which is what makes it necessary. This entry stays as the argument for
-the scope.
+**Status:** **built** (2026-11-28) as half of [road-to-0.6](../road-to-0.6/README.md) phase 37
+([plan](../road-to-0.6/plan-phase-37.md)), in the narrower form below: `InterpolationBuffer` in the
+C# and TypeScript clients, a delay-line buffer with the interpolation curve left to the caller
+(C7.5 in [CLIENT-CONFORMANCE.md](../CLIENT-CONFORMANCE.md), and
+[CLIENT-BINDINGS.md](../CLIENT-BINDINGS.md#smoothing-motion-the-interpolation-buffer)). It ships
+beside conflation, which is what makes it necessary. This entry stays as the argument for the scope.
 
 ## Why this is here at all
 

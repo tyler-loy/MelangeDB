@@ -22,6 +22,7 @@ internal static partial class ModelExtractor
         string? shardBy = null;
         string? scheduled = null;
         var keepKeys = false;
+        var conflate = false;
         foreach (var named in attribute.NamedArguments)
         {
             switch (named.Key)
@@ -51,6 +52,9 @@ internal static partial class ModelExtractor
                     break;
                 case "KeepKeys":
                     keepKeys = named.Value.Value is true;
+                    break;
+                case "Conflate":
+                    conflate = named.Value.Value is true;
                     break;
             }
         }
@@ -127,6 +131,18 @@ internal static partial class ModelExtractor
             }
         }
 
+        // Conflation changes only what subscribers receive (road-to-0.6 phase 37), so on a table
+        // no client can subscribe to it does nothing. Harmless, so a warning, and the flag is
+        // dropped rather than carried into a registration that would never use it.
+        if (conflate && (!isPublic || tier == "Archive"))
+        {
+            var why = scheduled is not null
+                ? "a Scheduled table, which is always private"
+                : tier == "Archive" ? "an archive table, whose rows live only in Postgres" : "not Public";
+            diagnostics.Add(new DiagnosticInfo("MELANGE0033", typeLocation, new EquatableArray<string>([tableName, why])));
+            conflate = false;
+        }
+
         var columns = new List<ColumnModel>();
         var enums = new List<EnumModel>();
 
@@ -192,7 +208,8 @@ internal static partial class ModelExtractor
             Columns: new EquatableArray<ColumnModel>([.. columns]),
             Diagnostics: new EquatableArray<DiagnosticInfo>([.. diagnostics]),
             Enums: new EquatableArray<EnumModel>([.. enums]),
-            KeepKeys: keepKeys);
+            KeepKeys: keepKeys,
+            Conflate: conflate);
     }
 
     public static ReducerModel? ExtractReducer(GeneratorAttributeSyntaxContext context)

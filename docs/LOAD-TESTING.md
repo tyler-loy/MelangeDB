@@ -102,6 +102,7 @@ noted.
 | `--movers` | everyone | drive: only the first N players move; the rest connect, subscribe, and receive. Holds the commit rate fixed across a subscriber sweep. |
 | `--aoi` | — | drive: subscribe to an **area of interest** instead of the whole shard: the chunks within R chunks of the player (a square of side 2R+1), rescoped on every chunk step. Subscription SQL has equality and `BETWEEN`, and a chunk id packs x above y, so each table gets 2R+1 `WHERE ChunkId BETWEEN :lo AND :hi` strips, one per chunk column. R is at least 1, so a walker's next step stays in view. |
 | `--stay-in-block` | off | drive: every player roams inside the block it spawned in, so no one crosses into another shard and the run has no handoffs. Seam walkers are off with it. Set against the same run without it, it separates handoff cost from stepping and re-scoping. |
+| `--conflate-positions` | off | serve (and `all`, which passes it on): marks the position table `PlayerPos` conflated, as if it declared `[Table(Conflate = true)]` (road-to-0.6 phase 37), so one build runs both arms of an A/B. The summary's `Conflation:` line and `conflated_rows_per_s=` in `LOADTEST RESULT` count the row deltas merged away; zero without the switch. |
 | `--workstation-gc` | off | all: start the serve process with workstation GC (`DOTNET_gcServer=0`). The tool is built with Server GC, which is what a host on the Web SDK runs; this reproduces runs from before phase 31, which all used workstation GC. For a standalone serve, set `DOTNET_gcServer` yourself. The summary records the serve side's GC mode and core count either way. |
 | `--port` / `--listen` | 0 / 127.0.0.1 | Hub bind (gateway + stats). `--listen 0.0.0.0` accepts a remote driver. |
 | `--data` | temp dir | Data root for logs and hot stores; the temp default is deleted on exit. `all` passes it to the serve process it starts. |
@@ -557,6 +558,36 @@ end once sockets had drained further.
   phase 31 recorded (95 ms against 476 ms for the same shape) and B's is not.
 - **These A numbers are below phase 31's** for the same shape (680k–743k rows/s at 1,600). The
   machine was otherwise idle; the comparison that holds is A against B in the same session.
+
+### Conflation (phase 37), 2026-11-28
+
+[Phase 37](road-to-0.6/plan-phase-37.md) lets a table opt into conflation: a subscriber's queued
+updates to the same row merge before they are sent. The game's shape as above (`--nodes 4
+--world-blocks 4x4 --block-chunks 8x8 --aoi 2`), one build of the phase branch, with A = the
+position table as before and B = the same run with `--conflate-positions`, in the order A B B A at
+each size.
+
+| Run | Rows/client/s | KiB/s total | Composed away (rows/s) | Call-to-delta p50 / p99 | Server CPU, GC | Rejected | Result |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1,200 A | 313.8 | 33,109 | 0 | 476 ms / 5.08 s | 7.4 cores, 6.6% | 36 | pass |
+| 1,200 B | 239.1 | 23,295 | 124,899 | 268 ms / 5.70 s | 6.9 cores, 4.2% | 475 | pass |
+| 1,200 B | 245.3 | 23,856 | 124,908 | 343 ms / 5.16 s | 6.8 cores, 4.1% | 368 | pass |
+| 1,200 A | 326.8 | 34,426 | 0 | 421 ms / 5.35 s | 7.4 cores, 6.0% | 34,367 | pass |
+| 1,600 A | 387.2 | 54,867 | 0 | 1,138 ms / 8.33 s | 9.5 cores, 10.5% | 10,018 | pass |
+| 1,600 B | 291.1 | 37,607 | 221,003 | 368 ms / 4.32 s | 8.4 cores, 5.3% | 0 | pass |
+| 1,600 B | 283.9 | 36,656 | 233,962 | 439 ms / 4.14 s | 8.2 cores, 5.5% | 450 | pass |
+| 1,600 A | 366.5 | 52,128 | 0 | 1,689 ms / 7.48 s | 9.3 cores, 11.2% | 21,089 | pass |
+
+- **A viewer receives about a quarter fewer rows** and about 30% fewer bytes, for the same
+  positions on screen: what is composed away is intermediate states of rows a later update in the
+  same queued frame replaced.
+- **At 1,600 players the tail improves most**, because the connections that fall behind are the
+  ones that merge: p50 falls by about two thirds and p99 roughly halves, and rejected calls fall
+  from tens of thousands to a few hundred at most. At 1,200 players the p50 improves and the p99 is unchanged.
+- **The server does less work:** about a core less and half the GC pause time, from encoding and
+  sending fewer ops.
+- **Rejections vary between runs in both arms** (the second 1,200 A run's 34,367 were transient
+  rejections during a burst); compare the 1,600 rows, where B is consistently lower.
 
 ### Relating to the in-process hotspot ceiling
 

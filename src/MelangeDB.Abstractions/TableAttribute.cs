@@ -114,4 +114,17 @@ public sealed class TableAttribute : Attribute
     /// refuses it. Declaring it on any other tier is compile error MELANGE0027.
     /// </summary>
     public bool KeepKeys { get; set; }
+
+    /// <summary>
+    /// Conflate this table's deltas (road-to-0.6 phase 37), for position-like tables whose rows
+    /// change many times a second and whose viewers need only each row's newest state. A
+    /// subscriber's pending updates to one row then merge before they are sent: a client that is
+    /// behind receives one frame showing every row as of that frame's LSN, with insert then update
+    /// arriving as an insert, update then delete as a delete, and insert then delete as nothing,
+    /// instead of one frame per commit. A client that keeps up sees no difference, and a client's
+    /// own commits are never merged. Tables that do not declare it keep one frame per commit.
+    /// The schema manifest and the generated bindings say which tables conflate. Only meaningful on
+    /// a <see cref="Public"/> table: elsewhere it is warning MELANGE0033 and ignored.
+    /// </summary>
+    public bool Conflate { get; set; }
 }
