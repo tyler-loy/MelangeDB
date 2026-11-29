@@ -752,10 +752,19 @@ long it took, the part of a failover window that grows with the shard); `1904 Sh
 (Warning: a cursor, sidecar or dead letter could not be stored and is tried again; a new owner would read the
 older version, which means redelivery or a re-subscribe); `1905 ShardStorageCleanupFailed` (Debug: a blob
 nothing names could not be deleted); `1906 ShardStorageSegmentRolled` (Debug); `1907 ShardStorageRollFailed`
-(Warning: the next log segment could not be prepared or the last sealed; tried again). A shard whose storage
-stays out past the deadline logs `1018 ShardLogShipFailed` and refuses writes until it is reopened. The
-`melange-log` health check covers the node's own engine, not shard engines, and there are no append latency
-or retry metrics yet (phase 39 step 3).
+(Warning: the next log segment could not be prepared or the last sealed; tried again).
+
+**A shard whose storage stays out** past the deadline logs `1018 ShardLogShipFailed` and refuses writes.
+Its node closes it and reports it with its next heartbeat (`1777 ShardStorageUnreachable`, Warning, also
+when the account or this node's credential refused an open or an append), and the hub gives it to another
+live node that has not said the same lately, its replica first (`1778 ShardMovedOffStorageFailure`,
+Warning). With no such node the shard stays where it is, unserved, and its node goes on trying
+(`1779 NoNodeForUnreachableShard`, Error: when every node logs it, the account itself is unreachable).
+A node does not report a shard that is idle and has nothing to write, which needs nothing from the storage.
+`1780 ShardCloseFailed` (closing a shard's runtime threw) and `1781 ShardStorageMoveFailed` (the hub could
+not record the move; the node reports again) are both Warnings. The `melange-log` health check covers the
+node's own engine, not shard engines, and there are no append latency or retry metrics yet (phase 39
+step 3).
 
 ## Health checks
 

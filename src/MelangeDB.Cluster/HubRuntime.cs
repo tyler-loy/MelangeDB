@@ -1692,6 +1692,8 @@ internal sealed partial class HubRuntime : IDisposable
                     RaiseStaleTerms(session.NodeName, staleTerms);
                 if (heartbeat?.Originators is { Length: > 0 } originators)
                     AdoptRecordedOriginators(session.NodeName, originators);
+                if (heartbeat?.UnreachableStorage is { Length: > 0 } unreachable)
+                    MoveShardsOff(session.NodeName, unreachable);
 
                 // A node returning from a partition is alive again; shards orphaned while it was
                 // suspected dead get owners before the reply reports this node's assignments.
@@ -2387,6 +2389,85 @@ internal sealed partial class HubRuntime : IDisposable
     [LoggerMessage(EventId = 1706, EventName = "HandoffAborted", Level = LogLevel.Warning,
         Message = "Handoff {HandoffId}: import failed; player {Player} stays on shard {FromShard} (destination was {ToShard}).")]
     private static partial void LogHandoffAborted(ILogger logger, string handoffId, string player, ulong fromShard, ulong toShard);
+
+    // Which nodes have said they cannot reach which shard's storage, and when: a shard is not moved
+    // back to one of them for a while. With the storage out altogether every node says it, and each
+    // shard then stays where it last was until the memory lapses.
+    private readonly ConcurrentDictionary<(ulong Shard, string Node), long> _storageRefusals = new();
+
+    private TimeSpan StorageRefusalMemory => TimeSpan.FromMilliseconds(Math.Max(30_000, 6L * Cluster.FailureTimeoutMs));
+
+    /// <summary>
+    /// A node that cannot reach a shard's storage while its heartbeats still arrive must not keep
+    /// the shard (road-to-0.6 phase 39). It has closed it already; this gives it to another live
+    /// node that has not said the same, the shard's replica first, under a new fencing token. With
+    /// no such node the shard stays, and the node goes on trying to open it.
+    /// </summary>
+    private void MoveShardsOff(string nodeName, ulong[] shards)
+    {
+        var memory = StorageRefusalMemory;
+        foreach (var (key, at) in _storageRefusals)
+        {
+            if (_time.GetElapsedTime(at) > memory)
+                _storageRefusals.TryRemove(new KeyValuePair<(ulong, string), long>(key, at));
+        }
+
+        foreach (var value in shards)
+        {
+            var shard = new ShardKey(value);
+            try
+            {
+                lock (_deathLock)
+                {
+                    if (_membership.GetAssignment(shard) is not { } assignment || assignment.NodeName != nodeName
+                        || _drainsInFlight.ContainsKey(shard))
+                    {
+                        continue;
+                    }
+
+                    _storageRefusals[(value, nodeName)] = _time.GetTimestamp();
+                    var owned = _membership.AllAssignments()
+                        .Where(static a => a.NodeName is not null)
+                        .GroupBy(static a => a.NodeName!, StringComparer.Ordinal)
+                        .ToDictionary(static g => g.Key, static g => g.Count(), StringComparer.Ordinal);
+                    var target = _membership.Nodes()
+                        .Where(node => node.Alive && node.NodeName != nodeName && !_storageRefusals.ContainsKey((value, node.NodeName)))
+                        .Select(static node => node.NodeName)
+                        .OrderBy(name => name == assignment.ReplicaNode ? 0 : 1)
+                        .ThenBy(name => owned.GetValueOrDefault(name))
+                        .ThenBy(static name => name, StringComparer.Ordinal)
+                        .FirstOrDefault();
+                    if (target is null)
+                    {
+                        LogNoNodeForUnreachableShard(_logger, value, nodeName);
+                        continue;
+                    }
+
+                    var next = _membership.Reassign(shard, target, _time.GetUtcNow());
+                    LogShardMovedOffStorageFailure(_logger, value, nodeName, target, next.FencingToken);
+                }
+            }
+            catch (Exception exception)
+            {
+                // The node reports again when its next open fails; the heartbeat itself must not.
+                LogShardStorageMoveFailed(_logger, value, nodeName, exception.Message);
+            }
+        }
+    }
+
+    [LoggerMessage(EventId = 1778, EventName = "ShardMovedOffStorageFailure", Level = LogLevel.Warning,
+        Message = "Shard {Shard} was moved from node '{NodeName}', which cannot reach its storage, to '{Destination}' under fencing token {FencingToken}.")]
+    private static partial void LogShardMovedOffStorageFailure(ILogger logger, ulong shard, string nodeName, string destination, long fencingToken);
+
+    [LoggerMessage(EventId = 1779, EventName = "NoNodeForUnreachableShard", Level = LogLevel.Error,
+        Message = "Node '{NodeName}' cannot reach the storage of shard {Shard}, and no other live node is left to take it: every other one has " +
+            "said the same lately, or there is none. The shard stays assigned there and is not served until a node reaches its storage. " +
+            "If every node reports this, the storage account itself is unreachable.")]
+    private static partial void LogNoNodeForUnreachableShard(ILogger logger, ulong shard, string nodeName);
+
+    [LoggerMessage(EventId = 1781, EventName = "ShardStorageMoveFailed", Level = LogLevel.Warning,
+        Message = "Shard {Shard} could not be moved off node '{NodeName}', which cannot reach its storage ({Reason}); it reports again.")]
+    private static partial void LogShardStorageMoveFailed(ILogger logger, ulong shard, string nodeName, string reason);
 
     /// <summary>
     /// Takes a node's reports of shards whose logs refused to open because they are already at a

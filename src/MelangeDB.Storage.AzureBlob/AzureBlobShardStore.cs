@@ -88,6 +88,9 @@ internal sealed partial class AzureBlobShardStore : IShardStore, IShardLogShippe
     private volatile bool _fenced;
     private volatile bool _disposed;
 
+    // Set once a write was given up on: closing then waits for the storage no further.
+    private volatile bool _unreachable;
+
     // Often-written files: the newest version not yet uploaded, and the one waiting for the log.
     private readonly Lock _pendingLock = new();
     private readonly Dictionary<string, PendingFile> _latest = new(StringComparer.Ordinal);
@@ -272,7 +275,21 @@ internal sealed partial class AzureBlobShardStore : IShardStore, IShardLogShippe
             }
             catch (Exception exception) when (ShardBlobs.IsTransient(exception))
             {
-                _blobs.Backoff("append to the commit log", exception, started, _blobs.Deadline, ref backoff);
+                try
+                {
+                    _blobs.Backoff("append to the commit log", exception, started, _blobs.Deadline, ref backoff);
+                }
+                catch (ShardStorageUnavailableException)
+                {
+                    _unreachable = true;
+                    throw;
+                }
+            }
+            catch (Exception exception) when (ShardBlobs.IsRefusal(exception))
+            {
+                // Refused for a reason retrying will not change, such as this node's credential.
+                _unreachable = true;
+                throw new ShardStorageUnavailableException($"Azure Blob storage refused an append to '{segment.Name}'.", exception);
             }
         }
 
@@ -573,6 +590,9 @@ internal sealed partial class AzureBlobShardStore : IShardStore, IShardLogShippe
                     {
                         _waiting[file] = version;
                     }
+
+                    if (exception is ShardStorageUnavailableException)
+                        return; // The rest would wait out the deadline one by one.
                 }
             }
         }
@@ -748,17 +768,28 @@ internal sealed partial class AzureBlobShardStore : IShardStore, IShardLogShippe
     {
         if (_disposed)
             return;
-        using (var stopped = new ManualResetEvent(false))
+        if (_unreachable)
         {
+            // An upload may be waiting out the deadline. It writes where only this incarnation
+            // did, so it is left to fail, or to arrive where nobody reads.
+            _uploadTimer.Dispose();
+        }
+        else
+        {
+            using var stopped = new ManualResetEvent(false);
             if (_uploadTimer.Dispose(stopped))
                 stopped.WaitOne(TimeSpan.FromSeconds(30));
         }
 
         try
         {
-            if (!_fenced)
+            // With the storage not answering, what is still held is left: each file would wait out
+            // the deadline in turn. What is lost is a cursor's progress, which means redelivery.
+            if (!_fenced && !_unreachable)
+            {
                 Upload(force: true);
-            AwaitPreparation();
+                AwaitPreparation();
+            }
         }
         catch (Exception exception) when (exception is RequestFailedException or IOException or InvalidOperationException or AggregateException)
         {

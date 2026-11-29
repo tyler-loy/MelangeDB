@@ -103,6 +103,21 @@ public sealed partial class AzureBlobShardStorage : IShardStorage
                 "Cluster:ShardStorage = AzureBlob needs CommitLog:FsyncPolicy OnCommit or Interval and CommitLog:GroupCommit true.");
         }
 
+        try
+        {
+            return Take(request);
+        }
+        catch (Exception exception) when (ShardBlobs.IsRefusal(exception))
+        {
+            // A credential or a permission this node lacks, as far as the cluster is concerned the
+            // same as not reaching the account: another node may.
+            throw new ShardStorageUnavailableException(
+                $"Azure Blob storage refused this node while it opened shard {request.Shard}.", exception);
+        }
+    }
+
+    private AzureBlobShardStore Take(ShardStoreRequest request)
+    {
         EnsureContainer();
         var started = Stopwatch.GetTimestamp();
         var shardRoot = WorkingRoot(request.Options.Cluster.ShardDataPath, request.Shard);

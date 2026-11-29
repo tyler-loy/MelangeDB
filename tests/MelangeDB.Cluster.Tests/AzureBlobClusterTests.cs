@@ -361,6 +361,105 @@ public sealed class AzureBlobClusterTests : IAsyncLifetime
         Assert.Equal(6, promoted.Engine.CommittedView.Count<Mob>());
     }
 
+    [Fact]
+    public async Task A_node_that_cannot_reach_the_storage_hands_its_shard_to_one_that_can()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var severed = new SeverableTransport();
+        await using var cluster = await StartAsync([], severed);
+        var owner = await cluster.EnsureShardOwnedAsync(91);
+        var other = cluster.Nodes.Single(n => n != owner);
+        var shard = owner.Runtime.TryGetShard(new ShardKey(91))!;
+        shard.ReducerHost.Call("SpawnMob", ClusterFixture.Caller, 91u, 1);
+
+        severed.Sever(owner.Name); // Its heartbeats still arrive.
+        Assert.ThrowsAny<InvalidOperationException>(() => shard.ReducerHost.Call("SpawnMob", ClusterFixture.Caller, 91u, 2));
+
+        await ClusterFixture.WaitUntilAsync(
+            () => other.Runtime.TryGetShard(new ShardKey(91)) is not null, "the hub moved the shard to the node that reaches the storage");
+        Assert.Equal(other.Name, cluster.Hub.Membership.GetAssignment(new ShardKey(91))!.NodeName);
+        Assert.Null(owner.Runtime.TryGetShard(new ShardKey(91)));
+        Assert.True(cluster.Hub.Membership.Nodes().Single(n => n.NodeName == owner.Name).Alive);
+        var moved = other.Runtime.TryGetShard(new ShardKey(91))!;
+        Assert.Equal(1, Assert.Single(moved.Engine.CommittedView.Scan<Mob>()).Hp);
+        moved.ReducerHost.Call("SpawnMob", ClusterFixture.Caller, 91u, 3);
+        ct.ThrowIfCancellationRequested();
+    }
+
+    [Fact]
+    public async Task A_shard_assigned_to_a_node_that_cannot_reach_the_storage_is_opened_elsewhere()
+    {
+        var severed = new SeverableTransport();
+        await using var cluster = await StartAsync([], severed);
+        severed.Sever("node-a");
+
+        foreach (var shard in new ulong[] { 92, 93, 94 })
+            cluster.Coordinator.EnsureShard(new ShardKey(shard));
+
+        await ClusterFixture.WaitUntilAsync(
+            () => new ulong[] { 92, 93, 94 }.All(s => cluster.Node("node-b").Runtime.TryGetShard(new ShardKey(s)) is not null),
+            "every shard was opened by the node that reaches the storage",
+            timeoutSeconds: 60);
+        Assert.Empty(cluster.Node("node-a").Runtime.OwnedShards);
+    }
+
+    [Fact]
+    public async Task With_the_storage_out_everywhere_the_shard_stays_and_is_served_again_when_it_returns()
+    {
+        var severed = new SeverableTransport();
+        var log = new CapturedEvents();
+        await using var cluster = await StartAsync([], severed, configureHub: services => services.AddSingleton<ILoggerProvider>(log));
+        var owner = await cluster.EnsureShardOwnedAsync(95);
+        var shard = owner.Runtime.TryGetShard(new ShardKey(95))!;
+        shard.ReducerHost.Call("SpawnMob", ClusterFixture.Caller, 95u, 1);
+
+        severed.SeverAll();
+        Assert.ThrowsAny<InvalidOperationException>(() => shard.ReducerHost.Call("SpawnMob", ClusterFixture.Caller, 95u, 2));
+        await ClusterFixture.WaitUntilAsync(() => log.Count(1779) > 0, "the hub found no node left to move it to", timeoutSeconds: 60);
+        var moves = log.Count(1778);
+        Assert.Equal(1, moves); // One try on the other node, then it stays.
+
+        severed.Sever(null);
+        await ClusterFixture.WaitUntilAsync(
+            () => cluster.Nodes.Any(n => n.Runtime.TryGetShard(new ShardKey(95)) is { Engine.LogFailure: null }),
+            "the shard is served again", timeoutSeconds: 60);
+        Assert.Equal(1, cluster.ShardOf(95).Engine.CommittedView.Count<Mob>());
+        cluster.ShardOf(95).ReducerHost.Call("SpawnMob", ClusterFixture.Caller, 95u, 3);
+        Assert.Equal(1, log.Count(1778));
+    }
+
+    [Fact]
+    public async Task Stopping_a_node_whose_storage_is_out_waits_for_it_once_not_once_a_shard()
+    {
+        // Under Interval nothing has been appended, so each shard's close tries to ship.
+        var severed = new SeverableTransport();
+        await using var cluster = await StartAsync(
+            new()
+            {
+                ["MelangeDb:CommitLog:FsyncPolicy"] = "Interval",
+                ["MelangeDb:CommitLog:FsyncIntervalMs"] = "600000",
+            },
+            severed);
+        severed.Sever(null);
+        var shards = new ulong[] { 96, 97, 98, 99, 100, 101, 102, 103 };
+        foreach (var shard in shards)
+            await cluster.EnsureShardOwnedAsync(shard);
+        var node = cluster.Nodes.OrderByDescending(n => n.Runtime.OwnedShards.Count).First();
+        var owned = node.Runtime.OwnedShards;
+        Assert.True(owned.Count >= 4);
+        foreach (var shard in owned)
+            node.Runtime.TryGetShard(shard)!.ReducerHost.Call("SpawnMob", ClusterFixture.Caller, (uint)shard.Value, 1);
+
+        severed.Sever(node.Name);
+        var runtime = node.Runtime;
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        await Task.Run(runtime.Dispose, TestContext.Current.CancellationToken);
+
+        // The deadline is Cluster:FailureTimeoutMs: one, not one for each of at least four shards.
+        var deadline = TimeSpan.FromMilliseconds(2_000 * TestTime.Scale);
+        Assert.True(started.Elapsed < 2.5 * deadline, $"Closing {owned.Count} shards took {started.Elapsed.TotalSeconds:F1}s.");
+    }
+
     private const string BackupOwnerRole = "melange-backup-owner";
 
     [Fact]
@@ -561,12 +660,41 @@ public sealed class AzureBlobClusterTests : IAsyncLifetime
         }
     }
 
+    /// <summary>Counts the events a host logged, by event id.</summary>
+    private sealed class CapturedEvents : ILoggerProvider, ILogger
+    {
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<int, int> _events = new();
+
+        public int Count(int eventId) => _events.GetValueOrDefault(eventId);
+
+        public ILogger CreateLogger(string categoryName) => this;
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => logLevel >= LogLevel.Warning;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+            _events.AddOrUpdate(eventId.Id, 1, static (_, count) => count + 1);
+
+        public void Dispose()
+        {
+        }
+    }
+
     /// <summary>Cuts one node off from the storage, as a node that dies before its next append is.</summary>
     private sealed class SeverableTransport
     {
         private volatile string? _severed;
+        private volatile bool _all;
 
-        public void Sever(string node) => _severed = node;
+        public void Sever(string? node)
+        {
+            _all = false;
+            _severed = node;
+        }
+
+        public void SeverAll() => _all = true;
 
         public HttpPipelinePolicy For(string node) => new Policy(this, node);
 
@@ -574,7 +702,7 @@ public sealed class AzureBlobClusterTests : IAsyncLifetime
         {
             public override void Process(HttpMessage message, ReadOnlyMemory<HttpPipelinePolicy> pipeline)
             {
-                if (transport._severed == node)
+                if (transport._all || transport._severed == node)
                     throw new IOException("Severed from the storage (injected).");
                 ProcessNext(message, pipeline);
             }

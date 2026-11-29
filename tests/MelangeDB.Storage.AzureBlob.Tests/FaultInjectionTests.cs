@@ -139,6 +139,56 @@ public sealed class FaultInjectionTests(AzuriteFixture azurite) : IDisposable
         Assert.Equal(["kept"], next.Names()); // It never arrived.
     }
 
+    [Theory]
+    [InlineData(FsyncPolicy.Interval)]
+    [InlineData(FsyncPolicy.OnCommit)]
+    public void Closing_a_shard_whose_storage_is_out_waits_for_it_once_not_once_a_file(FsyncPolicy policy)
+    {
+        Cluster.FailureTimeoutMs = 1_000;
+        var a = Cluster.Node("a");
+        a.FsyncPolicy = policy;
+        a.FsyncIntervalMs = 600_000;
+        var owner = a.Open(1, term: 1);
+        owner.Add("kept");
+        owner.Engine.ShipThrough(owner.Engine.Log.HeadLsn);
+        if (policy == FsyncPolicy.Interval)
+            owner.Add("unshipped");
+        for (var i = 0; i < 6; i++)
+            owner.Write($"border-from-{i}.cursor", "1");
+        a.Faults!.Decide = (_, _) => Fault.Busy;
+        if (policy == FsyncPolicy.OnCommit)
+            Assert.Throws<CommitOutcomeUnknownException>(() => owner.Add("refused"));
+
+        var started = Stopwatch.GetTimestamp();
+        owner.Dispose();
+
+        // One deadline under Interval, spent shipping the tail. None once a commit has already
+        // waited it out. Never one for each of six files.
+        var deadline = TimeSpan.FromMilliseconds(1_000 * AzureCluster.TimeScale);
+        var limit = (policy == FsyncPolicy.Interval ? 1.7 : 0.7) * deadline;
+        Assert.True(Stopwatch.GetElapsedTime(started) < limit, $"Closing took {Stopwatch.GetElapsedTime(started).TotalSeconds:F1}s.");
+        a.Faults.Decide = null;
+    }
+
+    [Fact]
+    public void An_append_the_service_refuses_outright_is_reported_as_the_storage_being_out_of_reach()
+    {
+        var a = Cluster.Node("a");
+        using var owner = a.Open(1, term: 1);
+        owner.Add("kept");
+        a.Faults!.Decide = (call, _) => call == StorageCall.Append ? Fault.Refused : Fault.None;
+
+        var failed = Assert.Throws<CommitOutcomeUnknownException>(() => owner.Add("refused"));
+
+        Assert.IsType<ShardStorageUnavailableException>(failed.InnerException);
+        a.Faults.Decide = null;
+        var b = Cluster.Node("b");
+        b.Faults!.Decide = (_, _) => Fault.Refused;
+        var unreadable = Assert.Throws<ShardStorageUnavailableException>(() => b.Open(2, term: 1));
+        Assert.NotNull(unreadable.InnerException);
+        b.Faults.Decide = null;
+    }
+
     [Fact]
     public void A_commit_whose_append_arrived_but_was_never_answered_is_there_once()
     {

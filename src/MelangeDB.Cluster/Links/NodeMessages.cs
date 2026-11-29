@@ -83,11 +83,16 @@ internal sealed record ShardLoadDto(
 
 /// <summary>
 /// The heartbeat's body: every owned shard's current load sample, the shards this node could not
-/// open because their logs are at a higher ownership term than it was given (#314), and the
-/// originator records that refused an open because they disagree with the assignment (#335). A hub
-/// from before the reports ignores them.
+/// open because their logs are at a higher ownership term than it was given (#314), the
+/// originator records that refused an open because they disagree with the assignment (#335), and
+/// the shards this node has closed or could not open because it cannot reach their storage, which
+/// it asks the hub to give to another node (phase 39). A hub from before a report ignores it.
 /// </summary>
-internal sealed record HeartbeatRequest(ShardLoadDto[] Loads, StaleTermDto[]? StaleTerms = null, RecordedOriginatorDto[]? Originators = null);
+internal sealed record HeartbeatRequest(
+    ShardLoadDto[] Loads,
+    StaleTermDto[]? StaleTerms = null,
+    RecordedOriginatorDto[]? Originators = null,
+    ulong[]? UnreachableStorage = null);
 
 /// <summary>
 /// One shard whose log refused to open: the node held <see cref="HeldToken"/>, and the log is

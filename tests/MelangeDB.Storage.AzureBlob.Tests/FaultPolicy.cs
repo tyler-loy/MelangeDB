@@ -32,6 +32,9 @@ public enum Fault
 
     /// <summary>No answer until the caller gives up.</summary>
     Hang,
+
+    /// <summary>The service turns the request down for good, as for a credential it does not accept.</summary>
+    Refused,
 }
 
 /// <summary>
@@ -97,6 +100,8 @@ public sealed class FaultPolicy : HttpPipelinePolicy
         {
             case Fault.Busy:
                 throw new RequestFailedException(503, "The server is busy (injected).", "ServerBusy", null);
+            case Fault.Refused:
+                throw new RequestFailedException(403, "Not authorized (injected).", "AuthorizationFailure", null);
             case Fault.Dropped:
                 throw new IOException("The connection was dropped before the request (injected).");
             case Fault.LostReply:

@@ -40,6 +40,10 @@ internal sealed partial class ShardBlobs
         _ => false,
     };
 
+    /// <summary>The service, or the credential, turning a request down in a way retrying will not change.</summary>
+    public static bool IsRefusal(Exception exception) =>
+        exception is RequestFailedException or Azure.Identity.AuthenticationFailedException;
+
     public static bool IsConflict(RequestFailedException failed) =>
         failed.ErrorCode == BlobErrorCode.BlobAlreadyExists || failed.ErrorCode == BlobErrorCode.ConditionNotMet;
 

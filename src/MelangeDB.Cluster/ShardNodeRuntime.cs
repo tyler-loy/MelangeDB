@@ -47,6 +47,15 @@ internal sealed partial class ShardNodeRuntime : IDisposable
     // open is retried on the beat after, which reports again if the hub has not adopted it yet.
     private readonly Dictionary<ShardKey, RecordedOriginatorDto> _originatorReports = [];
 
+    // Shards closed, or not opened, because this node could not reach their storage, sent once on
+    // the next heartbeat for the hub to place elsewhere (phase 39). Under _shardsLock.
+    private readonly HashSet<ulong> _unreachableStorage = [];
+
+    // With shard storage that is not a filesystem, runtimes being closed on tasks of their own: a
+    // close can wait out the storage's deadline, and must not do so on the heartbeat or the lease
+    // watchdog. A reopen waits for its shard's. Under _shardsLock.
+    private readonly Dictionary<ShardKey, Task> _closing = [];
+
     /// <summary>The hub's latest assignment list as this node last received it, for opens that complete after it changed.</summary>
     private Dictionary<ShardKey, ShardAssignment> _assigned = [];
 
@@ -739,7 +748,7 @@ internal sealed partial class ShardNodeRuntime : IDisposable
                     continue;
                 var loads = CollectLoads();
                 var sent = _time.GetTimestamp();
-                var beat = await link.RequestAsync("heartbeat", new HeartbeatRequest(loads, StaleTermReports(), TakeOriginatorReports()), ct).ConfigureAwait(false);
+                var beat = await link.RequestAsync("heartbeat", new HeartbeatRequest(loads, StaleTermReports(), TakeOriginatorReports(), TakeUnreachableStorage()), ct).ConfigureAwait(false);
                 RenewLease(sent);
                 var beatReply = beat!.Value.Read<HeartbeatReply>()!;
                 ApplyAssignments(beatReply.Assignments);
@@ -898,12 +907,12 @@ internal sealed partial class ShardNodeRuntime : IDisposable
 
             _shards.Clear();
             _replicaSubscribedFrom = ulong.MaxValue;
+            CloseLaterLocked(parked);
         }
 
         Metrics.LeaseLapsed();
         _leaseLapses.Add(1, new KeyValuePair<string, object?>("node", NodeName));
-        foreach (var runtime in parked)
-            runtime.Dispose();
+        CloseNow(parked);
         if (parked.Count > 0)
             LogShardsParked(_logger, NodeName, parked.Count);
     }
@@ -977,6 +986,15 @@ internal sealed partial class ShardNodeRuntime : IDisposable
                     reopenNextBeat.Add(shard);
                     shardSetChanged = true;
                     LogShardEngineFailed(_logger, shard.Value, NodeName, failure.Message);
+
+                    // Reopening here would fail the same way while the storage cannot be reached
+                    // from this node; another node may reach it.
+                    if (ShardStorage.Kind != ShardStorageKind.FileSystem && IsStorageUnreachable(failure))
+                    {
+                        _unreachableStorage.Add(shard.Value);
+                        LogShardStorageUnreachable(_logger, shard.Value, NodeName, failure.Message);
+                    }
+
                     continue;
                 }
 
@@ -1047,10 +1065,75 @@ internal sealed partial class ShardNodeRuntime : IDisposable
             // A shard-set change moves the replication low-water mark; force a re-subscribe.
             if (shardSetChanged)
                 _replicaSubscribedFrom = ulong.MaxValue;
+            CloseLaterLocked(closed);
         }
 
-        foreach (var runtime in closed)
+        CloseNow(closed);
+    }
+
+    /// <summary>
+    /// Closes runtimes already out of the shard set, when the shard storage is not a filesystem: each
+    /// on a task of its own, side by side, remembered so that a reopen waits for it. Caller holds
+    /// <see cref="_shardsLock"/>. Nothing for a filesystem, whose closes are <see cref="CloseNow"/>'s.
+    /// </summary>
+    private void CloseLaterLocked(List<ShardRuntime> runtimes)
+    {
+        if (ShardStorage.Kind == ShardStorageKind.FileSystem)
+            return;
+        foreach (var runtime in runtimes)
+        {
+            var shard = runtime.Shard;
+            var before = _closing.GetValueOrDefault(shard) ?? Task.CompletedTask;
+            _closing[shard] = Task.WhenAll(before, Task.Run(() =>
+            {
+                try
+                {
+                    runtime.Dispose();
+                }
+                catch (Exception exception)
+                {
+                    LogShardCloseFailed(_logger, shard.Value, NodeName, exception.Message);
+                }
+            }));
+        }
+    }
+
+    /// <summary>A filesystem shard's close: here and now, outside the shard-set lock.</summary>
+    private void CloseNow(List<ShardRuntime> runtimes)
+    {
+        if (ShardStorage.Kind != ShardStorageKind.FileSystem)
+            return;
+        foreach (var runtime in runtimes)
             runtime.Dispose();
+    }
+
+    /// <summary>Whether a failure is the shard storage not being reached, rather than another owner or damage.</summary>
+    private static bool IsStorageUnreachable(Exception exception)
+    {
+        for (Exception? current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is ShardStorageUnavailableException)
+                return true;
+            if (current is ShardStorageFencedException or StaleTermException)
+                return false;
+            if (current is AggregateException aggregate)
+                return aggregate.InnerExceptions.Any(IsStorageUnreachable);
+        }
+
+        return false;
+    }
+
+    /// <summary>The unreachable-storage reports for the next heartbeat, or null when there are none; taking them clears them.</summary>
+    private ulong[]? TakeUnreachableStorage()
+    {
+        lock (_shardsLock)
+        {
+            if (_unreachableStorage.Count == 0)
+                return null;
+            ulong[] shards = [.. _unreachableStorage];
+            _unreachableStorage.Clear();
+            return shards;
+        }
     }
 
     /// <summary>The stale-term reports for the next heartbeat, or null when there are none.</summary>
@@ -1144,6 +1227,15 @@ internal sealed partial class ShardNodeRuntime : IDisposable
                     return;
             }
 
+            // This node's own close of the shard, if one is still under way.
+            Task? closing;
+            lock (_shardsLock)
+            {
+                _closing.Remove(shard, out closing);
+            }
+
+            closing?.Wait();
+
             BeforeOpen?.Invoke(shard);
             var started = _time.GetTimestamp();
 
@@ -1219,6 +1311,18 @@ internal sealed partial class ShardNodeRuntime : IDisposable
                 {
                     if (_assigned.ContainsKey(shard))
                         _originatorReports[conflict.Report.Shard] = RecordedOriginatorDto.From(conflict.Report);
+                }
+            }
+
+            if (_shardStorage is { Kind: not ShardStorageKind.FileSystem } && IsStorageUnreachable(exception))
+            {
+                lock (_shardsLock)
+                {
+                    if (_assigned.ContainsKey(shard))
+                    {
+                        _unreachableStorage.Add(shard.Value);
+                        LogShardStorageUnreachable(_logger, shard.Value, NodeName, exception.Message);
+                    }
                 }
             }
 
@@ -1457,8 +1561,20 @@ internal sealed partial class ShardNodeRuntime : IDisposable
             _replicaSubscribedFrom = ulong.MaxValue;
         }
 
-        runtime.Engine.TakeSnapshot();
-        var head = runtime.Engine.Log.HeadLsn;
+        ulong head;
+        try
+        {
+            runtime.Engine.TakeSnapshot();
+            head = runtime.Engine.Log.HeadLsn;
+        }
+        catch (Exception) when (ShardStorage.Kind != ShardStorageKind.FileSystem)
+        {
+            // The snapshot could not be stored. The drain fails, and the shard, already out of the
+            // shard set, must not stay open: it reopens when the hub abandons the drain.
+            runtime.Dispose();
+            throw;
+        }
+
         runtime.Dispose();
         LogShardQuiesced(_logger, shard.Value, NodeName, head);
         return new ShardDrainReply(head);
@@ -2339,6 +2455,8 @@ internal sealed partial class ShardNodeRuntime : IDisposable
 
         if (opening.Length > 0)
             Task.WaitAll(opening, TimeSpan.FromSeconds(30));
+        List<ShardRuntime> owned;
+        Task[] closing;
         lock (_shardsLock)
         {
             foreach (var forwarder in _forwarders.Values)
@@ -2350,10 +2468,19 @@ internal sealed partial class ShardNodeRuntime : IDisposable
             foreach (var monitor in _boundaryMonitors.Values)
                 monitor.Dispose();
             _boundaryMonitors.Clear();
-            foreach (var runtime in _shards.Values)
-                runtime.Dispose();
+            owned = [.. _shards.Values];
             _shards.Clear();
+            if (_shardStorage is not null)
+                CloseLaterLocked(owned);
+            closing = [.. _closing.Values];
         }
+
+        if (_shardStorage is not null)
+            CloseNow(owned);
+
+        // Side by side, and bounded: with the storage out, each waits out its deadline.
+        if (closing.Length > 0)
+            Task.WaitAll(closing, TimeSpan.FromSeconds(30));
     }
 
     [LoggerMessage(EventId = 1707, EventName = "ShardOpened", Level = LogLevel.Information,
@@ -2379,6 +2506,14 @@ internal sealed partial class ShardNodeRuntime : IDisposable
     [LoggerMessage(EventId = 1769, EventName = "OriginatorInventoryFailed", Level = LogLevel.Warning,
         Message = "Node '{NodeName}' could not read the originator records under '{ShardDataPath}' ({Reason}); it registers without them, and each shard's open still checks its own record.")]
     private static partial void LogOriginatorInventoryFailed(ILogger logger, string nodeName, string shardDataPath, string reason);
+
+    [LoggerMessage(EventId = 1777, EventName = "ShardStorageUnreachable", Level = LogLevel.Warning,
+        Message = "Node '{NodeName}' cannot reach the shard storage for shard {Shard} ({Reason}); it has closed it and asks the hub to give it to another node.")]
+    private static partial void LogShardStorageUnreachable(ILogger logger, ulong shard, string nodeName, string reason);
+
+    [LoggerMessage(EventId = 1780, EventName = "ShardCloseFailed", Level = LogLevel.Warning,
+        Message = "Closing shard {Shard} on node '{NodeName}' failed ({Reason}); its next open takes it from the shard storage whatever was left here.")]
+    private static partial void LogShardCloseFailed(ILogger logger, ulong shard, string nodeName, string reason);
 
     [LoggerMessage(EventId = 1753, EventName = "ShardOpenFailed", Level = LogLevel.Warning,
         Message = "Shard {Shard} could not be opened on node '{NodeName}' ({Reason}); the next heartbeat retries. The hub link and this node's other shards are unaffected.")]
