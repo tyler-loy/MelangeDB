@@ -42,6 +42,7 @@ All packages ship together at one version. Add the rest as you need them:
 | `MelangeDB.Client` | A C# client (a game client, a bot, a tool) |
 | `@melangedb/client` (npm) | A browser or Node client, with bindings from `melange generate --lang ts` ([docs](docs/CLIENT-BINDINGS.md#typescript)) |
 | `MelangeDB.Cluster` | Running more than one node |
+| `MelangeDB.Aspire.Hosting` | Running a hub, shard nodes and Postgres from an Aspire AppHost ([docs](docs/ASPIRE.md)) |
 | `MelangeDB.Storage.Postgres` | The optional relational backplane and the archive tier |
 | `MelangeDB.OpenTelemetry` | Exporting MelangeDB's spans and metrics through OpenTelemetry |
 | `MelangeDB.Mcp` | An opt-in endpoint for coding agents ([docs](docs/MCP.md)) |
@@ -157,6 +158,8 @@ manifest reaches both. Runnable hosts and a client are in [`samples/`](samples).
 - Shard HA: an ownership fence, failure detection, and warm replicas promoted on failure.
 - Shared subscription fan-out. On the reference game's shape (16 shards), 1,200 players run cleanly
   ([numbers](docs/LOAD-TESTING.md)).
+- An Aspire integration: a hub, shard nodes and Postgres from one AppHost, with MelangeDB's telemetry
+  in the dashboard ([docs](docs/ASPIRE.md)).
 
 **Operations and tooling**
 - Backup and restore: `.mbak` archives, point-in-time restore, clones, and verification by booting
@@ -188,6 +191,8 @@ Building on it:
   suite that checks it.
 - **[CLUSTERING.md](docs/CLUSTERING.md)**: the four table placements, hub and shard roles, and why
   *you* define the sharding function.
+- **[ASPIRE.md](docs/ASPIRE.md)**: running a cluster from an Aspire AppHost, what each method sets,
+  and why it is local development only.
 - **[MIGRATION.md](docs/MIGRATION.md)**: schema changes in both tiers, and the add-a-column deploy
   end to end.
 - **[TESTING.md](docs/TESTING.md)**: testing reducers and ticks with `MelangeDB.Testing`.
@@ -233,6 +238,7 @@ The project:
 | `src/MelangeDB.Cluster` | Hub and shard roles, placement routing, handoff, HA. |
 | `src/MelangeDB.CodeGen` | The Roslyn generator: registrations, serializers, typed clients. |
 | `src/MelangeDB.OpenTelemetry` | Registers MelangeDB's signal names with OpenTelemetry. |
+| `src/MelangeDB.Aspire.Hosting` | The Aspire AppHost integration: a cluster's hub and shard nodes as project resources. |
 | `src/MelangeDB.Cli` | The `melange` tool: schema export, binding generation, backup and restore, and `inspect`. |
 | `src/MelangeDB.Mcp` | The MCP endpoint for agents, in the host's own pipeline. |
 | `src/MelangeDB.Testing` | The reducer test kit: a real engine on a hand-cranked clock. |
@@ -242,7 +248,7 @@ The project:
 | `tools/MelangeDB.Conformance.Adapter.CSharp` | The C# client's conformance adapter, the reference for other languages. |
 | `tools/MelangeDB.LoadTest` | The load rig behind the recorded performance numbers. |
 | `bench/MelangeDB.Benchmarks` | BenchmarkDotNet suites for the commit, apply and wire paths. |
-| `samples/` | A worker-service host with a console client, and a wallet that uses the archive tier and producers. |
+| `samples/` | A worker-service host with a console client, a wallet that uses the archive tier and producers, and a clustered game host with the Aspire AppHost that runs it. |
 | `tests/` | The test suites. |
 
 ## Building

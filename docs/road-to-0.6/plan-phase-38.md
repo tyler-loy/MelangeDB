@@ -1,9 +1,9 @@
 # Phase 38: an Aspire integration
 
-**Status:** planned (2026-11-28); the decisions below were all settled on 2026-11-28, when the owner
-took every leaning. The owner asked for it after an outside review suggested it. It is
-additive work, not 0.6's pay-down theme, but it is small enough to ship with 0.6. Nothing
-Aspire-related exists in the repo today.
+**Status:** built 2026-11-28 ([below](#built-2026-11-28)): step 0 as its own change, steps 1 and 2
+after it. The decisions below were all settled on 2026-11-28, when the owner took every leaning.
+The owner asked for it after an outside review suggested it. It is additive work, not 0.6's
+pay-down theme, but it is small enough to ship with 0.6.
 
 ## Why
 
@@ -175,6 +175,77 @@ shards.
    dashboard, such as drain this shard node or take a backup. Settled: not in the first version.
    They are useful, but they are product surface over operations that already have endpoints. Add
    them when someone asks.
+
+## Built (2026-11-28)
+
+As designed above, with these specifics. The user-facing description is [ASPIRE.md](../ASPIRE.md).
+
+- **Aspire 13.6.5**, the newest stable release at least two weeks old (17.0.0 was ten days old). It
+  is pinned once, as `AspireVersion` in `Directory.Build.props`. The AppHost SDK's version cannot
+  come from a property, so the sample AppHost writes it in its `Sdk` attribute and a build target
+  fails when it differs from `AspireVersion`. The AppHost sets `AspireUseCliBundle=false` (and
+  silences `ASPIRE010`), so DCP and the dashboard come from NuGet and a build needs no Aspire CLI.
+- **The API names, checked against 13.6.5.** `AddProject<TProject>` is current (there is no
+  `AddDotnetProject`; `AddCSharpApp` is for file-based apps). The secret is
+  `AddParameter(name, new GenerateParameterDefault { MinLength = 32, Special = false }, secret: true)`.
+  The hub's address is `ReferenceExpression.Create($"{link.Property(EndpointProperty.Host)}:{link.Property(EndpointProperty.Port)}")`;
+  13.6 also has `EndpointProperty.HostAndPort`, but the explicit expression is what the plan named
+  and reads plainly in the dashboard. The node-link endpoint is
+  `WithEndpoint(name: "node-link", scheme: "tcp", env: "MelangeDb__Cluster__NodeListenPort")`, which
+  binds the listener to the endpoint's target port.
+- **The cluster resource** is a plain `Resource` with an initial `Running` state, excluded from the
+  manifest; the nodes and the secret parameter are its children in the dashboard.
+- **What the plan left implicit, settled in the build.** Every node also gets its own
+  `CommitLog:Path`, `HotStore:Path` and `Events:DeadLetterPath` under the cluster's data directory,
+  since nodes of one project otherwise share `./data` and its log locks. Nodes are added without the
+  project's launch profile (`ExcludeLaunchProfile`), because its fixed port would be every node's.
+  Each node gets an HTTP health check on `/health`, which is what makes `WaitFor(hub)` wait for a
+  listening hub rather than a started process, and what lets a caller wait for a shard node to have
+  registered (its `melange-shard` check is unhealthy until then). `WithPostgres` takes any
+  connection-string resource and also waits for it. In publish mode no local paths are set, so a
+  hub alone publishes; `AddShardNode` refuses (`InvalidOperationException`) at the call. Shard names
+  run `a` to `z` and then `aa`, so any count gets distinct names.
+- **The sample host** (`MelangeDB.Sample.ClusterHost`) is one executable for every role: the hub
+  maps its socket and the gateway, a shard node maps the shard sockets. Its tables are `Explorer`
+  (Partitioned by chunk, spatial strategy, 4 by 4 chunk blocks), `Home` (Global and projected to
+  Postgres; the strategy's session locator reads it) and `Notice` (Replicated). It registers the
+  Postgres tier on the hub only: shard nodes hold no backplane tables, and one applier checkpoint
+  per Postgres schema is what the tier expects. Its `ServiceDefaults.cs` is the template's
+  telemetry and health half, with `AddMelangeDbInstrumentation()` on both builders.
+- **The sample console client is not in the AppHost.** It is generated from the worker sample's
+  schema (`Visitor`, `Greet`), so against the cluster host it would fail on its first subscription.
+  The end-to-end test is the cluster's client instead.
+- **No configuration key** was added. `Sample:DataPath` is the sample AppHost's own setting.
+
+**Tests.** `tests/MelangeDB.Aspire.Hosting.Tests`, 21 tests. `ClusterModelTests` (20) build a model
+without starting anything and run each resource's environment callbacks, comparing the unresolved
+values: the hub's role, name, secret and node-link endpoint bound to `NodeListenPort`; three shard
+nodes' distinct names, the hub address expression `{hub.bindings.node-link.host}:{hub.bindings.node-link.port}`
+and each one's own public endpoint; one shared `ShardDataPath` and per-node data paths; `WaitFor(hub)`
+(waiting for healthy), the health checks and the parent relationships; `WithPostgres` before and after
+the nodes, and no connection string without it; a later `WithEnvironment` winning; the generated
+secret parameter; a shard node before the hub and a second hub refused; publish mode refusing shard
+nodes with the shared-storage message, and writing no local paths for a hub; the suffix sequence (7
+cases); and the sample AppHost's model, read through Aspire's testing builder. The model tests use
+a plain `DistributedApplication.CreateBuilder`, because the testing builder starts from an AppHost
+entry point and these models are the tests' own. The end-to-end test (category `EndToEnd`) starts
+the sample AppHost through `DistributedApplicationTestingBuilder`, waits for the hub and both shard
+nodes to be healthy, posts a notice on the hub through the gateway, and spawns players in blocks
+until a `Step` reducer has run on both `shard-a` and `shard-b`, each reading the notice from its own
+Replicated copy; then it checks the hub's `Home` rows in Postgres. It takes about 23 seconds locally
+and passed four runs in a row. The PR job runs the model tests (the project is in
+`CI_TEST_PROJECTS`, and the filter excludes `EndToEnd`); `compat.yml`'s new `aspire` job runs the
+end-to-end test nightly and, through ci.yml's `compat` job, before `publish`.
+
+**Mutation checks** (restored after): dropping `WaitFor(hub)` fails the wait test; giving every node
+the cluster's name fails the hub, shard-name and sample-model tests; skipping the publish-mode
+refusal fails the publish test.
+
+**Found while building:** the gateway opens the blocks a player borders as soon as the player
+attaches (the approach pre-open), so with two nodes and fewest-shards placement, the main blocks
+along one row all landed on one node. The end-to-end test therefore tries blocks in two rows rather
+than predicting placement. The sample's first chunk decoder also did not sign-extend, so a block
+west or south of the origin decoded to the wrong shard; it does now.
 
 ## Not built here
 

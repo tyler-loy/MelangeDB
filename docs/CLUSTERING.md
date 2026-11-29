@@ -637,6 +637,23 @@ from its key on the first transfer. The shard id is its own column.
   `IArchiveReader` is hub-site whenever its hot rows are `Global` too, as the wallet's are.
 - **A shard may itself be replicated** (Raft across nodes) for HA later, independently of this design.
 
+## Running a cluster locally
+
+A hub and two shard nodes are three processes of one host, each with a role, a node name, the shared
+secret, the hub's node-link address, its own public address and the shared shard directory. Getting
+them consistent by hand is error-prone, so [ASPIRE.md](ASPIRE.md) does it from an Aspire AppHost:
+
+```csharp
+var cluster = builder.AddMelangeCluster("world").WithPostgres(postgres);
+cluster.AddHub<Projects.Game>("hub");
+cluster.AddShardNodes<Projects.Game>("shard", count: 2);
+```
+
+Each method sets the ordinary `MelangeDb:Cluster:*` keys above as environment variables. It is for
+local development: publishing shard nodes refuses, because the shared `ShardDataPath` needs storage
+every node can reach, which a generated deployment does not provide.
+`samples/MelangeDB.Sample.AppHost` runs one.
+
 ## Two axes of scale, not one
 
 Sharding alone does not solve the N² memory problem — it re-bills it as more machines. The world's cost

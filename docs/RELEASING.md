@@ -4,14 +4,14 @@ How MelangeDB packages are versioned, where they are published, and how a consum
 
 ## What ships
 
-Every library under `src/` is a NuGet package, thirteen of them:
+Every library under `src/` is a NuGet package, fourteen of them:
 
 `MelangeDB.Abstractions`, `MelangeDB.Core`, `MelangeDB.Protocol`, `MelangeDB.Client`,
 `MelangeDB.Server`, `MelangeDB.CodeGen`, `MelangeDB.Storage.Paged`, `MelangeDB.Storage.Postgres`,
-`MelangeDB.Cluster`, `MelangeDB.OpenTelemetry`, `MelangeDB.Cli`, `MelangeDB.Mcp`,
-`MelangeDB.Testing`.
+`MelangeDB.Cluster`, `MelangeDB.OpenTelemetry`, `MelangeDB.Aspire.Hosting`, `MelangeDB.Cli`,
+`MelangeDB.Mcp`, `MelangeDB.Testing`.
 
-At 0.6 only, a fourteenth project packs beside them: **`MelangeDB.Storage.Faster`**, the paged
+At 0.6 only, a fifteenth project packs beside them: **`MelangeDB.Storage.Faster`**, the paged
 store's package id before 0.6, as a forwarder. It is not a library. It carries no assembly (only an
 empty `lib/net10.0/_._`) and one dependency, on `MelangeDB.Storage.Paged` at the same version, so a
 consumer who bumps the old reference's version still restores the paged store. 0.6.x releases ship
@@ -61,7 +61,7 @@ Simple and boring, on purpose:
   [Consuming prereleases](#consuming-prereleases) — restoring from that feed needs
   authentication even though the repository is public.
 
-All thirteen packages always publish together at the same version, and so does
+All fourteen packages always publish together at the same version, and so does
 `@melangedb/client` on npm. There is no per-package versioning: a MelangeDB version is one coherent
 set, so a C#-only release still bumps the npm package, as the owner decided for phase 23.
 `clients/typescript/package.json` carries the version beside `VersionPrefix`, and CI's
@@ -85,7 +85,8 @@ package, and a second ecosystem tests it — see
    its own does nothing.
 3. Draft a GitHub Release against that tag, write the notes, and publish it. That starts the run.
 4. The `test`, `typescript` and `compat` jobs run first (`compat` is the
-   [upgrade window](#the-upgrade-window)'s suite, and a failure there blocks the release like any
+   [upgrade window](#the-upgrade-window)'s suite plus the Aspire sample's end-to-end test
+   ([ASPIRE.md](ASPIRE.md#the-sample)), and a failure there blocks the release like any
    other). When they pass, the `publish` job parks awaiting approval of the `release` environment. Approve it, and the packages go to nuget.org and then
    `@melangedb/client` to npm. Before approving, check that the npm trusted publisher is active
    (see [npm](#npm)): a new one lapses two days after it is created if nothing publishes through it.
@@ -356,7 +357,7 @@ dependency steady:
 <PackageReference Include="MelangeDB.Core" Version="0.1.1-ci.42" />
 ```
 
-All thirteen packages are pushed together at the same `-ci.N`, so pin them to one number. Prereleases
+All fourteen packages are pushed together at the same `-ci.N`, so pin them to one number. Prereleases
 are **not** a supported surface: they are whatever `main` was at that commit, they can be deleted,
 and the API may change between two consecutive ones. Use them to try a fix before a release exists,
 not to run anything you care about.
