@@ -129,6 +129,12 @@ public class HandoffSchedulerTests
             Assert.True(await second.Task.WaitAsync(TestTime.Dilated(TimeSpan.FromSeconds(10)), TestContext.Current.CancellationToken));
 
             Assert.Equal(2, scheduler.MovedToPool);
+
+            // The stall is logged after its work moves, on the thread that moved it, so the work can
+            // have run, and the next item moved, before the log arrives.
+            Assert.True(SpinWait.SpinUntil(
+                () => logger.Entries.Any(static entry => entry.EventId.Id == 1773),
+                TestTime.Dilated(TimeSpan.FromSeconds(10))));
             Assert.Single(logger.Entries, static entry => entry.EventId.Id == 1773);
         }
         finally
