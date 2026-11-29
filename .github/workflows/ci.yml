@@ -37,8 +37,11 @@ jobs:
       # contended-loop recipe in the PR histories of #19 and #21).
       # Individual stress tests inside the kept suites opt out the same way with
       # [Trait("Category", "Stress")] — the --filter below excludes them here, never locally.
+      # [Trait("Category", "EndToEnd")] is the Aspire sample's end-to-end test, which starts
+      # Postgres and three node processes: excluded here, run nightly and before a release
+      # publishes by compat.yml's `aspire` job.
       CI_TEST_PROJECTS: >-
-        Core CodeGen Transport Host Storage.Paged Storage.Postgres Testing Conformance
+        Core CodeGen Transport Host Storage.Paged Storage.Postgres Testing Conformance Aspire.Hosting
     steps:
       - uses: actions/checkout@v7
 
@@ -60,7 +63,7 @@ jobs:
         shell: bash
         run: |
           for name in $CI_TEST_PROJECTS; do
-            dotnet test "tests/MelangeDB.$name.Tests/MelangeDB.$name.Tests.csproj" -c Release --no-build --filter "Category!=Stress" 2>&1 | tee -a test-release.log
+            dotnet test "tests/MelangeDB.$name.Tests/MelangeDB.$name.Tests.csproj" -c Release --no-build --filter "Category!=Stress&Category!=EndToEnd" 2>&1 | tee -a test-release.log
           done
           # Zero-skip enforcement: the Postgres suite self-skips when Docker is missing, and a
           # silently skipped suite must fail loudly here. Matches any nonzero "Skipped:" count
@@ -102,7 +105,7 @@ jobs:
         shell: bash
         run: |
           for name in $CI_TEST_PROJECTS; do
-            dotnet test "tests/MelangeDB.$name.Tests/MelangeDB.$name.Tests.csproj" -c Debug --no-build --filter "Category!=Stress" 2>&1 | tee -a test-debug.log
+            dotnet test "tests/MelangeDB.$name.Tests/MelangeDB.$name.Tests.csproj" -c Debug --no-build --filter "Category!=Stress&Category!=EndToEnd" 2>&1 | tee -a test-debug.log
           done
           if grep -E 'Skipped:\s*[1-9]' test-debug.log; then
             echo '::error::Skipped tests detected in the Debug run; CI requires zero skips.'
@@ -250,7 +253,7 @@ jobs:
       # depending on Storage.Paged. It ships with 0.6 only; drop it from both lists after 0.6.x.
       PACKABLE: >-
         Abstractions Core Protocol Client Server CodeGen
-        Storage.Paged Storage.Faster Storage.Postgres Cluster OpenTelemetry Cli Mcp Testing
+        Storage.Paged Storage.Faster Storage.Postgres Cluster OpenTelemetry Aspire.Hosting Cli Mcp Testing
     steps:
       - uses: actions/checkout@v7
 
@@ -292,9 +295,10 @@ jobs:
             --api-key '${{ secrets.GITHUB_TOKEN }}' \
             --skip-duplicate
 
-  # The rolling-upgrade compatibility suite (docs/RELEASING.md, "The upgrade window"), on a
-  # published release only: `publish` needs it, so a release outside the window never publishes.
-  # The same workflow runs nightly on its own schedule; pull requests and pushes never run it.
+  # The rolling-upgrade compatibility suite (docs/RELEASING.md, "The upgrade window") and the Aspire
+  # sample's end-to-end test, on a published release only: `publish` needs them, so a release
+  # outside the window, or one whose AppHost cannot start a cluster, never publishes. The same
+  # workflow runs nightly on its own schedule; pull requests and pushes never run it.
   compat:
     if: github.event_name == 'release'
     uses: ./.github/workflows/compat.yml
@@ -321,7 +325,7 @@ jobs:
       # depending on Storage.Paged. It ships with 0.6 only; drop it from both lists after 0.6.x.
       PACKABLE: >-
         Abstractions Core Protocol Client Server CodeGen
-        Storage.Paged Storage.Faster Storage.Postgres Cluster OpenTelemetry Cli Mcp Testing
+        Storage.Paged Storage.Faster Storage.Postgres Cluster OpenTelemetry Aspire.Hosting Cli Mcp Testing
     steps:
       - uses: actions/checkout@v7
 
