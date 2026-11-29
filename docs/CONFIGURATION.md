@@ -153,7 +153,11 @@ configuration at all: they act on files, and the archive format is versioned in 
 options. Phase 19's additions keep that posture — `restore --at-lsn`, `restore --check`, and
 `melange clone` are arguments to an invocation, not settings a deployment carries. See
 [BACKUP.md](BACKUP.md). Phase 21's `melange inspect` has none either, for the same reason: it reads
-files, read-only, and every choice it makes is a flag ([INSPECT.md](INSPECT.md)).
+files, read-only, and every choice it makes is a flag ([INSPECT.md](INSPECT.md)). Phase 39's
+`melange shards push|pull` read no configuration file either: `--azure-blob`, `--container` and
+`--prefix` name the place the cluster's `Cluster:AzureBlob:*` settings name, and a connection string
+comes from an environment variable (`env:NAME`), never the command line
+([CLUSTERING.md](CLUSTERING.md#moving-a-cluster-between-a-filesystem-and-azure-blob-storage)).
 
 **Shipped with issue #31** (defaults verified against `BulkOptions`): `Bulk:Enabled` and `Bulk:OwnerRole` —
 the bulk ingestion gate. A behavior change from phases 03–12, where `/melange/bulk` answered any valid

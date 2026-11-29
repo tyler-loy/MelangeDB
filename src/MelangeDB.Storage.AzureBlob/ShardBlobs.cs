@@ -183,6 +183,41 @@ internal sealed partial class ShardBlobs
         }
     }
 
+    /// <summary>
+    /// Appends <paramref name="count"/> bytes to an append blob at <paramref name="position"/>, and
+    /// nowhere else, retried until the deadline. The condition makes a retry safe: one whose earlier
+    /// try arrived is refused, and the blob is then checked to hold exactly these bytes there.
+    /// </summary>
+    /// <exception cref="IOException">The blob holds something else at that position.</exception>
+    public void AppendAt(string name, long position, byte[] buffer, int count)
+    {
+        var blob = Container.GetAppendBlobClient(name);
+        try
+        {
+            Run($"append to '{name}'", ct => blob.AppendBlock(
+                new MemoryStream(buffer, 0, count, writable: false),
+                new AppendBlobAppendBlockOptions { Conditions = new AppendBlobRequestConditions { IfAppendPositionEqual = position } },
+                ct).Value);
+        }
+        catch (RequestFailedException failed) when (failed.ErrorCode == BlobErrorCode.AppendPositionConditionNotMet)
+        {
+            if (!Landed(blob, position, buffer, count))
+                throw new IOException($"'{name}' holds something else at position {position}.", failed);
+        }
+    }
+
+    /// <summary>Whether an append whose answer was lost is what the blob holds at <paramref name="position"/>, and nothing after it.</summary>
+    public bool Landed(AppendBlobClient blob, long position, byte[] buffer, int count)
+    {
+        var length = Run($"read '{blob.Name}'", ct => blob.GetProperties(cancellationToken: ct).Value.ContentLength);
+        if (length != position + count)
+            return false;
+        var content = Run(
+            $"read '{blob.Name}'",
+            ct => blob.DownloadContent(new BlobDownloadOptions { Range = new HttpRange(position, count) }, ct).Value.Content);
+        return content.ToMemory().Span.SequenceEqual(buffer.AsSpan(0, count));
+    }
+
     /// <summary>Seals an append blob, so that no append to it is accepted again. False when it does not exist. Idempotent.</summary>
     public bool TrySeal(string name)
     {
@@ -315,6 +350,28 @@ internal sealed partial class ShardBlobs
         {
             // Litter: nothing names it any more.
             LogCleanupFailed(_logger, name, exception.Message);
+        }
+    }
+
+    /// <summary>
+    /// Deletes a blob only while it is the version named. False when it has changed. A blob already
+    /// gone counts as deleted: it is what a retry finds after a delete whose answer was lost.
+    /// </summary>
+    public bool TryDeleteIf(string name, ETag ifMatch)
+    {
+        try
+        {
+            Run($"delete '{name}'", ct => Container.GetBlobClient(name)
+                .Delete(conditions: new BlobRequestConditions { IfMatch = ifMatch }, cancellationToken: ct));
+            return true;
+        }
+        catch (RequestFailedException failed) when (failed.Status == 404)
+        {
+            return true;
+        }
+        catch (RequestFailedException failed) when (failed.Status == 412)
+        {
+            return false;
         }
     }
 

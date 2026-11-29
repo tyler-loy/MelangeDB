@@ -247,9 +247,68 @@ from the account ([BACKUP.md](BACKUP.md#a-cluster-whose-shards-are-in-azure-blob
 **What it costs.** Every append is a billed write: at most 20 a second per busy shard with the default
 interval, none when idle. Replicas and backups read, and a replica in another region pays egress.
 
-**Not supported yet:** moving an existing filesystem cluster or a restored backup into an account,
-the Aspire integration, other object stores, and a mixed cluster. The hub's own log stays on its
-local disk.
+**Not supported yet:** the Aspire integration, other object stores, a mixed cluster, and moving a
+cluster while it runs. The hub's own log stays on its local disk.
+
+### Moving a cluster between a filesystem and Azure Blob storage
+
+`melange shards push` and `melange shards pull` (beta) move a cluster's shards between a directory
+laid out as `Cluster:ShardDataPath` and an account. The hub does not move: its data directory stays
+where it is, on either kind of storage.
+
+**From a filesystem cluster to Azure:**
+
+1. Stop the cluster: every shard node, and the hub. The push takes each shard's `melange.lock` and
+   refuses a shard an engine has open, since what a running owner wrote meanwhile would be left behind.
+2. Push the shared `ShardDataPath` into a container, or a prefix, that holds no shard:
+
+   ```bash
+   melange shards push /mnt/shared/shards --azure-blob https://<account>.blob.core.windows.net --container world
+   ```
+
+3. Change the configuration as in [setting it up](#shards-on-azure-blob-storage-beta), on the hub and
+   every shard node: `Cluster:ShardStorage = AzureBlob`, the same `Cluster:AzureBlob:*` the push was
+   given, `UseAzureBlobShardStorage()`, and a `Cluster:ShardDataPath` that is each node's own empty
+   directory. Not the old shared one: the driver refuses to open over a filesystem shard's files rather
+   than delete them.
+4. Start the hub, then the nodes. The hub keeps its membership, so each shard opens under a later
+   term, with every row, the same epoch and the same AutoInc originator.
+
+Keep the old directory until the cluster serves every shard; nothing writes to it any more.
+
+**What the push does.** Each shard's log is read as recovery reads it: a sealed segment up to its cut,
+the live one to its last whole record, and every record must follow the one before, or nothing is
+written. It becomes sealed append blobs, then the snapshot, the saved cursors and sidecars, and the dead
+letters are uploaded, the shard's originator is reserved, and last its manifest is created. Every blob
+is created only if it is absent. The account keeps its `cluster.id` if it has one, and gets one
+otherwise, so nodes that register afterwards agree with each other.
+
+- **It refuses a container, or prefix, that already holds a shard**, a deleted one's tombstone
+  included. Another prefix in the same container is a separate place, with an identity of its own.
+- **From its start to its end the account is marked unfinished** (`{Prefix}/push.json`). Meanwhile a
+  node cannot read the storage's identity, so it does not register (EventId 1784), and a pull refuses.
+  A push that stopped part way is run again with the same command: it keeps the shards that arrived
+  whole, after checking them against the directory, removes what a stopped attempt left, and writes the
+  rest. Run from a different directory, or after a shard in it has changed, it refuses. To start over
+  instead, empty the container or prefix.
+- `--azure-blob` takes the account's endpoint, signed in with `DefaultAzureCredential`, or `env:NAME`,
+  an environment variable holding a connection string. A connection string or SAS token on the command
+  line is refused. `--container` defaults to `melange-shards` and `--prefix` to none, as the settings do.
+
+**Back to a filesystem:**
+
+```bash
+melange shards pull --azure-blob https://<account>.blob.core.windows.net --container world -o /mnt/shared/shards
+```
+
+The target must be new or empty. Each shard is read as the hub's backup reads it, without opening or
+fencing it, so a shard whose owner is writing is copied as a whole prefix of what the account holds;
+for a move, stop the cluster first, so nothing is written after the copy. Deleted shards are left out.
+The shards are written beside the target and moved into place once all are there. Then set
+`Cluster:ShardStorage = FileSystem` and point every node's `Cluster:ShardDataPath` at the directory.
+
+A cluster archive restores into directories, so it reaches an account the same way: restore, then push
+([BACKUP.md](BACKUP.md#restoring-into-azure-blob-storage-restore-then-push)).
 
 ## Sharding is user-defined
 

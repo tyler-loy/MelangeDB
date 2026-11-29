@@ -265,7 +265,7 @@ internal sealed partial class AzureBlobShardStore : IShardStore, IShardLogShippe
             }
             catch (RequestFailedException failed) when (failed.ErrorCode == BlobErrorCode.AppendPositionConditionNotMet)
             {
-                if (Landed(blob, position, buffer, count))
+                if (_blobs.Landed(blob, position, buffer, count))
                     break;
                 throw Fence($"'{segment.Name}' holds something else at position {position}");
             }
@@ -296,18 +296,6 @@ internal sealed partial class AzureBlobShardStore : IShardStore, IShardLogShippe
         segment.Length += count;
         segment.Appends++;
         AzureBlobMetrics.Appended(_shard, count, Stopwatch.GetElapsedTime(started));
-    }
-
-    /// <summary>Whether an append whose answer was lost is what the blob holds at <paramref name="position"/>, and nothing after it.</summary>
-    private bool Landed(AppendBlobClient blob, long position, byte[] buffer, int count)
-    {
-        var length = _blobs.Run($"read '{blob.Name}'", ct => blob.GetProperties(cancellationToken: ct).Value.ContentLength);
-        if (length != position + count)
-            return false;
-        var content = _blobs.Run(
-            $"read '{blob.Name}'",
-            ct => blob.DownloadContent(new BlobDownloadOptions { Range = new HttpRange(position, count) }, ct).Value.Content);
-        return content.ToMemory().Span.SequenceEqual(buffer.AsSpan(0, count));
     }
 
     /// <summary>

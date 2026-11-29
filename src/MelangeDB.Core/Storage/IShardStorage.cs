@@ -124,7 +124,7 @@ public interface IShardMirror : IDisposable
 /// <summary>A shard read by <see cref="IShardStorage.Read"/>. <b>Unstable before 1.0.</b></summary>
 public interface IShardCopy : IDisposable
 {
-    /// <summary>The shard's directory: <c>log/</c> and the cluster's cursors. Not to be written.</summary>
+    /// <summary>The shard's directory: <c>log/</c>, <c>deadletter/</c> and the cluster's cursors. Not to be written.</summary>
     string Directory { get; }
 }
 
