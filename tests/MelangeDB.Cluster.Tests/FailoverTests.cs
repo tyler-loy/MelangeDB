@@ -10,10 +10,13 @@ namespace MelangeDB.Cluster.Tests;
 /// </summary>
 public class FailoverTests
 {
+    /// <summary>Where this class's clusters keep their shards; overridden to run it on another storage.</summary>
+    private protected virtual IClusterStorage? Storage => null;
+
     [Fact]
     public async Task Killing_a_shard_node_reassigns_its_shards_and_the_new_owner_recovers_them()
     {
-        await using var cluster = await ClusterFixture.StartAsync(shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 1_500);
+        await using var cluster = await ClusterFixture.StartAsync(storage: Storage, shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 1_500);
         var owner = await cluster.EnsureShardOwnedAsync(1);
         var shard = owner.Runtime.TryGetShard(new ShardKey(1))!;
         var tokenBefore = shard.FencingToken;
@@ -65,7 +68,7 @@ public class FailoverTests
     [Fact]
     public async Task A_partitioned_node_fences_its_own_writes_and_resumes_under_a_bumped_token_when_healed()
     {
-        await using var cluster = await ClusterFixture.StartAsync(shardNodes: 1, heartbeatMs: 150, failureTimeoutMs: 1_200);
+        await using var cluster = await ClusterFixture.StartAsync(storage: Storage, shardNodes: 1, heartbeatMs: 150, failureTimeoutMs: 1_200);
         var owner = await cluster.EnsureShardOwnedAsync(1);
         var shard = owner.Runtime.TryGetShard(new ShardKey(1))!;
         var tokenBefore = shard.FencingToken;
@@ -149,7 +152,7 @@ public class FailoverTests
     [Fact]
     public async Task A_recovery_longer_than_the_failure_timeout_does_not_fence_the_node_doing_it()
     {
-        await using var cluster = await ClusterFixture.StartAsync(shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 1_500);
+        await using var cluster = await ClusterFixture.StartAsync(storage: Storage, shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 1_500);
         var owner = await cluster.EnsureShardOwnedAsync(1);
         var adopter = await cluster.EnsureShardOwnedAsync(2);
         Assert.NotEqual(owner.Name, adopter.Name); // Least-loaded placement puts them apart.
@@ -199,7 +202,7 @@ public class FailoverTests
     [Fact]
     public async Task A_failed_open_is_retried_without_dropping_the_hub_link()
     {
-        await using var cluster = await ClusterFixture.StartAsync(shardNodes: 1, heartbeatMs: 150, failureTimeoutMs: 3_000);
+        await using var cluster = await ClusterFixture.StartAsync(storage: Storage, shardNodes: 1, heartbeatMs: 150, failureTimeoutMs: 3_000);
         var node = cluster.Nodes.Single();
         var failures = 0;
         node.Runtime.BeforeOpen = shard =>

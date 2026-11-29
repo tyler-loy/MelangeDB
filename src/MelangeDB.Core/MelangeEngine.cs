@@ -272,6 +272,9 @@ public sealed partial class MelangeEngine : IDisposable
             store.SaveFile(ShardRelativePath(store, path), _log.HeadLsn);
     }
 
+    /// <summary>Test hook: stores what the shard's store is holding back, so far as the stored log reaches it.</summary>
+    internal void FlushShardStore() => RemoteStore?.Flush();
+
     /// <summary>Says that <paramref name="appended"/> was just appended to <paramref name="path"/>.</summary>
     internal void NotifyFileAppended(string path, ReadOnlyMemory<byte> appended)
     {

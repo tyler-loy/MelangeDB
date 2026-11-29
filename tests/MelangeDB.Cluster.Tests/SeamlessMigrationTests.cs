@@ -11,11 +11,14 @@ namespace MelangeDB.Cluster.Tests;
 /// </summary>
 public class SeamlessMigrationTests
 {
+    /// <summary>Where this class's clusters keep their shards; overridden to run it on another storage.</summary>
+    private protected virtual IClusterStorage? Storage => null;
+
     private static readonly ulong BlockA = SpatialShardStrategy.ShardOfBlock(0, 0).Value; // Chunks x 0..3.
     private static readonly ulong BlockB = SpatialShardStrategy.ShardOfBlock(1, 0).Value; // Chunks x 4..7.
 
-    private static Task<ClusterFixture> StartAsync(int minIntervalMs = 300) => ClusterFixture.StartAsync(
-        shardNodes: 2,
+    private Task<ClusterFixture> StartAsync(int minIntervalMs = 300) => ClusterFixture.StartAsync(
+        storage: Storage, shardNodes: 2,
         heartbeatMs: 150,
         failureTimeoutMs: 60_000,
         spatial: true,

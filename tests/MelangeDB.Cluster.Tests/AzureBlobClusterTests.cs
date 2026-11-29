@@ -8,7 +8,6 @@ using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
-using Testcontainers.Azurite;
 using Xunit;
 
 namespace MelangeDB.Cluster.Tests;
@@ -19,30 +18,18 @@ namespace MelangeDB.Cluster.Tests;
 /// the storage, failover without a shared filesystem, and what a client that saw commits a new owner
 /// does not have ends up holding.
 /// </summary>
+[Collection(AzureClusterCollection.Name)]
 public sealed class AzureBlobClusterTests : IAsyncLifetime
 {
-    private AzuriteContainer? _azurite;
-    private string? _unavailable;
+    private string _connectionString = "";
     private readonly BetaWarnings _warnings = new();
     private readonly string _root = Directory.CreateTempSubdirectory("melange-azcluster-").FullName;
 
-    public async ValueTask InitializeAsync()
-    {
-        try
-        {
-            _azurite = new AzuriteBuilder("mcr.microsoft.com/azure-storage/azurite:3.38.0").Build();
-            await _azurite.StartAsync();
-        }
-        catch (Exception exception)
-        {
-            _unavailable = exception.Message;
-        }
-    }
+    /// <summary>Skips every test here when Azurite cannot run.</summary>
+    public async ValueTask InitializeAsync() => _connectionString = await AzuriteForClusters.ConnectionStringAsync();
 
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync()
     {
-        if (_azurite is not null)
-            await _azurite.DisposeAsync();
         try
         {
             Directory.Delete(_root, recursive: true);
@@ -50,6 +37,8 @@ public sealed class AzureBlobClusterTests : IAsyncLifetime
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
         }
+
+        return ValueTask.CompletedTask;
     }
 
     [Fact]
@@ -284,7 +273,6 @@ public sealed class AzureBlobClusterTests : IAsyncLifetime
     [Fact]
     public void A_node_that_never_opened_a_shard_still_sees_its_originator()
     {
-        Assert.SkipWhen(_unavailable is not null, $"Docker/Azurite unavailable: {_unavailable}");
         var container = NewContainer();
         var a = Storage(container);
         var b = Storage(container);
@@ -308,7 +296,6 @@ public sealed class AzureBlobClusterTests : IAsyncLifetime
     [Fact]
     public void A_claimed_originator_is_stored_at_once_and_one_reserved_elsewhere_is_refused()
     {
-        Assert.SkipWhen(_unavailable is not null, $"Docker/Azurite unavailable: {_unavailable}");
         var container = NewContainer();
         var a = Storage(container);
         var b = Storage(container);
@@ -575,7 +562,7 @@ public sealed class AzureBlobClusterTests : IAsyncLifetime
     private AzureBlobShardStorage Storage(string container) => new(new ClusterOptions
     {
         ShardStorage = ShardStorageKind.AzureBlob,
-        AzureBlob = { ConnectionString = _azurite!.GetConnectionString(), Container = container },
+        AzureBlob = { ConnectionString = _connectionString, Container = container },
     });
 
     private IShardStore Open(AzureBlobShardStorage storage, string node, ulong shard) => storage.Open(new ShardStoreRequest
@@ -595,11 +582,10 @@ public sealed class AzureBlobClusterTests : IAsyncLifetime
         bool registerOnHub = true,
         RequestCounter? counted = null)
     {
-        Assert.SkipWhen(_unavailable is not null, $"Docker/Azurite unavailable: {_unavailable}");
         var every = new Dictionary<string, string?>(everySettings ?? [])
         {
             ["MelangeDb:Cluster:ShardStorage"] = "AzureBlob",
-            ["MelangeDb:Cluster:AzureBlob:ConnectionString"] = _azurite!.GetConnectionString(),
+            ["MelangeDb:Cluster:AzureBlob:ConnectionString"] = _connectionString,
             ["MelangeDb:Cluster:AzureBlob:Container"] = container ?? NewContainer(),
             ["MelangeDb:Cluster:AzureBlob:MinAppendIntervalMs"] = "0",
         };

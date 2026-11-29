@@ -12,6 +12,9 @@ namespace MelangeDB.Cluster.Tests;
 /// </summary>
 public class CrossShardInteractionTests
 {
+    /// <summary>Where this class's clusters keep their shards; overridden to run it on another storage.</summary>
+    private protected virtual IClusterStorage? Storage => null;
+
     private static readonly ulong BlockA = SpatialShardStrategy.ShardOfBlock(0, 0).Value;
     private static readonly ulong BlockD = SpatialShardStrategy.ShardOfBlock(1, 1).Value; // Chunks 4..7 x 4..7.
 
@@ -20,7 +23,7 @@ public class CrossShardInteractionTests
     {
         // Band 1 (margin 0) so a 4x4 block has genuinely interior chunks; the traders stand on one.
         await using var cluster = await ClusterFixture.StartAsync(
-            shardNodes: 2, heartbeatMs: 200, failureTimeoutMs: 60_000, spatial: true,
+            storage: Storage, shardNodes: 2, heartbeatMs: 200, failureTimeoutMs: 60_000, spatial: true,
             extraSettings: new Dictionary<string, string?>
             {
                 ["MelangeDb:Cluster:BorderBandChunks"] = "1",
@@ -71,7 +74,7 @@ public class CrossShardInteractionTests
     public async Task A_gift_across_distant_shards_runs_as_a_saga_over_the_event_bus_and_delivers()
     {
         await using var cluster = await ClusterFixture.StartAsync(
-            shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 60_000, spatial: true);
+            storage: Storage, shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 60_000, spatial: true);
         var sender = TestTokens.IdentityOf("gifter");
         var recipient = TestTokens.IdentityOf("giftee");
         var shardA = (await cluster.EnsureShardOwnedAsync(BlockA)).Runtime.TryGetShard(new ShardKey(BlockA))!;
@@ -97,7 +100,7 @@ public class CrossShardInteractionTests
     public async Task A_failed_credit_is_compensated_by_refunding_the_sender_not_papered_over()
     {
         await using var cluster = await ClusterFixture.StartAsync(
-            shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 60_000, spatial: true);
+            storage: Storage, shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 60_000, spatial: true);
         var sender = TestTokens.IdentityOf("hopeful-gifter");
         var ghost = TestTokens.IdentityOf("nobody-home");
         var shardA = (await cluster.EnsureShardOwnedAsync(BlockA)).Runtime.TryGetShard(new ShardKey(BlockA))!;

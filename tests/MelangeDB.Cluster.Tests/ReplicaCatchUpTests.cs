@@ -12,12 +12,15 @@ namespace MelangeDB.Cluster.Tests;
 /// </summary>
 public class ReplicaCatchUpTests
 {
+    /// <summary>Where this class's clusters keep their shards; overridden to run it on another storage.</summary>
+    private protected virtual IClusterStorage? Storage => null;
+
     private const long Seed = 300; // More than two of the hub's 128-record slices.
 
     [Fact]
     public async Task A_new_shard_holds_every_replicated_row_before_its_first_call()
     {
-        await using var cluster = await ClusterFixture.StartAsync();
+        await using var cluster = await ClusterFixture.StartAsync(storage: Storage);
         SeedItemDefs(cluster);
         SlowReplication(cluster);
 
@@ -35,7 +38,7 @@ public class ReplicaCatchUpTests
     [Fact]
     public async Task A_player_handed_off_into_a_new_shard_finds_every_replicated_row_there()
     {
-        await using var cluster = await ClusterFixture.StartAsync();
+        await using var cluster = await ClusterFixture.StartAsync(storage: Storage);
         var player = TestTokens.IdentityOf("first-into-a-new-shard");
         var origin = (await cluster.EnsureShardOwnedAsync(41)).Runtime.TryGetShard(new ShardKey(41))!;
         origin.ReducerHost.Call("GrantGold", player, 41u, 100);
@@ -70,7 +73,7 @@ public class ReplicaCatchUpTests
     [Fact]
     public async Task A_new_shard_whose_history_the_hub_truncated_is_caught_up_from_a_reset()
     {
-        await using var cluster = await ClusterFixture.StartAsync();
+        await using var cluster = await ClusterFixture.StartAsync(storage: Storage);
         SeedItemDefs(cluster);
         cluster.HubReducers.Call("DeleteItemDef", ClusterFixture.Caller, 7L);
         await ClusterFixture.WaitUntilAsync(

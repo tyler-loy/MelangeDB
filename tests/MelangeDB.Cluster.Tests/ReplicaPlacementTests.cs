@@ -10,6 +10,9 @@ namespace MelangeDB.Cluster.Tests;
 /// </summary>
 public class ReplicaPlacementTests
 {
+    /// <summary>Where this class's clusters keep their shards; overridden to run it on another storage.</summary>
+    private protected virtual IClusterStorage? Storage => null;
+
     private static readonly ShardKey Shard = new(1);
 
     private static List<string> Rows(IHotStore store, SchemaRegistry schema) =>
@@ -18,7 +21,7 @@ public class ReplicaPlacementTests
     [Fact]
     public async Task A_shards_replica_lives_on_another_node_and_keeps_up_with_the_owner()
     {
-        await using var cluster = await ClusterFixture.StartAsync(shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 3_000);
+        await using var cluster = await ClusterFixture.StartAsync(storage: Storage, shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 3_000);
         var owner = await cluster.EnsureShardOwnedAsync(Shard.Value);
         var replica = cluster.Nodes.Single(n => n.Name != owner.Name);
         await ClusterFixture.WaitUntilAsync(
@@ -41,7 +44,7 @@ public class ReplicaPlacementTests
     public async Task A_deployment_that_opts_out_gets_no_replicas()
     {
         await using var cluster = await ClusterFixture.StartAsync(
-            shardNodes: 2,
+            storage: Storage, shardNodes: 2,
             heartbeatMs: 150,
             failureTimeoutMs: 3_000,
             extraSettings: new Dictionary<string, string?> { ["MelangeDb:Cluster:ShardReplicas"] = "0" });
@@ -56,7 +59,7 @@ public class ReplicaPlacementTests
     [Fact]
     public async Task A_replica_whose_node_dies_moves_to_a_live_one()
     {
-        await using var cluster = await ClusterFixture.StartAsync(shardNodes: 3, heartbeatMs: 150, failureTimeoutMs: 1_500);
+        await using var cluster = await ClusterFixture.StartAsync(storage: Storage, shardNodes: 3, heartbeatMs: 150, failureTimeoutMs: 1_500);
         var owner = await cluster.EnsureShardOwnedAsync(Shard.Value);
         string? first = null;
         await ClusterFixture.WaitUntilAsync(
@@ -85,7 +88,7 @@ public class ReplicaPlacementTests
     [Fact]
     public async Task A_dead_owners_shard_is_promoted_on_its_replicas_node_with_nothing_lost()
     {
-        await using var cluster = await ClusterFixture.StartAsync(shardNodes: 3, heartbeatMs: 150, failureTimeoutMs: 1_500);
+        await using var cluster = await ClusterFixture.StartAsync(storage: Storage, shardNodes: 3, heartbeatMs: 150, failureTimeoutMs: 1_500);
         var owner = await cluster.EnsureShardOwnedAsync(Shard.Value);
         string? replica = null;
         await ClusterFixture.WaitUntilAsync(

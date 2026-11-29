@@ -9,8 +9,11 @@ namespace MelangeDB.Cluster.Tests;
 /// kept the lease. The node closes it and reopens it on the next heartbeat, rebuilding its state
 /// from the shard's log, as a restart would, scoped to the one shard.
 /// </summary>
-public sealed class ShardEngineFailureTests
+public class ShardEngineFailureTests
 {
+    /// <summary>Where this class's clusters keep their shards; overridden to run it on another storage.</summary>
+    private protected virtual IClusterStorage? Storage => null;
+
     /// <summary>
     /// The suite runs on the store MELANGE_TEST_PAGED_STORE asks for, not quietly in memory: a
     /// shard's store reports paged logs, with their live bytes, only when paged.
@@ -18,7 +21,7 @@ public sealed class ShardEngineFailureTests
     [Fact]
     public async Task Shards_run_on_the_hot_store_the_suite_was_asked_for()
     {
-        await using var fixture = await ClusterFixture.StartAsync(shardNodes: 1);
+        await using var fixture = await ClusterFixture.StartAsync(storage: Storage, shardNodes: 1);
         var node = await fixture.EnsureShardOwnedAsync(73);
         var logs = node.Runtime.TryGetShard(new ShardKey(73))!.Engine.HotStore.Statistics().Logs;
         if (ClusterFixture.PagedStoreRequested)
@@ -30,7 +33,7 @@ public sealed class ShardEngineFailureTests
     [Fact]
     public async Task A_shard_whose_engine_closed_itself_is_reopened_from_its_log()
     {
-        await using var fixture = await ClusterFixture.StartAsync(shardNodes: 1);
+        await using var fixture = await ClusterFixture.StartAsync(storage: Storage, shardNodes: 1);
         var key = new ShardKey(72);
         var node = await fixture.EnsureShardOwnedAsync(72);
         for (var i = 0; i < 5; i++)

@@ -13,12 +13,15 @@ namespace MelangeDB.Cluster.Tests;
 /// </summary>
 public class ReplicationGapTests
 {
+    /// <summary>Where this class's clusters keep their shards; overridden to run it on another storage.</summary>
+    private protected virtual IClusterStorage? Storage => null;
+
     [Fact]
     public async Task A_shard_opened_mid_stream_still_receives_every_earlier_replicated_record()
     {
         // A slow heartbeat holds the window open: the re-subscribe that a newly published shard
         // triggers waits for the next beat, and the write below lands inside that wait.
-        await using var cluster = await ClusterFixture.StartAsync(shardNodes: 1, heartbeatMs: 2_000, failureTimeoutMs: 20_000);
+        await using var cluster = await ClusterFixture.StartAsync(storage: Storage, shardNodes: 1, heartbeatMs: 2_000, failureTimeoutMs: 20_000);
         var itemDef = cluster.HubEngine.Schema.Get(typeof(ItemDef));
 
         await cluster.EnsureShardOwnedAsync(1);

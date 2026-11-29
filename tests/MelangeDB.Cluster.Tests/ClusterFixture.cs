@@ -64,6 +64,9 @@ internal sealed class ClusterFixture : IAsyncDisposable
     /// <summary>Adds to one shard node's MelangeDB registration, by name.</summary>
     public Action<string, MelangeDbBuilder>? ConfigureShardNode { get; init; }
 
+    /// <summary>Where shards live; null for the shared directory every node opens.</summary>
+    public IClusterStorage? Storage { get; init; }
+
     /// <summary>Adds to the hub's MelangeDB registration.</summary>
     public Action<MelangeDbBuilder>? ConfigureHubMelange { get; init; }
 
@@ -115,8 +118,11 @@ internal sealed class ClusterFixture : IAsyncDisposable
         IReadOnlyDictionary<string, string?>? shardNodeSettings = null,
         Func<string, IReadOnlyDictionary<string, string?>>? perNodeSettings = null,
         Action<string, MelangeDbBuilder>? configureShardNode = null,
-        Action<MelangeDbBuilder>? configureHubMelange = null)
+        Action<MelangeDbBuilder>? configureHubMelange = null,
+        IClusterStorage? storage = null)
     {
+        if (storage is not null)
+            await storage.PrepareAsync();
         // A caller-provided root is how the restore tests boot a cluster over materialized
         // directories: hub data pre-placed at {root}/hub/log, shard data at {root}/shards.
         var root = dataRoot ?? Directory.CreateTempSubdirectory("melange-cluster-").FullName;
@@ -132,6 +138,7 @@ internal sealed class ClusterFixture : IAsyncDisposable
             PerNodeSettings = perNodeSettings,
             ConfigureShardNode = configureShardNode,
             ConfigureHubMelange = configureHubMelange,
+            Storage = storage,
         };
         fixture.HubApp = await WithFreshPortsRetryAsync(() =>
         {
@@ -315,6 +322,7 @@ internal sealed class ClusterFixture : IAsyncDisposable
         if (PagedStoreRequested)
             settings["MelangeDb:HotStore:Engine"] = nameof(HotStoreEngine.Paged);
 
+        Storage?.Configure(_root, nodeName, settings);
         foreach (var (key, value) in _extraSettings ?? new Dictionary<string, string?>())
             settings[key] = value;
 
@@ -370,6 +378,7 @@ internal sealed class ClusterFixture : IAsyncDisposable
                 .AddEventHandler<GiftSagaHandler>();
             if (PagedStoreRequested)
                 melange.UsePagedHotStore();
+            Storage?.Register(melange);
             if (role == ClusterRole.Shard)
                 ConfigureShardNode?.Invoke(nodeName, melange);
             else

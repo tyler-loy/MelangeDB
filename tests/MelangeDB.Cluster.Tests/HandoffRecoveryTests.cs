@@ -10,6 +10,9 @@ namespace MelangeDB.Cluster.Tests;
 /// </summary>
 public class HandoffRecoveryTests
 {
+    /// <summary>Where this class's clusters keep their shards; overridden to run it on another storage.</summary>
+    private protected virtual IClusterStorage? Storage => null;
+
     /// <summary>
     /// #320. The origin answers the freeze with an error, here because it holds no rows for the
     /// player (an IHandoffSet that throws, or a fenced owner, answer the same way). Nothing froze
@@ -20,7 +23,7 @@ public class HandoffRecoveryTests
     [Fact]
     public async Task A_freeze_the_origin_refuses_aborts_and_tells_the_gateway()
     {
-        await using var cluster = await ClusterFixture.StartAsync(shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 60_000);
+        await using var cluster = await ClusterFixture.StartAsync(storage: Storage, shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 60_000);
         var player = TestTokens.IdentityOf("rowless-traveller");
         await cluster.EnsureShardOwnedAsync(1);
         await cluster.EnsureShardOwnedAsync(2);
@@ -43,7 +46,7 @@ public class HandoffRecoveryTests
     [Fact]
     public async Task A_destination_unreachable_after_the_freeze_aborts_it_at_once()
     {
-        await using var cluster = await ClusterFixture.StartAsync(shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 60_000);
+        await using var cluster = await ClusterFixture.StartAsync(storage: Storage, shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 60_000);
         var player = TestTokens.IdentityOf("stranded-traveller");
         var originOwner = await cluster.EnsureShardOwnedAsync(1);
         var destinationOwner = await cluster.EnsureShardOwnedAsync(2);
@@ -83,7 +86,7 @@ public class HandoffRecoveryTests
     [Fact]
     public async Task Killing_the_destination_before_its_import_aborts_and_the_player_stays_on_the_origin()
     {
-        await using var cluster = await ClusterFixture.StartAsync(shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 60_000);
+        await using var cluster = await ClusterFixture.StartAsync(storage: Storage, shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 60_000);
         var player = TestTokens.IdentityOf("doomed-traveller");
         var originOwner = await cluster.EnsureShardOwnedAsync(1);
         var destinationOwner = await cluster.EnsureShardOwnedAsync(2);
@@ -124,7 +127,7 @@ public class HandoffRecoveryTests
     [Fact]
     public async Task Killing_the_origin_after_the_import_recovers_to_exactly_one_owner_the_destination()
     {
-        await using var cluster = await ClusterFixture.StartAsync(shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 60_000);
+        await using var cluster = await ClusterFixture.StartAsync(storage: Storage, shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 60_000);
         var player = TestTokens.IdentityOf("orphaned-traveller");
         var originOwner = await cluster.EnsureShardOwnedAsync(1);
         var destinationOwner = await cluster.EnsureShardOwnedAsync(2);

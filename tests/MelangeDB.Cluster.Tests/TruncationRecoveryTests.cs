@@ -11,10 +11,19 @@ namespace MelangeDB.Cluster.Tests;
 /// </summary>
 public class TruncationRecoveryTests
 {
+    /// <summary>Where this class's clusters keep their shards; overridden to run it on another storage.</summary>
+    private protected virtual IClusterStorage? Storage => null;
+
+    /// <summary>
+    /// Waits until nothing but what a test means to pin holds the shard's log: the event forwarder's
+    /// cursor floors truncation too, and needs a moment to reach the head.
+    /// </summary>
+    private protected virtual Task SettleForTruncationAsync(ShardRuntime shard) => Task.Delay(800);
+
     [Fact]
     public async Task A_freeze_marker_survives_the_origins_own_snapshot_and_recovery_still_resolves_the_transfer()
     {
-        await using var cluster = await ClusterFixture.StartAsync(shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 60_000);
+        await using var cluster = await ClusterFixture.StartAsync(storage: Storage, shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 60_000);
         var player = TestTokens.IdentityOf("snapshotted-traveller");
         var originOwner = await cluster.EnsureShardOwnedAsync(1);
         var destinationOwner = await cluster.EnsureShardOwnedAsync(2);
@@ -35,7 +44,7 @@ public class TruncationRecoveryTests
                 // Mid-saga: freeze appended, import durable on the destination, release not yet
                 // sent. The origin snapshots its own shard — the exact moment a truncated freeze
                 // marker would silently unfreeze a mid-transfer player.
-                await Task.Delay(800); // Let the event forwarder's cursor reach the head; it floors truncation too.
+                await SettleForTruncationAsync(origin);
                 origin.Engine.TakeSnapshot();
                 Assert.True(origin.Engine.Log.BaseLsn > 0, "truncation should have removed the padding");
                 var tail = origin.Engine.Log.ReadFrom(origin.Engine.Log.BaseLsn + 1)
@@ -74,7 +83,7 @@ public class TruncationRecoveryTests
     [Fact]
     public async Task An_import_marker_survives_the_destinations_snapshot_so_a_restarted_destination_never_denies_its_import()
     {
-        await using var cluster = await ClusterFixture.StartAsync(shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 60_000);
+        await using var cluster = await ClusterFixture.StartAsync(storage: Storage, shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 60_000);
         var player = TestTokens.IdentityOf("denied-traveller");
         var originOwner = await cluster.EnsureShardOwnedAsync(1);
         var destinationOwner = await cluster.EnsureShardOwnedAsync(2);
@@ -96,7 +105,7 @@ public class TruncationRecoveryTests
             player, new ShardKey(1), new ShardKey(2), TestContext.Current.CancellationToken));
         cluster.Hub.HandoffStepHook = null;
 
-        await Task.Delay(800, TestContext.Current.CancellationToken); // Event forwarder cursor catch-up.
+        await SettleForTruncationAsync(destination);
         destination.Engine.TakeSnapshot();
         Assert.True(destination.Engine.Log.BaseLsn > 0, "truncation should have removed the padding");
         Assert.Contains(
@@ -124,7 +133,7 @@ public class TruncationRecoveryTests
     [Fact]
     public async Task A_settled_import_stops_pinning_truncation()
     {
-        await using var cluster = await ClusterFixture.StartAsync(shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 60_000);
+        await using var cluster = await ClusterFixture.StartAsync(storage: Storage, shardNodes: 2, heartbeatMs: 150, failureTimeoutMs: 60_000);
         var player = TestTokens.IdentityOf("settled-traveller");
         var originOwner = await cluster.EnsureShardOwnedAsync(1);
         var destinationOwner = await cluster.EnsureShardOwnedAsync(2);
@@ -139,7 +148,7 @@ public class TruncationRecoveryTests
             () => destination.UnsettledImports.Count == 0,
             "the destination's reconciler settled the completed import");
 
-        await Task.Delay(800, TestContext.Current.CancellationToken); // Event forwarder cursor catch-up.
+        await SettleForTruncationAsync(destination);
         destination.Engine.TakeSnapshot();
         Assert.DoesNotContain(
             destination.Engine.Log.ReadFrom(destination.Engine.Log.BaseLsn + 1),
@@ -149,7 +158,7 @@ public class TruncationRecoveryTests
     [Fact]
     public async Task A_node_returning_after_hub_truncation_bootstraps_the_replica_stream_and_converges_exactly()
     {
-        await using var cluster = await ClusterFixture.StartAsync(shardNodes: 1, heartbeatMs: 150, failureTimeoutMs: 60_000);
+        await using var cluster = await ClusterFixture.StartAsync(storage: Storage, shardNodes: 1, heartbeatMs: 150, failureTimeoutMs: 60_000);
         var node = cluster.Nodes[0];
         await cluster.EnsureShardOwnedAsync(1);
         var itemDef = cluster.HubEngine.Schema.Get(typeof(ItemDef));
