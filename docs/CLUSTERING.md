@@ -244,6 +244,11 @@ opened, and a new one is reserved with a create-if-absent blob
 leaves a tombstone ([above](#reaping-a-shard-that-holds-nothing)). **Backups** are taken by the hub
 from the account ([BACKUP.md](BACKUP.md#a-cluster-whose-shards-are-in-azure-blob-storage-beta)).
 
+**Who can write the container controls the data.** Anyone with write access can forge or roll
+back a shard's stored history, and anyone with read access reads the whole world past every policy.
+Every node holds the same credential. [THREAT-MODEL.md](THREAT-MODEL.md#shard-storage-on-azure-blob-phase-39)
+says what follows for credentials and the account's settings.
+
 **What it costs.** Every append is a billed write: at most 20 a second per busy shard with the default
 interval, none when idle. Replicas and backups read, and a replica in another region pays egress.
 

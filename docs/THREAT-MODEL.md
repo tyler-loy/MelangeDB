@@ -363,6 +363,42 @@ take `melange.lock`, so a running engine and the inspector never wait on each ot
 directory it came from. `--json` makes the whole log scriptable, which is the point, and the output
 is exactly as sensitive as its source.
 
+## Shard storage on Azure Blob (phase 39)
+
+With `Cluster:ShardStorage = AzureBlob` ([CLUSTERING.md](CLUSTERING.md#shards-on-azure-blob-storage-beta))
+a shard's commit log, snapshot and sidecars live in a storage account. That adds one boundary:
+**whoever can write the container controls the data.**
+
+**What write access allows.** A record's CRC catches damage, not forgery: anyone who can write the
+container can append records that replay as committed, replace a manifest to roll a shard back to an
+older snapshot, unseal a segment by creating over it, or delete a shard. Reducers trust the state
+they recover, so a forged row is a real row. The fence (sealing, append positions and the manifest's
+If-Match) is a correctness mechanism, like fencing tokens: it stops a stale owner, not a principal
+who writes the blobs directly.
+
+**What read access allows.** The whole world, past every row and column policy, as a copy of a data
+directory or a `.mbak` archive does ([the inspector](#the-inspector-phase-21)).
+
+**Every node can write every shard.** Shards move between nodes, so every shard node and the hub hold
+the same storage credential, and nothing scopes a node to the shards it owns. A compromised node is
+inside the trust boundary already ([the cluster trust boundary](#the-cluster-trust-boundary-phase-09));
+with this storage it can also rewrite any shard's stored history, not only the shards it runs.
+
+**Credentials.** Prefer `Cluster:AzureBlob:ServiceUri` with a managed identity
+(`DefaultAzureCredential`) holding Storage Blob Data Contributor, on an account that holds nothing
+else. Granting the role on the container alone has not been tested. `Cluster:AzureBlob:ConnectionString`
+is a secret: with an account key it controls the whole account. Keep it in a secret store, not a
+settings file. The `{Prefix}/cluster.id` value is not a secret: it lets nodes notice they are pointed
+at different storage, and authenticates nothing. `melange shards push` and `pull` take an endpoint
+(`DefaultAzureCredential`) or `env:NAME`, and refuse a connection string or a SAS on the command line,
+where it would land in shell history; whoever runs `push` holds the same write power as a node.
+
+**What MelangeDB does not add.** Encryption at rest, network rules (a storage firewall, private
+endpoints) and protection against deletion (soft delete) are the account's settings, not
+MelangeDB's. Soft delete keeps deleted blobs for its retention period, and truncation deletes log
+segments as a matter of course, so it is billed for those as well. The hub's cluster backup is
+an independent copy that holds the whole world in one file.
+
 ## Explicitly not defended against
 
 Stating these plainly is part of the design, not an omission:

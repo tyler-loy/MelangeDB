@@ -104,6 +104,10 @@ runs all of them against this release.
     account to accept it. **Under `Interval`, commits not yet appended are lost even on a mere process
     crash**, which on local disk loses nothing: a restarted node trusts only the account.
     `OsBuffered` and `CommitLog:GroupCommit = false` are refused at startup.
+  - **The container is a trust boundary** ([THREAT-MODEL.md](docs/THREAT-MODEL.md#shard-storage-on-azure-blob-phase-39)):
+    whoever can write it can forge or roll back any shard's history, and whoever can read it reads
+    the whole world past every policy. Every node holds the same credential. Prefer a managed
+    identity; a connection string with an account key controls the whole account.
   - **Every node must keep its shards in the same place, and the cluster enforces it.** A node states
     `Cluster:ShardStorage` as it registers, with `AzureBlob` also an identity the storage keeps in
     `{Prefix}/cluster.id` (not a secret), and a hub refuses a mismatch before registering the node,
