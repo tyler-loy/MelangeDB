@@ -244,8 +244,10 @@ Each node then gets its own working directory instead of the shared one.
 
 ## The changes, in order
 
-0. **Measure on a real account** (needs an Azure subscription; the owner's to provide or run). A
-   small tool, run from a VM in the account's region: append latency p50, p99 and p99.9 at 1 and 16
+0. **Measure on a real account** (needs an Azure subscription; the owner's to provide or run). The
+   tool is [tools/MelangeDB.AzureProbe](../../tools/MelangeDB.AzureProbe/README.md), written and
+   tried against Azurite on 2026-11-28; it has not yet met a real account. It is run from a VM in
+   the account's region: append latency p50, p99 and p99.9 at 1 and 16
    writers, Standard against Premium block blob, and a month's request bill at the reference
    workload's commit rate. Repeat the emulator table there. For comparison, local group commit
    measured p90 19 ms ([phase 17](../road-to-0.2/plan-phase-17.md)).

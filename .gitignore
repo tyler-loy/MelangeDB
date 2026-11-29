@@ -432,3 +432,6 @@ FodyWeavers.xsd
 samples/**/data/
 samples/**/log/
 samples/**/hot/
+
+# tools/MelangeDB.AzureProbe writes its reports here
+probe-results/
