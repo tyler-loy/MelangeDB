@@ -530,9 +530,18 @@ public sealed class AzureBlobClusterTests : IAsyncLifetime
         await ClusterFixture.WaitUntilAsync(() => shardA.BorrowedRowCount == 1, "the first row reached the neighbour");
 
         shardB.ReducerHost.Call("SpawnCritter", ClusterFixture.Caller, 2UL, Chunks.Id(4, 2));
-        await Task.Delay(TimeSpan.FromMilliseconds(1_500), ct);
-        Assert.True(shardB.Engine.EgressLsn < shardB.Engine.Log.HeadLsn);
-        Assert.Equal(1, shardA.BorrowedRowCount);
+        var second = shardB.Engine.Log.HeadLsn;
+
+        // The invariant, watched: the neighbour never holds the second row while it is unstored. A
+        // band reset may store it meanwhile (a reset ships before it sends), which is no breach.
+        var watched = System.Diagnostics.Stopwatch.StartNew();
+        while (watched.Elapsed < TimeSpan.FromMilliseconds(1_500))
+        {
+            var borrowed = shardA.BorrowedRowCount; // First: what is stored only ever grows.
+            var stored = shardB.Engine.EgressLsn;
+            Assert.True(borrowed == 1 || stored >= second, $"The neighbour holds an unstored row (stored LSN {stored}, row at {second}).");
+            await Task.Delay(10, ct);
+        }
 
         shardB.Engine.ShipThrough(shardB.Engine.Log.HeadLsn);
         await ClusterFixture.WaitUntilAsync(() => shardA.BorrowedRowCount == 2, "the stored row reached the neighbour");
