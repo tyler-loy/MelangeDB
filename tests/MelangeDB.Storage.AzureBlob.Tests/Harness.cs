@@ -25,19 +25,25 @@ internal sealed class Node : IDisposable
     private readonly List<Owner> _owners = [];
     private readonly List<Replica> _replicas = [];
 
-    public Node(IShardStorage storage, string root, string shardDataPath, FaultPolicy? faults = null)
+    public Node(IShardStorage storage, string root, string shardDataPath, FaultPolicy? faults = null, FaultyShare? shareFaults = null)
     {
         Storage = storage;
         _root = root;
         ShardDataPath = shardDataPath;
         Faults = faults;
+        ShareFaults = shareFaults;
     }
 
     public IShardStorage Storage { get; }
 
     public AzureBlobShardStorage Azure => (AzureBlobShardStorage)Storage;
 
+    public AzureFilesShardStorage Files => (AzureFilesShardStorage)Storage;
+
     public FaultPolicy? Faults { get; }
+
+    /// <summary>The faults and checks under an Azure Files node.</summary>
+    public FaultyShare? ShareFaults { get; }
 
     public string ShardDataPath { get; }
 
@@ -97,6 +103,8 @@ internal sealed class Node : IDisposable
     {
         if (Faults is not null)
             Faults.Decide = null;
+        if (ShareFaults is not null)
+            ShareFaults.Decide = null;
         foreach (var owner in _owners)
             owner.Dispose();
         foreach (var replica in _replicas)
@@ -112,6 +120,8 @@ internal sealed class Replica(IShardMirror mirror, LogFollower follower) : IDisp
     public LogFollower Follower { get; } = follower;
 
     public AzureBlobShardMirror Azure => (AzureBlobShardMirror)Mirror;
+
+    public AzureFilesShardMirror Files => (AzureFilesShardMirror)Mirror;
 
     /// <summary>One round of a node's follower loop: fetch, then apply up to what the hub says is stored.</summary>
     public void Catch(ulong ceiling)
@@ -149,6 +159,8 @@ internal sealed class Owner(MelangeEngine engine, IShardStore store) : IDisposab
     public IShardStore Store { get; } = store;
 
     public AzureBlobShardStore Azure => (AzureBlobShardStore)Store;
+
+    public AzureFilesShardStore Files => (AzureFilesShardStore)Store;
 
     public string Directory => Store.Directory;
 
