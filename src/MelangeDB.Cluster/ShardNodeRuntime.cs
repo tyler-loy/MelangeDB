@@ -2502,7 +2502,6 @@ internal sealed partial class ShardNodeRuntime : IShardLogHealth, IDisposable
 
         if (opening.Length > 0)
             Task.WaitAll(opening, TimeSpan.FromSeconds(30));
-        List<ShardRuntime> owned;
         Task[] closing;
         lock (_shardsLock)
         {
@@ -2515,15 +2514,19 @@ internal sealed partial class ShardNodeRuntime : IShardLogHealth, IDisposable
             foreach (var monitor in _boundaryMonitors.Values)
                 monitor.Dispose();
             _boundaryMonitors.Clear();
-            owned = [.. _shards.Values];
+            if (_shardStorage is null or { Kind: ShardStorageKind.FileSystem })
+            {
+                foreach (var runtime in _shards.Values)
+                    runtime.Dispose();
+            }
+            else
+            {
+                CloseLaterLocked([.. _shards.Values]);
+            }
+
             _shards.Clear();
-            if (_shardStorage is not null)
-                CloseLaterLocked(owned);
             closing = [.. _closing.Values];
         }
-
-        if (_shardStorage is not null)
-            CloseNow(owned);
 
         // Side by side, and bounded: with the storage out, each waits out its deadline.
         if (closing.Length > 0)
