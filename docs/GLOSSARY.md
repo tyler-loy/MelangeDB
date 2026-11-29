@@ -842,12 +842,19 @@ reducers. Originally "daughter node."
 a shard's former owner. `FileSystem`, the default, is a directory per shard on a filesystem every shard node
 reaches; there the directory is the system of record and the fence is the term-segmented log. `AzureBlob`
 (beta, road-to-0.6 phase 39) keeps the shard in a storage account, and each node works in a **working copy**:
-`{ShardDataPath}/shard-{key}`, emptied and rebuilt from the account on every open, marked
-`melange.workingcopy`, never shared. The interface is unstable before 1.0.
+a directory of its own under `{ShardDataPath}/shard-{key}` (marked `melange.workingcopy`) for every open of
+a shard and every replica of one, materialized from the account, never shared. The interface is unstable
+before 1.0.
 
 **Shard manifest** (Azure Blob storage) — `shard-{key}/manifest.json`, the one pointer of a stored shard:
 its owner, the log's segments, the snapshot and the rarely written files. Replaced only if unchanged, so
 whoever replaced it last is the owner and every earlier one is refused.
+
+**Shard tombstone** (Azure Blob storage) — What a deleted shard leaves: its manifest, marked deleted, at a
+term above every owner's, so that none of them can create it again.
+
+**Shard mirror** (`IShardMirror`) — A warm replica's local copy of a shard whose storage is not a directory it
+can follow: refreshed from the storage when the owner has stored more, and handed to the open that promotes it.
 
 **Seal** — Closing an Azure append blob to further appends. A takeover seals every segment the manifest
 names, after which a former owner's appends are refused and the length the new owner reads is final.

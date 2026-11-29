@@ -1,6 +1,7 @@
 # Phase 39: shard storage on Azure Blob
 
-**Status:** building (2026-11-28); steps 1 and 2 are [built](#built-steps-1-and-2). The
+**Status:** building; steps 1 and 2 are [built](#built-steps-1-and-2) (2026-11-28) and
+[step 3](#built-step-3-the-cluster) (2026-11-29). Steps 4 to 6 remain. The
 [decisions](#decisions) were taken as leaned when the owner asked for the build, and are the owner's
 to change. The owner asked for
 it once phase 38 made a local cluster one command, so an emulated storage account is one more line
@@ -394,29 +395,134 @@ stored, and AutoInc ids allocated by them are allocated again.
 - **Not undone:** an id or a result already returned to a caller, and a call a shard reducer made to
   the hub.
 
-### What step 3 still has to do
+## Built: step 3, the cluster
 
-- **Originators (#335).** `ShardOriginators` reads only this node's working copies. Each shard's own
-  record is still honoured when it opens, but the cross-shard conflict check, and the inventory a hub
-  that forgot its membership learns from, see only shards this node has opened. **Until this is done
-  a hub under `AzureBlob` must not lose its membership** (its file, or the Postgres store): a hub
-  that forgot could mint one shard another's originator, and their ids would repeat.
-- **Reap** is refused under `AzureBlob`; it should call `IShardStorage.Delete`.
-- **The hub's cluster backup** is refused under `AzureBlob`.
-- **Replicas** are not followed under `AzureBlob` (a node ignores its replica assignments), so every
-  failover is cold and its time grows with the shard. Add follow and promotion over the storage, and
-  time failover by shard size.
-- **A shard whose storage is out** keeps its assignment with a poisoned log until something reopens
-  it. Settle how a node hands it back. Parking such a shard on lease expiry also waits out the
-  deadline on the lease watchdog's thread.
-- **Health and metrics:** `melange-log` covers the node's own engine, not shard engines; there are no
-  append latency or retry metrics.
-- **Real account:** the `MinAppendIntervalMs` default, and the paths Azurite cannot vouch for (a
-  snapshot large enough to upload as blocks, a stalled socket rather than a refused request).
-- **The existing cluster tests** for failover, replicas, catch-up and handoff, run on the Azure
-  driver. Steps 1 and 2 added only their own cluster tests (failover, lost commits, a handoff, the
-  refusals).
-- The changelog entry.
+2026-11-29, against Azurite 3.38.0, on Windows. Nothing here has run against a real account or on
+Linux.
+
+### The interface, as step 3 left it
+
+Added to `IShardStorage`: `ReadPublishedFiles(path)`, `ReserveOriginator(shard, originator)`,
+`Read(shard, scratch)` (an `IShardCopy`, a directory to back up), and `Follow(shard, shardDataPath)`
+(an `IShardMirror`, or null when the directory itself is followed). `Delete(shard)` became
+`Delete(shard, term)` and returns whether it removed anything. `ShardStoreRequest` gained `Mirror`.
+`ShardLogMaterializer` can follow a growing log (`Following`, `Publish`, `OpenUnder`), and
+`MelangeBackup.CreateClusterOnline` has an overload over a storage.
+
+The filesystem driver implements each as what a cluster already did: it reads the directories, reserves
+nothing, follows and backs up in place, and deletes the directory. The commit log was not touched.
+
+### Originators (#335)
+
+- The registration's inventory and the check before a shard records its **first** originator read every
+  shard's manifest from the account (16 at a time). Later opens find the record and read nothing more.
+- **A reservation blob per originator** (`originator/{n}`, create-if-absent) closes the race the check
+  leaves between two new shards. **Choice: a reservation is never removed**, a reaped shard's included,
+  which is stricter than the filesystem, where a forgetful hub could mint a reaped shard's originator
+  again. A refusal reports the holder, so the hub raises its mark and gives the asker a fresh number.
+- A new record is published before the engine opens, not with the engine's other metadata.
+
+### Reap
+
+- **Delete leaves a tombstone.** The segments are sealed, then the manifest is replaced (`If-Match`)
+  by one marked deleted at `term + 1`, and only blobs written under earlier terms are removed (blob
+  names carry the term). A tombstone refuses every owner of the reaped term or earlier, open, opening
+  or not yet opened; without one, a late open would create the shard again under its retired
+  originator.
+- A shard opened under a later term is left alone. The hub abandons the reap if the shard was
+  reassigned while its owner was deciding (checked under the death lock, only for storage other than a
+  filesystem), and `shard-reap-delete` now carries the term.
+- **Choice: a key visited again starts at term 1, is refused once, and opens after the hub raises its
+  term**, the #314 path, rather than the membership store keeping terms for shards it removed.
+- A delete that fails leaves the shard in the account; a later visit takes it over, data and
+  originator, as a stranded filesystem directory is.
+
+### The hub's backup
+
+- Each shard is read without fencing: the manifest, the saved files, the snapshot, then the segments.
+  Two orderings make it consistent under a writing owner: saved files are read **before** the log (none
+  is stored ahead of the log it names), and segment lengths are measured **last first** (a segment that
+  holds anything proves the earlier ones complete). Anything missing by the time it is fetched
+  (truncation, a replaced snapshot, a takeover) restarts the read.
+- One shard at a time is downloaded into the hub's `Cluster:LocalScratchPath`. The hub needs the
+  storage registered, and refuses the backup without it.
+- **Choice: the archive is the ordinary one and restores into directories**, so into a filesystem
+  cluster until step 4's push exists.
+
+### Replicas and promotion
+
+- A replica keeps a copy of the shard under its node's `ShardDataPath` and the ordinary `LogFollower`
+  reads it. The copy holds only whole records read from the account, so it is never ahead of the
+  stored log. It is refreshed when the hub's ceiling passes it, **at most every 500 ms** (the design's
+  "a few times a second"; a refresh is about four read requests).
+- It starts again from the snapshot when truncation has passed it, when the log's epoch changed, or
+  when it has grown 512 MB past where it started and truncation has moved. None of these is a setting.
+- Promotion hands the copy to `Open`, which seals, fetches what it lacks and appends from there. No
+  newer snapshot is fetched: the copy's own snapshot and log are whole. A copy that cannot be carried
+  on from is fetched whole.
+- **Every open and every copy has a directory of its own** under `shard-{key}/` (see the Linux
+  question below).
+
+### A shard whose storage is out
+
+What exists before step 3: a node closed a shard with a poisoned log and reopened it on itself, for
+ever.
+
+- **Choice: the node reports it and the hub moves it.** After closing the shard (or failing to open
+  it) because the storage did not answer, or refused the node's credential, the node lists it in its
+  next heartbeat. The hub reassigns it under a new term to another live node that has not said the
+  same within six failure timeouts (at least 30 s), the replica first. With none, it stays and is
+  retried; an outage of the account itself then moves each shard at most once per such window.
+- **Choice: closes run on their own tasks**, side by side, when the storage is not a filesystem, so
+  neither the heartbeat nor the lease watchdog waits on the storage; a reopen waits for its shard's
+  close. A store that has given up on a write uploads nothing more and does not wait for an upload in
+  flight, so a close costs one deadline at most.
+- **Not covered:** a shard with nothing to write is not noticed until something writes to it. A node
+  whose *local* disk fails is not treated as out of reach.
+
+### Health and metrics
+
+`melange-log` covers shard engines on a shard node with storage that is not a filesystem: unhealthy
+while an assigned shard is not served, degraded for a while after handing shards back. The driver
+records `melange.storage.append.duration` and `.append.size` (by shard), and
+`melange.storage.retries` and `.unavailable` (by operation). **Choice: the filesystem cluster's health
+is unchanged**, although a failed shard engine is invisible to `melange-log` there too.
+
+### Tests, and the gaps from steps 1 and 2
+
+- Nineteen cluster test classes (failover, replicas, catch-up, handoff, drain, border, acceptance) run
+  a second time with shards on Azure storage. Truncation there is held to the stored cursor and
+  sidecar, so the two truncation tests store them first. The Azurite collections do not run in parallel
+  with the rest of the suite: they starved the load-measuring scale tests.
+- Added tests: truncation is held to the stored `events.cursor` and `borrowed.sidecar`; border rows
+  stop at the shipped LSN.
+- **Can reopening a shard on the same node on Linux empty a working copy under a still-running fenced
+  engine? It could**, and nothing in steps 1 and 2 prevented it: one directory per shard was emptied at
+  each open, Linux removes open files, and the old engine writes its snapshot and cursors by path, so
+  they could land in the new owner's copy, including between its writing a snapshot and uploading it.
+  The node could reach that by parking a shard on lease expiry (closing on the watchdog thread) while a
+  heartbeat reopened it. Fixed by the directory per open, and a reopen now waits for the node's own
+  close (which also keeps the shard's hot-store scratch to one engine). **Not run on Linux.**
+
+### Timing failover
+
+`MelangeDB.LoadTest failover --azure-blob <env:NAME | endpoint> --replicas 0,1` times detection,
+reopen (cold or promoted), takeover into an empty directory and recovery, by row count
+([LOAD-TESTING.md](../LOAD-TESTING.md#the-window-with-shards-on-azure-blob-storage)). **It has run
+only against Azurite, as a check that it works. Those figures say nothing about Azure and none is
+recorded.**
+
+### What is still open
+
+- **A real account.** Never run there: the driver, takeover and promotion times, the
+  `MinAppendIntervalMs` default, a snapshot large enough to upload as blocks, a stalled socket rather
+  than a refused request, `DefaultAzureCredential`, throttling, and ranged reads of an append blob
+  being appended to. **A throttled account that answers 503 for longer than `Cluster:FailureTimeoutMs`
+  poisons logs and moves shards**, which has only been reasoned about.
+- Tombstones and originator reservations accumulate, one small blob each.
+- The hub does not check that its nodes use the storage it does. A hub left on `FileSystem` beside
+  `AzureBlob` nodes would back up no shards.
+- Step 6's other documents: THREAT-MODEL and ASPIRE.
 
 ## Not built here
 
