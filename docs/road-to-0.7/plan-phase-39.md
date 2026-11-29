@@ -144,6 +144,23 @@ tail, continue.
 **Without a warm replica, failover time grows with the shard's size**, because the new owner
 downloads the snapshot and the log since it. Step 3 measures this.
 
+### What it costs to run
+
+Every append is a billed write. List prices from Azure's retail price API, East US, LRS,
+2026-11-28: $0.05 per 10,000 writes on Standard (hot), $0.0175 on Premium block blob. Assuming
+an append bills as a write, one shard that appends all month costs:
+
+| Appends per second | Standard | Premium | Premium, 16 shards |
+| --- | --- | --- | --- |
+| 10 | $131 | $46 | $736 |
+| 20 | $263 | $92 | $1,472 |
+| 200 | $2,628 | $920 | $14,717 |
+
+**Batching by contention, as `fsync` does, makes the bill depend on latency:** with one append in
+flight, a busy shard appends as fast as the storage answers. At 5 ms that is up to 200 a second.
+Faster storage would cost more, so the driver needs a **minimum interval between appends**
+(decision 4). Idle shards append nothing.
+
 ### When storage is slow or down
 
 - An append is retried with backoff, which the position condition makes safe. Commits wait.
@@ -181,6 +198,7 @@ Names to confirm; each goes into [CONFIGURATION.md](../CONFIGURATION.md) with th
 | `Cluster:AzureBlob:ConnectionString` | instead of the URI; for the emulator, or where identity isn't available. A secret |
 | `Cluster:AzureBlob:Container` | created if missing |
 | `Cluster:AzureBlob:Prefix` | lets several clusters share a container |
+| `Cluster:AzureBlob:MinAppendIntervalMs` | the shortest time between two appends on a shard: the bill against commit latency |
 
 With `AzureBlob`, `Cluster:ShardDataPath` becomes a node-local working directory and must **not**
 be shared. `CommitLog:FsyncPolicy = OsBuffered` and `CommitLog:GroupCommit = false` are refused at
@@ -252,8 +270,9 @@ called production-ready until step 0's numbers are in.**
    step 0 hasn't run. Without it there are no latency claims at all.
 3. *Package and visibility.* Leaning: `MelangeDB.Storage.AzureBlob`, with `IShardStorage` public
    but documented as unstable before 1.0, rather than internals shared with one package.
-4. *Cost control.* Leaning: no new setting. Appends batch by contention, as `fsync` does. Add a
-   minimum interval between appends only if step 0's bill calls for it.
+4. *Cost control.* Leaning: `Cluster:AzureBlob:MinAppendIntervalMs`, defaulting to 50 ms (at most
+   20 appends a second per shard). It adds up to that long to a commit; step 0's latency figures may
+   move the default.
 5. *Publishing from Aspire.* Blob storage removes the reason shard nodes can't be published.
    Leaning: not in this phase. A deployed cluster also needs the node-link port, the secret and the
    public addresses worked out on a real target.
