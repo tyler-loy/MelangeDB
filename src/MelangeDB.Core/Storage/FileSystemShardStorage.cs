@@ -79,6 +79,13 @@ public sealed class FileSystemShardStorage : IShardStorage
     /// </summary>
     public ulong? ReserveOriginator(ulong shard, ushort originator) => null;
 
+    /// <summary>The shard's own directory: nothing is copied, and a reader shares it with the owner.</summary>
+    public IShardCopy? Read(ulong shard, string scratchDirectory)
+    {
+        var directory = ShardDirectory(shard);
+        return Directory.Exists(directory) ? new InPlace(directory) : null;
+    }
+
     /// <summary>The term is not consulted: the directory is the shard, and nothing in it fences a deletion.</summary>
     public bool Delete(ulong shard, long term)
     {
@@ -96,6 +103,15 @@ public sealed class FileSystemShardStorage : IShardStorage
     }
 
     private string ShardDirectory(ulong shard) => Path.Combine(_root, $"{DirectoryPrefix}{shard}");
+
+    private sealed class InPlace(string directory) : IShardCopy
+    {
+        public string Directory => directory;
+
+        public void Dispose()
+        {
+        }
+    }
 
     /// <summary>Nothing to add to the owner's own file I/O.</summary>
     private sealed class Store(string directory) : IShardStore

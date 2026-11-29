@@ -64,6 +64,9 @@ internal sealed class ClusterFixture : IAsyncDisposable
     /// <summary>Adds to one shard node's MelangeDB registration, by name.</summary>
     public Action<string, MelangeDbBuilder>? ConfigureShardNode { get; init; }
 
+    /// <summary>Adds to the hub's MelangeDB registration.</summary>
+    public Action<MelangeDbBuilder>? ConfigureHubMelange { get; init; }
+
     private readonly Action<IServiceCollection>? _configureHub;
     private int _hubHttpPort;
     private int _nodeListenPort;
@@ -111,7 +114,8 @@ internal sealed class ClusterFixture : IAsyncDisposable
         string? dataRoot = null,
         IReadOnlyDictionary<string, string?>? shardNodeSettings = null,
         Func<string, IReadOnlyDictionary<string, string?>>? perNodeSettings = null,
-        Action<string, MelangeDbBuilder>? configureShardNode = null)
+        Action<string, MelangeDbBuilder>? configureShardNode = null,
+        Action<MelangeDbBuilder>? configureHubMelange = null)
     {
         // A caller-provided root is how the restore tests boot a cluster over materialized
         // directories: hub data pre-placed at {root}/hub/log, shard data at {root}/shards.
@@ -127,6 +131,7 @@ internal sealed class ClusterFixture : IAsyncDisposable
             ShardNodeSettings = shardNodeSettings,
             PerNodeSettings = perNodeSettings,
             ConfigureShardNode = configureShardNode,
+            ConfigureHubMelange = configureHubMelange,
         };
         fixture.HubApp = await WithFreshPortsRetryAsync(() =>
         {
@@ -367,6 +372,8 @@ internal sealed class ClusterFixture : IAsyncDisposable
                 melange.UsePagedHotStore();
             if (role == ClusterRole.Shard)
                 ConfigureShardNode?.Invoke(nodeName, melange);
+            else
+                ConfigureHubMelange?.Invoke(melange);
         });
         if (_spatial)
         {

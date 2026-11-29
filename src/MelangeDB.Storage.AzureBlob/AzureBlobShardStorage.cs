@@ -373,6 +373,122 @@ public sealed partial class AzureBlobShardStorage : IShardStorage
         }
     }
 
+    public IShardCopy? Read(ulong shard, string scratchDirectory)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(scratchDirectory);
+        EnsureContainer();
+        var directory = Path.Combine(scratchDirectory, $"read-{shard.ToString(CultureInfo.InvariantCulture)}-{Guid.NewGuid():N}");
+
+        // Nothing is fenced, so the shard changes while it is read: a snapshot replaces another,
+        // truncation removes segments, a new owner drops empty ones. Whatever is missing by the
+        // time it is fetched means the manifest read is out of date: read it again.
+        for (var attempt = 1; attempt <= 100; attempt++)
+        {
+            switch (TryCopy(shard, directory))
+            {
+                case Copied.Yes:
+                    return new ShardCopy(directory);
+                case Copied.NoSuchShard:
+                    ShardCopy.Remove(directory);
+                    return null;
+                default:
+                    ShardCopy.Remove(directory);
+                    break;
+            }
+        }
+
+        throw new ShardStorageUnavailableException($"Shard {shard} could not be read: it kept changing while it was.");
+    }
+
+    private enum Copied
+    {
+        Yes,
+        NoSuchShard,
+        Changed,
+    }
+
+    /// <summary>Test hook: runs after each step of a read, named.</summary>
+    internal Action<string>? ReadStep { get; set; }
+
+    private Copied TryCopy(ulong shard, string directory)
+    {
+        if (TryReadManifest(shard) is not { Manifest: { Deleted: false } manifest })
+            return Copied.NoSuchShard;
+        ReadStep?.Invoke("read");
+
+        var logDirectory = Path.Combine(directory, "log");
+        Directory.CreateDirectory(logDirectory);
+        foreach (var (file, content) in manifest.Files)
+            WriteLocal(directory, file, Convert.FromBase64String(content));
+
+        // The often-written files before the log: none was stored ahead of the log it refers to, so
+        // the log read afterwards reaches whatever they name.
+        if (manifest.State.Length > 0)
+        {
+            foreach (var name in _blobs.List(manifest.State))
+            {
+                if (_blobs.TryRead(name) is not { } state)
+                    return Copied.Changed;
+                WriteLocal(directory, name[manifest.State.Length..], state.Content);
+            }
+        }
+
+        if (manifest.Snapshot is { } snapshot && !_blobs.TryDownload(snapshot.Name, Path.Combine(logDirectory, "melange.snapshot")))
+            return Copied.Changed;
+        ReadStep?.Invoke("snapshot");
+
+        // How much of each segment to take, the last first. The owner appends to a segment only
+        // once it has finished with the one before it, so a segment that holds anything proves the
+        // earlier ones are complete by the time they are measured: no gap can be left between them.
+        var lengths = new long[manifest.Segments.Count];
+        for (var i = manifest.Segments.Count - 1; i >= 0; i--)
+        {
+            if (_blobs.TryLength(manifest.Segments[i].Name) is not { } length)
+                return Copied.Changed;
+            lengths[i] = length;
+            ReadStep?.Invoke("measured");
+        }
+
+        using var materializer = new ShardLogMaterializer(logDirectory, manifest.Term, manifest.BaseLsn);
+        var temp = Path.Combine(logDirectory, "segment.download");
+        for (var i = 0; i < manifest.Segments.Count; i++)
+        {
+            if (lengths[i] == 0)
+                continue;
+            var segment = manifest.Segments[i];
+            if (!_blobs.TryDownloadRange(segment.Name, 0, lengths[i], temp))
+                return Copied.Changed;
+            using (var stream = new FileStream(temp, FileMode.Open, FileAccess.Read))
+                materializer.AddSegment(segment.Term, stream);
+            File.Delete(temp);
+            ReadStep?.Invoke("downloaded");
+        }
+
+        materializer.Complete(manifest.Snapshot?.Lsn ?? 0);
+        return Copied.Yes;
+    }
+
+    /// <summary>A shard read into a scratch directory, removed with it.</summary>
+    private sealed class ShardCopy(string directory) : IShardCopy
+    {
+        public string Directory => directory;
+
+        public static void Remove(string directory)
+        {
+            try
+            {
+                if (System.IO.Directory.Exists(directory))
+                    System.IO.Directory.Delete(directory, recursive: true);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                // Scratch left behind; nothing reads it again.
+            }
+        }
+
+        public void Dispose() => Remove(directory);
+    }
+
     public bool Delete(ulong shard, long term)
     {
         EnsureContainer();

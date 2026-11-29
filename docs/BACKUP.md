@@ -288,3 +288,24 @@ hub's whole-cluster form covers every shard engine without either.
 
 `--check` walks a restored cluster directory engine by engine, in the layout the restore wrote.
 `--at-lsn` does not apply to it, for the reason above: one LSN names no cross-shard moment.
+
+### A cluster whose shards are in Azure Blob storage (beta)
+
+With `Cluster:ShardStorage = AzureBlob` the shards are in the storage account, not in a directory the
+hub reaches, so the hub reads the account. **Register the storage on the hub as well**
+(`UseAzureBlobShardStorage()`, with the same `Cluster:AzureBlob:*` settings); without it the backup is
+refused rather than leaving every shard out.
+
+The archive is the same and is gated the same way. Each shard is read while its owner keeps writing:
+nothing is fenced, locked or paused. One shard at a time is downloaded into
+`{Cluster:LocalScratchPath}` (by default `cluster/` under `HotStore:Path`), captured into the stream,
+and removed, so the hub needs local disk for the largest shard's snapshot and log, and the backup takes
+as long as downloading them. Downloads are reads the account bills. The stall watchdog does not count
+the time the hub spends fetching.
+
+- What a shard's capture holds is what the account held when the shard was read. Under
+  `CommitLog:FsyncPolicy = Interval`, commits not yet appended are not in it.
+- A shard reaped while the backup runs fails the backup. Take it again.
+- **The archive restores into directories, as any cluster archive does**, so into a cluster on
+  filesystem shard storage. Putting a restored world back into an account needs the CLI's push,
+  which is not built yet.

@@ -326,6 +326,93 @@ public sealed class AzureBlobClusterTests : IAsyncLifetime
         Assert.Null(OriginatorRecord.Read(Path.Combine(other.Directory, "log")));
     }
 
+    private const string BackupOwnerRole = "melange-backup-owner";
+
+    [Fact]
+    public async Task The_hubs_backup_reads_every_shard_from_the_storage_while_its_owner_writes_it()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var archive = Path.Combine(_root, "cluster.mbak");
+        ushort first, second;
+        var acknowledged = 0;
+        int acknowledgedBefore;
+        await using (var cluster = await StartAsync(
+            [], everySettings: new() { ["MelangeDb:Backup:Enabled"] = "true" }))
+        {
+            await cluster.EnsureShardOwnedAsync(81);
+            await cluster.EnsureShardOwnedAsync(82);
+            first = Recorded(cluster, 81);
+            second = Recorded(cluster, 82);
+            cluster.HubReducers.Call("BumpGlobal", ClusterFixture.Caller, 7L);
+            for (var i = 0; i < 3; i++)
+                cluster.ShardOf(81).ReducerHost.Call("SpawnMob", ClusterFixture.Caller, 81u, i);
+            Assert.NotNull(cluster.ShardOf(81).Engine.TakeSnapshot()); // Snapshot plus tail, for one.
+
+            // The other is written throughout.
+            using var stop = new CancellationTokenSource();
+            var busy = cluster.ShardOf(82);
+            var writer = Task.Run(async () =>
+            {
+                while (!stop.IsCancellationRequested)
+                {
+                    busy.ReducerHost.Call("SpawnMob", ClusterFixture.Caller, 82u, 1);
+                    Interlocked.Increment(ref acknowledged);
+                    await Task.Delay(1, ct);
+                }
+            }, ct);
+            await ClusterFixture.WaitUntilAsync(() => Volatile.Read(ref acknowledged) > 20, "the shard is busy");
+
+            acknowledgedBefore = Volatile.Read(ref acknowledged);
+            using var http = new HttpClient();
+            http.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue(
+                "Bearer", TestTokens.For("operator", role: BackupOwnerRole));
+            var response = await http.GetAsync(new Uri($"http://127.0.0.1:{cluster.GatewayUri.Port}/melange/backup"), ct);
+            Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync(ct));
+            await File.WriteAllBytesAsync(archive, await response.Content.ReadAsByteArrayAsync(ct), ct);
+
+            await stop.CancelAsync();
+            await writer;
+            busy.ReducerHost.Call("SpawnMob", ClusterFixture.Caller, 82u, 1); // Never fenced.
+        }
+
+        var report = MelangeBackup.Verify(archive);
+        Assert.Equal(["hub", "shard-81", "shard-82"], report.Engines.Select(static e => e.Identity.Key));
+
+        // An archive restores into directories, so into a filesystem cluster.
+        var restored = Path.Combine(_root, "restored");
+        MelangeBackup.Restore(archive, restored);
+        var reborn = Path.Combine(_root, "reborn");
+        Directory.CreateDirectory(Path.Combine(reborn, "hub"));
+        Directory.Move(Path.Combine(restored, "hub"), Path.Combine(reborn, "hub", "log"));
+        Directory.Move(Path.Combine(restored, "shards"), Path.Combine(reborn, "shards"));
+        await using var again = await ClusterFixture.StartAsync(shardNodes: 2, dataRoot: reborn);
+        await again.EnsureShardOwnedAsync(82);
+        await again.EnsureShardOwnedAsync(81);
+        Assert.Equal(3, again.ShardOf(81).Engine.CommittedView.Count<Mob>());
+        var mobs = again.ShardOf(82).Engine.CommittedView.Count<Mob>();
+        Assert.True(mobs >= acknowledgedBefore, $"{mobs} mobs restored; {acknowledgedBefore} were acknowledged before the backup.");
+        Assert.Equal(1, again.HubEngine.CommittedView.Count<GlobalCounter>());
+        Assert.Equal(first, Recorded(again, 81));
+        Assert.Equal(second, Recorded(again, 82));
+    }
+
+    [Fact]
+    public async Task A_hub_without_the_shard_storage_registered_refuses_a_backup_rather_than_leave_shards_out()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var cluster = await StartAsync(
+            [], everySettings: new() { ["MelangeDb:Backup:Enabled"] = "true" }, registerOnHub: false);
+        await cluster.EnsureShardOwnedAsync(83);
+        using var http = new HttpClient();
+        http.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue(
+            "Bearer", TestTokens.For("operator", role: BackupOwnerRole));
+
+        var response = await http.GetAsync(new Uri($"http://127.0.0.1:{cluster.GatewayUri.Port}/melange/backup"), ct);
+
+        Assert.Equal(System.Net.HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Contains("UseAzureBlobShardStorage()", await response.Content.ReadAsStringAsync(ct));
+    }
+
     private static ushort Recorded(ClusterFixture cluster, ulong shard) =>
         OriginatorRecord.Read(Path.Combine(cluster.ShardOf(shard).Directory, "log"))!.Value;
 
@@ -349,18 +436,25 @@ public sealed class AzureBlobClusterTests : IAsyncLifetime
         SeverableTransport? severed = null,
         string? container = null,
         string life = "",
-        Action<IServiceCollection>? configureHub = null)
+        Action<IServiceCollection>? configureHub = null,
+        Dictionary<string, string?>? everySettings = null,
+        bool registerOnHub = true)
     {
         Assert.SkipWhen(_unavailable is not null, $"Docker/Azurite unavailable: {_unavailable}");
-        shardSettings["MelangeDb:Cluster:AzureBlob:ConnectionString"] = _azurite!.GetConnectionString();
-        shardSettings["MelangeDb:Cluster:AzureBlob:Container"] = container ?? NewContainer();
-        shardSettings["MelangeDb:Cluster:AzureBlob:MinAppendIntervalMs"] = "0";
+        var every = new Dictionary<string, string?>(everySettings ?? [])
+        {
+            ["MelangeDb:Cluster:ShardStorage"] = "AzureBlob",
+            ["MelangeDb:Cluster:AzureBlob:ConnectionString"] = _azurite!.GetConnectionString(),
+            ["MelangeDb:Cluster:AzureBlob:Container"] = container ?? NewContainer(),
+            ["MelangeDb:Cluster:AzureBlob:MinAppendIntervalMs"] = "0",
+        };
         return await ClusterFixture.StartAsync(
             shardNodes: 2,
             heartbeatMs: 150,
             failureTimeoutMs: 2_000,
             configureHub: configureHub,
-            extraSettings: new Dictionary<string, string?> { ["MelangeDb:Cluster:ShardStorage"] = "AzureBlob" },
+            configureHubMelange: registerOnHub ? static melange => melange.UseAzureBlobShardStorage() : null,
+            extraSettings: every,
             shardNodeSettings: shardSettings,
             perNodeSettings: name => new Dictionary<string, string?>
             {

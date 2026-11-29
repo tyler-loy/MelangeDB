@@ -202,6 +202,44 @@ internal sealed partial class ShardBlobs
         }
     }
 
+    /// <summary>The length of a blob, or null when it does not exist.</summary>
+    public long? TryLength(string name)
+    {
+        try
+        {
+            return Run($"read '{name}'", ct => Container.GetBlobClient(name).GetProperties(cancellationToken: ct).Value.ContentLength);
+        }
+        catch (RequestFailedException failed) when (failed.Status == 404)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Writes bytes <c>[from, to)</c> of a blob to a local file, replacing it. False when the blob
+    /// does not exist. The range must lie within the blob's length: what is already there in an
+    /// append blob does not change, so a range of a blob still being appended to can be read.
+    /// </summary>
+    public bool TryDownloadRange(string name, long from, long to, string path)
+    {
+        try
+        {
+            RunBulk($"download '{name}'", ct =>
+            {
+                using var content = Container.GetBlobClient(name)
+                    .DownloadStreaming(new BlobDownloadOptions { Range = new HttpRange(from, to - from) }, ct).Value.Content;
+                using var file = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None);
+                content.CopyTo(file);
+                return file.Length;
+            });
+            return true;
+        }
+        catch (RequestFailedException failed) when (failed.Status == 404)
+        {
+            return false;
+        }
+    }
+
     public void TryDelete(string name)
     {
         try

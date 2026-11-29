@@ -52,6 +52,18 @@ public interface IShardStorage
     ulong? ReserveOriginator(ulong shard, ushort originator);
 
     /// <summary>
+    /// The shard as the storage holds it now, in a directory laid out as a shard's, for a backup to
+    /// read. Opens and fences nothing, so its owner may be writing it meanwhile. The log in that
+    /// directory reaches at least the snapshot beside it, has no gap, and holds no record the
+    /// storage does not; no file beside it refers past it. Null when the storage holds no such shard.
+    /// <para>
+    /// <paramref name="scratchDirectory"/> is local to the caller and its own: a storage that has to
+    /// fetch the shard writes it there. Disposing the copy removes what was written.
+    /// </para>
+    /// </summary>
+    IShardCopy? Read(ulong shard, string scratchDirectory);
+
+    /// <summary>
     /// Removes what the storage holds for a shard whose last owner held <paramref name="term"/>. The
     /// caller makes sure no one should own it any more. Returns false, removing nothing, when an
     /// owner has opened the shard under a later term. A shard the storage does not hold is not an
@@ -64,6 +76,13 @@ public interface IShardStorage
     /// </para>
     /// </summary>
     bool Delete(ulong shard, long term);
+}
+
+/// <summary>A shard read by <see cref="IShardStorage.Read"/>. <b>Unstable before 1.0.</b></summary>
+public interface IShardCopy : IDisposable
+{
+    /// <summary>The shard's directory: <c>log/</c> and the cluster's cursors. Not to be written.</summary>
+    string Directory { get; }
 }
 
 /// <summary>One shard's stored version of a published file. <b>Unstable before 1.0.</b></summary>
