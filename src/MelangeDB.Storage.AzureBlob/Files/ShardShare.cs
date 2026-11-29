@@ -193,16 +193,21 @@ internal sealed partial class ShardShare
     /// <summary>
     /// Takes the file's lease for <paramref name="leaseId"/>: acquires it, or, while another lease is
     /// held, breaks it and acquires. From here every write under any other lease ID is refused. A lease
-    /// this incarnation already holds is broken and taken again, which is what an acquire whose answer
-    /// was lost comes to.
+    /// this incarnation already holds, because an acquire's answer was lost, is found to be its own by a
+    /// change only the holder may make, which changes nothing: setting the file's size to what it is.
     /// </summary>
     public LeaseTaken TakeLease(string path, string leaseId)
     {
         for (var round = 0; round < 5; round++)
         {
+            var tries = 0;
             try
             {
-                Run($"lease '{path}'", ct => Files.AcquireLease(path, leaseId, ct));
+                Run($"lease '{path}'", ct =>
+                {
+                    tries++;
+                    Files.AcquireLease(path, leaseId, ct);
+                });
                 return LeaseTaken.Taken;
             }
             catch (RequestFailedException failed) when (failed.Status == 404)
@@ -211,6 +216,9 @@ internal sealed partial class ShardShare
             }
             catch (RequestFailedException failed) when (failed.Status == 409)
             {
+                if (tries > 1 && HoldsLease(path, leaseId))
+                    return LeaseTaken.Taken; // An earlier try arrived.
+
                 try
                 {
                     Run($"break the lease on '{path}'", ct => Files.BreakLease(path, ct));
@@ -227,6 +235,21 @@ internal sealed partial class ShardShare
         }
 
         return LeaseTaken.Contended;
+    }
+
+    /// <summary>Whether the file's lease is <paramref name="leaseId"/>: whether the holder's no-op, its size set to what it is, is accepted.</summary>
+    private bool HoldsLease(string path, string leaseId)
+    {
+        try
+        {
+            var size = Run($"read '{path}'", ct => Files.GetSize(path, ct));
+            Run($"check the lease on '{path}'", ct => Files.Resize(path, size, leaseId, ct));
+            return true;
+        }
+        catch (RequestFailedException failed) when (IsLeaseLost(failed) || failed.Status == 404)
+        {
+            return false;
+        }
     }
 
     /// <summary>Gives the lease back, if this incarnation still holds it. Only saves the next taker a break.</summary>
