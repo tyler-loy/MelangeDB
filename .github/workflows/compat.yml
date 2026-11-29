@@ -6,6 +6,10 @@ name: Compatibility
 # throughout. Never on a pull request or a push: it restores published packages from nuget.org and
 # npm and starts a dozen processes. It runs nightly, on demand, and from ci.yml's `compat` job on a
 # published release, where `publish` waits for it, so a failure blocks the release.
+#
+# The `aspire` job rides along on the same triggers (road-to-0.6 phase 38): the sample AppHost's
+# end-to-end test, which starts Postgres in Docker and a hub and two shard nodes through Aspire's
+# testing host. Too heavy for every pull request, where the integration's model tests run instead.
 on:
   schedule:
     - cron: '17 4 * * *'
@@ -51,4 +55,44 @@ jobs:
             artifacts/compat/logs/
             artifacts/compat/runs/**/logs/
             artifacts/compat/runs/**/*.mbak
+          if-no-files-found: ignore
+
+  aspire:
+    name: aspire sample cluster
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # Every resource's log, for the artifact below.
+      MELANGE_TEST_LOG: ${{ github.workspace }}/artifacts/aspire/resources.log
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Build (Release)
+        run: dotnet build tests/MelangeDB.Aspire.Hosting.Tests/MelangeDB.Aspire.Hosting.Tests.csproj -c Release
+
+      # Same zero-skip rule as ci.yml's test job: a test that cannot run must fail the job.
+      - name: Run the end-to-end test
+        shell: bash
+        run: |
+          mkdir -p artifacts/aspire
+          dotnet test tests/MelangeDB.Aspire.Hosting.Tests/MelangeDB.Aspire.Hosting.Tests.csproj -c Release --no-build --filter "Category=EndToEnd" 2>&1 | tee artifacts/aspire/test.log
+          if grep -E 'Skipped:\s*[1-9]' artifacts/aspire/test.log; then
+            echo '::error::The Aspire end-to-end test was skipped; it must run.'
+            exit 1
+          fi
+          if ! grep -E 'Passed:\s*[1-9]' artifacts/aspire/test.log; then
+            echo '::error::The Aspire end-to-end filter matched no test.'
+            exit 1
+          fi
+
+      - name: Keep the logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: aspire-logs-${{ github.run_number }}
+          path: artifacts/aspire/
           if-no-files-found: ignore

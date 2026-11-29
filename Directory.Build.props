@@ -27,6 +27,13 @@
     <VersionPrefix>0.5.4</VersionPrefix>
   </PropertyGroup>
 
+  <PropertyGroup Label="Aspire">
+    <!-- The one Aspire version: every Aspire.* package reference uses it, and the sample AppHost's
+         SDK line (which MSBuild resolves before any property exists) is checked against it at
+         build time. Bump them together. See docs/ASPIRE.md. -->
+    <AspireVersion>13.6.5</AspireVersion>
+  </PropertyGroup>
+
   <PropertyGroup Label="Reproducible builds and symbols">
     <!-- Symbols travel embedded in the assemblies rather than as .snupkg packages: one artifact
          to publish, and no symbol server that has to be reachable for a stack trace to resolve.

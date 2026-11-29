@@ -127,6 +127,12 @@ LSN) is per attachment, never per subscription and never global.
 neighbouring shard. The gateway pre-opens a session to the (possibly just-created) destination on it, so the
 eventual swap is instant. Not a commitment — most approaches never become crossings.
 
+**Aspire integration** (`MelangeDB.Aspire.Hosting`) — The package an Aspire AppHost uses to run a cluster:
+`AddMelangeCluster` adds a **cluster resource** (the generated secret parameter and the data directory; it runs
+nothing), and `AddHub` and `AddShardNodes` add the nodes as ordinary project resources, setting the
+`MelangeDb:Cluster:*` keys each needs as environment variables. Run mode (local development) only: publishing
+with shard nodes refuses, for want of shared shard storage. See [ASPIRE.md](ASPIRE.md).
+
 **AutoInc** — A column whose value is assigned from a durable per-table sequence, allocated into the write set
 *before* the log append so replay never reassigns different ids. The contract is **unique, not dense** — gaps
 are normal, which is what lets each shard allocate from an originator-prefixed range with no coordination.

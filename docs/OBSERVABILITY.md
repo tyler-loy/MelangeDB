@@ -73,6 +73,16 @@ Equivalent without the package — which must keep working:
 .WithMetrics(m => m.AddMeter("MelangeDB").AddOtlpExporter())
 ```
 
+### In the Aspire dashboard
+
+Under an Aspire AppHost ([ASPIRE.md](ASPIRE.md)), the two `AddMelangeDbInstrumentation()` calls go in
+the `ServiceDefaults` project beside the template's own instrumentation, and the template's
+`UseOtlpExporter()` does the exporting: the AppHost sets `OTEL_EXPORTER_OTLP_ENDPOINT` and
+`OTEL_SERVICE_NAME` for each node, so the dashboard shows every node's spans and metrics under its
+resource name (`hub`, `shard-a`, ...). Nothing else changes: the names, the attributes and the
+cardinality rules below are the same in the dashboard as in any other backend.
+`samples/MelangeDB.Sample.ClusterHost/ServiceDefaults.cs` is a worked example.
+
 ## The cardinality and privacy trap
 
 Getting this wrong is expensive in a real observability bill, and it is the single easiest mistake to make here.

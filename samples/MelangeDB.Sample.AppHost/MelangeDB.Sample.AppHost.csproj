@@ -1,0 +1,35 @@
+<!-- The SDK's version cannot come from a property (MSBuild resolves SDKs first), so it is written
+     here and checked against $(AspireVersion) by the target below. -->
+<Project Sdk="Aspire.AppHost.Sdk/13.6.5">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>MelangeDB.Sample.AppHost</RootNamespace>
+    <Description>An Aspire AppHost for the cluster sample: Postgres, a hub, and two shard nodes of MelangeDB.Sample.ClusterHost, wired by MelangeDB.Aspire.Hosting.</Description>
+    <!-- DCP and the dashboard come from NuGet packages, as before Aspire 13's CLI bundle, so a
+         plain `dotnet build` and `dotnet run` need no Aspire CLI installed (CI has none). -->
+    <AspireUseCliBundle>false</AspireUseCliBundle>
+    <NoWarn>$(NoWarn);ASPIRE010</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Explicit, so its version (and the DCP and dashboard packages', which follow it) is $(AspireVersion). -->
+    <PackageReference Include="Aspire.Hosting.AppHost" Version="$(AspireVersion)" />
+    <PackageReference Include="Aspire.Hosting.PostgreSQL" Version="$(AspireVersion)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- A resource: the AppHost starts it, and Aspire generates Projects.MelangeDB_Sample_ClusterHost. -->
+    <ProjectReference Include="..\MelangeDB.Sample.ClusterHost\MelangeDB.Sample.ClusterHost.csproj" />
+    <!-- A library the AppHost code calls, not a resource. -->
+    <ProjectReference Include="..\..\src\MelangeDB.Aspire.Hosting\MelangeDB.Aspire.Hosting.csproj" IsAspireProjectResource="false" />
+  </ItemGroup>
+
+  <Target Name="CheckAspireSdkVersion" BeforeTargets="PrepareForBuild">
+    <Error Condition="'$(AspireHostingSDKVersion)' != '$(AspireVersion)'"
+           Text="The Aspire.AppHost.Sdk version in $(MSBuildProjectFile) ($(AspireHostingSDKVersion)) differs from AspireVersion in Directory.Build.props ($(AspireVersion)). Bump them together." />
+  </Target>
+
+</Project>

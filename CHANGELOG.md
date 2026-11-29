@@ -78,6 +78,24 @@ runs all of them against this release.
 
 ### Added
 
+- **An Aspire integration, `MelangeDB.Aspire.Hosting`** (road-to-0.6 phase 38,
+  [plan](docs/road-to-0.6/plan-phase-38.md), [docs](docs/ASPIRE.md)). A new package for an Aspire
+  AppHost: `AddMelangeCluster(name)` adds a cluster with a generated secret parameter and a data
+  directory, `WithPostgres(database)` points every node's `Postgres:ConnectionString` at a database,
+  `AddHub<TProject>(name)` adds the hub, and `AddShardNodes<TProject>(prefix, count)` adds shard nodes
+  as separate resources (`shard-a`, `shard-b`, …). Each sets the `MelangeDb:Cluster:*` keys its node
+  needs as environment variables: role, a unique node name, the secret, the node-link port and the
+  hub's `host:port`, its own public address, the shared `ShardDataPath`, its own data paths, a
+  `/health` check, and a wait for the hub. A later `WithEnvironment` overrides any of them.
+  - **Run mode only.** Shard nodes need storage every one of them can reach, which a generated
+    deployment does not provide, so publishing with shard nodes refuses with a message saying so.
+  - **A sample:** `samples/MelangeDB.Sample.AppHost` runs Postgres, a hub and two shard nodes of
+    `samples/MelangeDB.Sample.ClusterHost` (a spatial table, a hub-side table and a Replicated one),
+    with MelangeDB's spans and metrics in the dashboard through `AddMelangeDbInstrumentation()`. Its
+    end-to-end test runs nightly and before a release publishes, beside the compatibility suite.
+  - Built against Aspire 13.6.5, pinned once as `AspireVersion` in `Directory.Build.props`. No
+    configuration key was added.
+
 - **Conflation for position-like tables** (road-to-0.6 phase 37,
   [plan](docs/road-to-0.6/plan-phase-37.md)). Declare `[Table(Public = true, Conflate = true)]` and
   a subscriber that is behind receives each row's newest state instead of every intermediate one:

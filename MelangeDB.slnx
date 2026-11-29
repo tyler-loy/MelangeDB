@@ -1,6 +1,7 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/MelangeDB.Abstractions/MelangeDB.Abstractions.csproj" />
+    <Project Path="src/MelangeDB.Aspire.Hosting/MelangeDB.Aspire.Hosting.csproj" />
     <Project Path="src/MelangeDB.Cli/MelangeDB.Cli.csproj" />
     <Project Path="src/MelangeDB.Client/MelangeDB.Client.csproj" />
     <Project Path="src/MelangeDB.Cluster/MelangeDB.Cluster.csproj" />
@@ -16,6 +17,7 @@
     <Project Path="src/MelangeDB.Testing/MelangeDB.Testing.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/MelangeDB.Aspire.Hosting.Tests/MelangeDB.Aspire.Hosting.Tests.csproj" />
     <Project Path="tests/MelangeDB.Cluster.Tests/MelangeDB.Cluster.Tests.csproj" />
     <Project Path="tests/MelangeDB.CodeGen.Tests/MelangeDB.CodeGen.Tests.csproj" />
     <Project Path="tests/MelangeDB.Conformance.Tests/MelangeDB.Conformance.Tests.csproj" />
@@ -40,7 +42,9 @@
     <Project Path="tools/MelangeDB.LoadTest/MelangeDB.LoadTest.csproj" />
   </Folder>
   <Folder Name="/samples/">
+    <Project Path="samples/MelangeDB.Sample.AppHost/MelangeDB.Sample.AppHost.csproj" />
     <Project Path="samples/MelangeDB.Sample.Client/MelangeDB.Sample.Client.csproj" />
+    <Project Path="samples/MelangeDB.Sample.ClusterHost/MelangeDB.Sample.ClusterHost.csproj" />
     <Project Path="samples/MelangeDB.Sample.Wallet/MelangeDB.Sample.Wallet.csproj" />
     <Project Path="samples/MelangeDB.Sample.Worker/MelangeDB.Sample.Worker.csproj" />
   </Folder>
