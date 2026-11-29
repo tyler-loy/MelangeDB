@@ -47,6 +47,44 @@ public sealed class FenceTests(AzuriteFixture azurite) : IDisposable
     }
 
     [Fact]
+    public void A_former_owner_on_the_same_node_writes_nowhere_the_next_one_reads()
+    {
+        // The former owner is still running: it has not appended since, so nothing has told it.
+        // It writes its snapshot and its cursors by path, and Linux lets the next open remove the
+        // files it holds open, so the next one must have a directory of its own.
+        var a = Cluster.Node("a");
+        var old = a.Open(Shard, term: 1);
+        old.Add("before");
+        var next = a.Open(Shard, term: 2);
+        next.Add("new");
+        Assert.NotNull(next.Engine.TakeSnapshot());
+        var snapshot = Path.Combine(next.Directory, "log", "melange.snapshot");
+        var written = File.ReadAllBytes(snapshot);
+        var log = Directory.GetFiles(Path.Combine(next.Directory, "log")).Order(StringComparer.Ordinal).ToList();
+
+        try
+        {
+            old.Write("replica.cursor", "stale");
+            old.Engine.TakeSnapshot(); // Writes the file, then is refused by the storage.
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or IOException)
+        {
+            // Whatever is left of its directory is not the next owner's.
+        }
+
+        Assert.NotEqual(old.Directory, next.Directory);
+        Assert.Equal(written, File.ReadAllBytes(snapshot));
+        Assert.Equal(log, Directory.GetFiles(Path.Combine(next.Directory, "log")).Order(StringComparer.Ordinal).ToList());
+        Assert.Null(next.Read("replica.cursor"));
+        next.Add("newer");
+        old.Dispose();
+        next.Dispose();
+        using var last = a.Open(Shard, term: 3);
+        Assert.Equal(["before", "new", "newer"], last.Names());
+        Assert.Null(last.Read("replica.cursor"));
+    }
+
+    [Fact]
     public void An_earlier_open_of_the_same_term_is_fenced_too()
     {
         var a = Cluster.Node("a");

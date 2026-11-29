@@ -459,6 +459,85 @@ public sealed class AzureBlobClusterTests : IAsyncLifetime
     }
 
     /// <summary>The node's registered <c>melange-log</c> check, as a host's health endpoint would run it.</summary>
+    [Theory]
+    [InlineData("events.cursor", "cluster-events")]
+    [InlineData("borrowed.sidecar", "shard-sidecar")]
+    public async Task Truncation_is_held_to_the_stored_copy_of_what_the_next_owner_would_read(string file, string floor)
+    {
+        // The local file moves on while the stored one cannot be replaced. A new owner would start
+        // from the stored one, so the log it needs must not be removed.
+        var ct = TestContext.Current.CancellationToken;
+        var blocked = new BlockedUploads();
+        await using var cluster = await StartAsync([], blocked: blocked);
+        var owner = await cluster.EnsureShardOwnedAsync(110);
+        var shard = owner.Runtime.TryGetShard(new ShardKey(110))!;
+        var path = Path.Combine(shard.Directory, file);
+        async Task SettleAsync()
+        {
+            await Task.Delay(800, ct); // The forwarder's cursor reaches the head.
+            shard.Engine.TakeSnapshot(); // A truncation decision writes the sidecar.
+            shard.Engine.FlushShardStore();
+        }
+
+        shard.ReducerHost.Call("SpawnMob", ClusterFixture.Caller, 110u, 1);
+        await SettleAsync();
+        var stored = StoredLsn(file, shard.Engine.ReadStoredElsewhere(path)!);
+        Assert.True(stored > 0);
+
+        blocked.File = "/" + file;
+        for (var i = 0; i < 20; i++)
+            shard.ReducerHost.Call("SpawnMob", ClusterFixture.Caller, 110u, i);
+        await SettleAsync();
+        await SettleAsync();
+
+        Assert.Equal(stored, StoredLsn(file, shard.Engine.ReadStoredElsewhere(path)!));
+        Assert.True(StoredLsn(file, await File.ReadAllBytesAsync(path, ct)) > stored, "The local copy did not move on.");
+        Assert.True(shard.Engine.Log.BaseLsn <= stored, $"Truncated to LSN {shard.Engine.Log.BaseLsn}; the stored {file} is at {stored}.");
+        Assert.Contains(shard.Engine.TruncationFloors!.Floors, f => f.Name == floor && f.Lsn == stored);
+
+        blocked.File = null;
+        await SettleAsync();
+        await SettleAsync();
+        shard.Engine.TakeSnapshot();
+        Assert.True(shard.Engine.Log.BaseLsn > stored, "Nothing was truncated once the stored copy moved on.");
+    }
+
+    private static ulong StoredLsn(string file, byte[] content) => file == "events.cursor"
+        ? ulong.Parse(System.Text.Encoding.UTF8.GetString(content).Split('|')[1], System.Globalization.CultureInfo.InvariantCulture)
+        : System.Text.Json.Nodes.JsonNode.Parse(content)!["Lsn"]!.GetValue<ulong>();
+
+    [Fact]
+    public async Task Border_rows_reach_a_neighbour_only_once_they_are_stored()
+    {
+        // Under Interval nothing is appended until asked. A neighbour holding a row that a crash
+        // then takes from its owner would keep a copy of a row that never was.
+        var ct = TestContext.Current.CancellationToken;
+        await using var cluster = await StartAsync(
+            new()
+            {
+                ["MelangeDb:CommitLog:FsyncPolicy"] = "Interval",
+                ["MelangeDb:CommitLog:FsyncIntervalMs"] = "600000",
+            },
+            spatial: true);
+        var a = SpatialShardStrategy.ShardOfBlock(0, 0).Value;
+        var b = SpatialShardStrategy.ShardOfBlock(1, 0).Value;
+        var shardA = (await cluster.EnsureShardOwnedAsync(a)).Runtime.TryGetShard(new ShardKey(a))!;
+        var shardB = (await cluster.EnsureShardOwnedAsync(b)).Runtime.TryGetShard(new ShardKey(b))!;
+
+        // A row of B's inside A's band, stored, so that the stream is up and past its first reset.
+        shardB.ReducerHost.Call("SpawnCritter", ClusterFixture.Caller, 1UL, Chunks.Id(4, 2));
+        shardB.Engine.ShipThrough(shardB.Engine.Log.HeadLsn);
+        await ClusterFixture.WaitUntilAsync(() => shardA.BorrowedRowCount == 1, "the first row reached the neighbour");
+
+        shardB.ReducerHost.Call("SpawnCritter", ClusterFixture.Caller, 2UL, Chunks.Id(4, 2));
+        await Task.Delay(TimeSpan.FromMilliseconds(1_500), ct);
+        Assert.True(shardB.Engine.EgressLsn < shardB.Engine.Log.HeadLsn);
+        Assert.Equal(1, shardA.BorrowedRowCount);
+
+        shardB.Engine.ShipThrough(shardB.Engine.Log.HeadLsn);
+        await ClusterFixture.WaitUntilAsync(() => shardA.BorrowedRowCount == 2, "the stored row reached the neighbour");
+    }
+
     private static async Task<HealthCheckResult> LogHealthAsync(ClusterNode node, CancellationToken ct)
     {
         var services = node.App!.Services;
@@ -580,7 +659,9 @@ public sealed class AzureBlobClusterTests : IAsyncLifetime
         Action<IServiceCollection>? configureHub = null,
         Dictionary<string, string?>? everySettings = null,
         bool registerOnHub = true,
-        RequestCounter? counted = null)
+        RequestCounter? counted = null,
+        BlockedUploads? blocked = null,
+        bool spatial = false)
     {
         var every = new Dictionary<string, string?>(everySettings ?? [])
         {
@@ -593,6 +674,7 @@ public sealed class AzureBlobClusterTests : IAsyncLifetime
             shardNodes: 2,
             heartbeatMs: 150,
             failureTimeoutMs: 2_000,
+            spatial: spatial,
             configureHub: configureHub,
             configureHubMelange: registerOnHub ? static melange => melange.UseAzureBlobShardStorage() : null,
             extraSettings: every,
@@ -610,6 +692,8 @@ public sealed class AzureBlobClusterTests : IAsyncLifetime
                         client.AddPolicy(severed.For(name), HttpPipelinePosition.PerRetry);
                     if (counted is not null)
                         client.AddPolicy(counted.For(name), HttpPipelinePosition.PerRetry);
+                    if (blocked is not null)
+                        client.AddPolicy(blocked, HttpPipelinePosition.PerRetry);
                 });
             });
     }
@@ -642,6 +726,31 @@ public sealed class AzureBlobClusterTests : IAsyncLifetime
             {
             }
         }
+    }
+
+    /// <summary>Refuses every write of the blob whose name ends with <see cref="File"/>.</summary>
+    private sealed class BlockedUploads : HttpPipelinePolicy
+    {
+        private volatile string? _file;
+
+        public string? File
+        {
+            set => _file = value;
+        }
+
+        public override void Process(HttpMessage message, ReadOnlyMemory<HttpPipelinePolicy> pipeline)
+        {
+            if (_file is { } file && message.Request.Method == Azure.Core.RequestMethod.Put
+                && message.Request.Uri.Path.EndsWith(file, StringComparison.Ordinal))
+            {
+                throw new Azure.RequestFailedException(403, "Not authorized (injected).", "AuthorizationFailure", null);
+            }
+
+            ProcessNext(message, pipeline);
+        }
+
+        public override ValueTask ProcessAsync(HttpMessage message, ReadOnlyMemory<HttpPipelinePolicy> pipeline) =>
+            throw new NotSupportedException();
     }
 
     /// <summary>Counts each node's requests to the storage.</summary>
