@@ -164,7 +164,7 @@ Opened in [road-to-0.7/](road-to-0.7/README.md) on 2026-11-28. The rest of 0.7 i
 
 | Phase | Title | Status |
 | --- | --- | --- |
-| [39](road-to-0.7/plan-phase-39.md) | Shard storage on Azure Blob (`MelangeDB.Storage.AzureBlob`): a cluster with no shared filesystem, fenced by the storage | Planned; decisions open |
+| [39](road-to-0.7/plan-phase-39.md) | Shard storage on Azure Blob (`MelangeDB.Storage.AzureBlob`): a cluster with no shared filesystem, fenced by the storage | Building |
 
 ## What's left
 

@@ -5,4 +5,4 @@ names (`UseFasterHotStore()`, the `MelangeDB.Storage.Faster` namespace) are due 
 
 | Phase | Title | Status |
 | --- | --- | --- |
-| [39](plan-phase-39.md) | Shard storage on Azure Blob: a cluster with no shared filesystem | Planned (2026-11-28); decisions open |
+| [39](plan-phase-39.md) | Shard storage on Azure Blob: a cluster with no shared filesystem | Building (2026-11-28) |

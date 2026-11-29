@@ -1,6 +1,7 @@
 # Phase 39: shard storage on Azure Blob
 
-**Status:** planned (2026-11-28); the [decisions](#decisions-to-settle) are open. The owner asked for
+**Status:** building (2026-11-28); the [decisions](#decisions) were taken as leaned when the owner
+asked for the build, and are the owner's to change. The owner asked for
 it once phase 38 made a local cluster one command, so an emulated storage account is one more line
 in an AppHost. This moves the Azure half of
 [idea-bin/object-storage-driver.md](../idea-bin/object-storage-driver.md) into a phase. That entry's
@@ -64,8 +65,18 @@ Azurite 3.38.0, with `Azure.Storage.Blobs` 12.30.2, on 2026-11-28:
 | Replace a block blob with a stale `If-Match` | 412 `ConditionNotMet` |
 | Append with no lease ID after a lease is broken | **accepted** |
 
-This is the emulator, not the service. Microsoft's documentation gives 409 `BlobIsSealed` only for
-older API versions, so step 0 repeats the table on a real account.
+**A real account does the same.** Step 0's probe repeated the table on a Standard and a Premium
+block blob account in East US on 2026-11-28: every row matched, and so did one more that matters
+most: while 4 writers appended, another client sealed, and in 20 of 20 rounds every accepted append
+was in the blob and nothing landed after. What a takeover's parts cost there:
+
+| | Standard | Premium |
+| --- | --- | --- |
+| Seal, p50 / p99 ms | 4.3 / 6.6 | 2.8 / 3.3 |
+| Replace the manifest, p50 / p99 ms | 5.9 / 15.3 | 4.4 / 5.1 |
+| Download a sealed 256 MiB segment | 180 MB/s | 296 MB/s |
+
+Append latency is still being measured.
 
 From the documentation: an append blob takes at most **50,000 appends**, of up to 4 MiB each (100
 MiB in preview).
@@ -129,10 +140,30 @@ commits. Materializing concatenates a term's segments into the local `melange.lo
   names.
 - **Often written** (event checkpoints, border and replica cursors, borrowed rows): one blob **per
   term**. A new owner reads the newest at or below its term and writes only its own, so a stale
-  write lands in a blob nobody reads. Writes coalesce: one in flight, latest wins.
+  write lands in a blob nobody reads. **Each is uploaded at most once every few seconds** (leaning:
+  5 s), latest wins. Coalescing alone is not enough: at a few milliseconds a write, files saved on
+  every delivery would be written as often as the log and multiply the bill. A cursor that lags only
+  means redelivery or a re-subscribe; whether the borrowed rows may lag has to be checked in the
+  build, and if not, they are written through.
 - **Truncation must use the uploaded event checkpoint**, not the one in memory. Otherwise a crash
   could leave a cursor below the log's base.
 - **Dead letters:** an append blob per term.
+
+### `FsyncPolicy`
+
+The policy means what it means today, with "durable" read as "accepted by the account".
+
+- **`OnCommit`** (the default): commits wait for their append. Appends are at least
+  `MinAppendIntervalMs` apart.
+- **`Interval`**: commits don't wait; what has built up is appended every
+  `CommitLog:FsyncIntervalMs`. The bill is set by the interval, not the storage's speed. A node
+  failure loses up to one interval, **and so does a mere process crash**, which on local disk loses
+  nothing, because a restarted node trusts only the account.
+- Under `Interval` the engine's `DurableLsn` is the head. **A replica must instead be held to what
+  has been uploaded**, or it could be ahead of the log it is about to own. Event cursors and
+  truncation likewise.
+- What a client that saw lost commits does on reconnecting to the new owner has to be checked and
+  tested in the build.
 
 ### Warm replicas
 
@@ -198,7 +229,7 @@ Names to confirm; each goes into [CONFIGURATION.md](../CONFIGURATION.md) with th
 | `Cluster:AzureBlob:ConnectionString` | instead of the URI; for the emulator, or where identity isn't available. A secret |
 | `Cluster:AzureBlob:Container` | created if missing |
 | `Cluster:AzureBlob:Prefix` | lets several clusters share a container |
-| `Cluster:AzureBlob:MinAppendIntervalMs` | the shortest time between two appends on a shard: the bill against commit latency |
+| `Cluster:AzureBlob:MinAppendIntervalMs` | under `OnCommit`, the shortest time between two appends on a shard (default 50): the bill against commit latency |
 
 With `AzureBlob`, `Cluster:ShardDataPath` becomes a node-local working directory and must **not**
 be shared. `CommitLog:FsyncPolicy = OsBuffered` and `CommitLog:GroupCommit = false` are refused at
@@ -264,21 +295,21 @@ Each node then gets its own working directory instead of the shared one.
 Steps 1 and 2 can be built against Azurite while step 0 waits for an account. **The driver is not
 called production-ready until step 0's numbers are in.**
 
-## Decisions to settle
+## Decisions
 
-1. *Where this goes.* Leaning: 0.7. 0.6 is built and waiting to be released, and step 1 refactors
+1. *Where this goes.* Taken: 0.7. 0.6 is built and waiting to be released, and step 1 refactors
    the commit log's flush path.
-2. *Real-account measurement.* Leaning: build against Azurite, and ship marked experimental if
+2. *Real-account measurement.* Taken: build against Azurite, and ship marked experimental if
    step 0 hasn't run. Without it there are no latency claims at all.
-3. *Package and visibility.* Leaning: `MelangeDB.Storage.AzureBlob`, with `IShardStorage` public
+3. *Package and visibility.* Taken: `MelangeDB.Storage.AzureBlob`, with `IShardStorage` public
    but documented as unstable before 1.0, rather than internals shared with one package.
-4. *Cost control.* Leaning: `Cluster:AzureBlob:MinAppendIntervalMs`, defaulting to 50 ms (at most
+4. *Cost control.* Taken: `Cluster:AzureBlob:MinAppendIntervalMs`, defaulting to 50 ms (at most
    20 appends a second per shard). It adds up to that long to a commit; step 0's latency figures may
    move the default.
 5. *Publishing from Aspire.* Blob storage removes the reason shard nodes can't be published.
-   Leaning: not in this phase. A deployed cluster also needs the node-link port, the secret and the
+   Taken: not in this phase. A deployed cluster also needs the node-link port, the secret and the
    public addresses worked out on a real target.
-6. *S3.* Leaning: not here. S3 has no append blob or seal, so its driver would be the idea entry's
+6. *S3.* Taken: not here. S3 has no append blob or seal, so its driver would be the idea entry's
    chunk objects with conditional writes behind the same interface. It stays in the idea bin, and
    the interface's operations must not assume append blobs.
 
