@@ -39,16 +39,15 @@ public class OpenTelemetryInstrumentationTests : IDisposable
     [Fact]
     public async Task Tracing_receives_the_reducer_span()
     {
-        var spans = new List<Activity>();
-        var marker = $"otel-trace-{Guid.NewGuid():N}";
+        var spans = new SpanSink();
         using var host = TestApp.Build(_root, configure: b => b.Services.AddOpenTelemetry()
             .WithTracing(t => t.AddMelangeDbInstrumentation().AddInMemoryExporter(spans)));
         await host.StartAsync(TestContext.Current.CancellationToken);
 
-        host.Reducers().Call("AddNote", TestApp.Caller, marker, 0.0);
+        host.Reducers().Call("AddNote", TestApp.Caller, "traced", 0.0);
         host.Services.GetRequiredService<TracerProvider>().ForceFlush();
 
-        Assert.Contains(spans, s => s.OperationName == "melange.reducer"
+        Assert.Contains(spans.Snapshot(), s => s.OperationName == "melange.reducer"
                                     && (string?)s.GetTagItem("melange.reducer.name") == "AddNote");
         await host.StopAsync(TestContext.Current.CancellationToken);
     }
@@ -71,7 +70,7 @@ public class OpenTelemetryInstrumentationTests : IDisposable
     [Fact]
     public async Task Without_it_a_provider_sees_nothing_from_MelangeDB()
     {
-        var spans = new List<Activity>();
+        var spans = new SpanSink();
         var metrics = new List<Metric>();
         using var host = TestApp.Build(_root, configure: b => b.Services.AddOpenTelemetry()
             .WithTracing(t => t.AddInMemoryExporter(spans))
@@ -82,8 +81,53 @@ public class OpenTelemetryInstrumentationTests : IDisposable
         host.Services.GetRequiredService<TracerProvider>().ForceFlush();
         host.Services.GetRequiredService<MeterProvider>().ForceFlush();
 
-        Assert.DoesNotContain(spans, s => s.Source.Name == MelangeDbTelemetry.Name);
+        Assert.DoesNotContain(spans.Snapshot(), s => s.Source.Name == MelangeDbTelemetry.Name);
         Assert.DoesNotContain(metrics, m => m.MeterName == MelangeDbTelemetry.Name);
         await host.StopAsync(TestContext.Current.CancellationToken);
+    }
+
+    /// <summary>
+    /// A tracer provider subscribes to the process's one MelangeDB source, so every test running
+    /// beside this one exports into it too, while it is being read: a plain list is not safe here.
+    /// </summary>
+    private sealed class SpanSink : ICollection<Activity>
+    {
+        private readonly List<Activity> _spans = [];
+
+        public int Count => Snapshot().Length;
+
+        public bool IsReadOnly => false;
+
+        public Activity[] Snapshot()
+        {
+            lock (_spans)
+                return [.. _spans];
+        }
+
+        public void Add(Activity item)
+        {
+            lock (_spans)
+                _spans.Add(item);
+        }
+
+        public void Clear()
+        {
+            lock (_spans)
+                _spans.Clear();
+        }
+
+        public bool Contains(Activity item) => Snapshot().Contains(item);
+
+        public void CopyTo(Activity[] array, int arrayIndex) => Snapshot().CopyTo(array, arrayIndex);
+
+        public bool Remove(Activity item)
+        {
+            lock (_spans)
+                return _spans.Remove(item);
+        }
+
+        public IEnumerator<Activity> GetEnumerator() => ((IEnumerable<Activity>)Snapshot()).GetEnumerator();
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     }
 }
