@@ -1,7 +1,8 @@
 # Phase 39: shard storage on Azure Blob
 
-**Status:** building; steps 1 and 2 are [built](#built-steps-1-and-2) (2026-11-28) and
-[step 3](#built-step-3-the-cluster) (2026-11-29). Steps 4 to 6 remain. The
+**Status:** building; steps 1 and 2 are [built](#built-steps-1-and-2) (2026-11-28),
+[step 3](#built-step-3-the-cluster) (2026-11-29) and [step 4](#built-step-4-the-clis-push-and-pull)
+(2026-11-29). Steps 5 and 6 remain. The
 [decisions](#decisions) were taken as leaned when the owner asked for the build, and are the owner's
 to change. The owner asked for
 it once phase 38 made a local cluster one command, so an emulated storage account is one more line
@@ -245,7 +246,8 @@ data.
 The offline tools keep working on directories. Two CLI commands connect them: **pull** a cluster's
 shard storage into a directory, and **push** a directory into an empty container. Push is also how
 an existing cluster moves to Azure: stop it, push its `ShardDataPath`, change the configuration,
-start. Push refuses a container that already holds a shard.
+start. Push refuses a container that already holds a shard. As built:
+[step 4](#built-step-4-the-clis-push-and-pull).
 
 ### Aspire
 
@@ -290,7 +292,7 @@ Each node then gets its own working directory instead of the shared one.
    suite.
 3. **Cluster:** replicas, originators, reap, the hub's backup, health, metrics, and failover timed
    by shard size.
-4. **CLI pull and push.**
+4. **CLI pull and push.** [Built](#built-step-4-the-clis-push-and-pull).
 5. **Aspire:** `WithShardStorage`, the sample's option, and the nightly test.
 6. **Docs:** CONFIGURATION, CLUSTERING, BACKUP, OBSERVABILITY, THREAT-MODEL, ASPIRE, RELEASING (a
    new package id), GLOSSARY and CHANGELOG.
@@ -449,7 +451,7 @@ nothing, follows and backs up in place, and deletes the directory. The commit lo
 - One shard at a time is downloaded into the hub's `Cluster:LocalScratchPath`. The hub needs the
   storage registered, and refuses the backup without it.
 - **Choice: the archive is the ordinary one and restores into directories**, so into a filesystem
-  cluster until step 4's push exists.
+  cluster until step 4's push exists. (Step 4 built it: restore, then push.)
 
 ### Replicas and promotion
 
@@ -544,6 +546,134 @@ figures say nothing about Azure and none is recorded; the real-account figures a
   Everything else the list here named is in the measured section below.
 - Tombstones and originator reservations accumulate, one small blob each.
 - Step 6's other documents: THREAT-MODEL and ASPIRE.
+
+## Built: step 4, the CLI's push and pull
+
+2026-11-29, against Azurite 3.38.0, on Windows. Not run against a real account or on Linux.
+
+```bash
+melange shards push <shard-data-path> --azure-blob <endpoint | env:NAME> [--container <name>] [--prefix <prefix>]
+melange shards pull --azure-blob <endpoint | env:NAME> [--container <name>] [--prefix <prefix>] -o <shard-data-path>
+```
+
+Documented in [CLUSTERING.md](../CLUSTERING.md#moving-a-cluster-between-a-filesystem-and-azure-blob-storage)
+(moving a cluster) and [BACKUP.md](../BACKUP.md#restoring-into-azure-blob-storage-restore-then-push)
+(restore, then push).
+
+### Shape
+
+- **Choice: `melange shards push|pull`**, not top-level `push` and `pull`. They move shards only, never
+  the hub, and a bare `melange push` reads like sending something to a server.
+- **The account is a flag, not a settings file:** `--azure-blob` takes an endpoint (with
+  `DefaultAzureCredential`) or `env:NAME` (a connection string in that variable), as
+  `MelangeDB.LoadTest failover` does. Anything that looks like a connection string, and an endpoint
+  with a query (a SAS token), is refused with exit code 2. `--container` defaults to `melange-shards`,
+  the setting's default, and `--prefix` to none. One request is retried for 30 s before the command
+  gives up: a constant of the tool, not a setting. No setting was added.
+
+### Where the code lives
+
+- **`ShardDirectoryReader` in Core** reads a stopped filesystem shard directory as a storage holds it,
+  the inverse of `ShardLogMaterializer`: each sealed segment up to its cut, the live one to its last
+  whole record, every record following the one before, the log reaching its snapshot; the published
+  files (the engine now takes their list from here), the saved ones, and the dead letters. It hands
+  back byte ranges of the segment files, so nothing re-encodes a frame. It holds `melange.lock`.
+- **`AzureBlobShardStorage.Push` and `Pull` in the driver**, public and beta, write and read the blob
+  layout, which only the driver knows. The CLI parses arguments and prints.
+- **Choice: not in `IShardStorage`.** The filesystem storage's import would be the directory itself,
+  and no other driver exists yet; an interface method waits for a second implementation, as the
+  interface itself waited in phase 30.
+- **`MelangeDB.Cli` references `MelangeDB.Storage.AzureBlob`**, so the tool carries the Azure SDK.
+  Library users never install the tool.
+
+### Push
+
+- **Every shard directory is read and locked before anything is written.** A running engine (its lock,
+  and on Windows its share mode), damage, a gap, or a log short of its snapshot refuses the push with
+  the account untouched. A directory holding the driver's working-copy marker is refused: it is a copy,
+  not a shard.
+- **The layout is a live owner's**, so takeover, read, follow and delete need nothing new. Each log run
+  becomes a sealed append blob, `log/{term}/{sequence}-{incarnation}`, appended in pieces of at most
+  4 MiB, each at the position it expects (a retry after a lost reply checks the bytes, as an owner's
+  append does), and split between records at `MaxSegmentBytes`. Append blobs rather than block blobs,
+  because delete and takeover seal every segment. The snapshot, the saved files (in the incarnation's
+  `state/` prefix) and dead letters (sealed append blobs) follow, then the originator's reservation,
+  then the manifest, created only if absent. **The manifest's term is the live segment's**, so the
+  hub's next term opens it, an earlier one is refused, and a restored shard (term 0, a log without
+  segments) opens under any.
+- **Choice: the epoch, lineage, shapes and originator record are copied as they are.** A moved shard is
+  the same shard, so resume cursors issued against it stay valid; a restore already minted a fresh
+  epoch where one was due.
+- **The originator is reserved as a takeover reserves a first one** (#335). Without that, a pushed
+  shard's originator would be in a record and in no reservation, and a new shard checking the records
+  could race it. A reservation held by another shard refuses the push of that shard.
+- **The identity is kept if the account has one and created if not**, both conditionally, and printed,
+  so nodes that registered before the push, and those after it, read the same one. Another prefix in
+  the same container is another storage, with its own `cluster.id`.
+- **It refuses a container or prefix that holds any shard**, a tombstone included, before writing.
+
+### A push that stops part way
+
+- **`{Prefix}/push.json` marks the account unfinished** from before the first shard to after the last.
+  It is created with `If-None-Match`, lists the shards, and is deleted with `If-Match`. While it exists
+  `ReadIdentity` throws, so no node registers (EventId 1784, retried), and `Pull` refuses. **Choice: the
+  marker is not read by `Open`**: that would add a request to every takeover and failover, and no node
+  that has not registered is assigned anything. A node that registered before the push began is not
+  stopped by it, which is why the cluster must be stopped first, and why a push fails, unfinished, when
+  a shard it did not write appears in the account meanwhile.
+- **Run again**, it must be from a directory with the same shards. A shard whose manifest exists is
+  kept if its term, head LSN and published files match the directory, and refused otherwise (the
+  directory changed, or it is another one). A shard with no manifest has whatever a stopped attempt
+  left deleted (nothing names it), and is written again under a new incarnation.
+- To abandon one instead, empty the container or prefix. There is no command for that.
+
+### Pull
+
+- **Each shard is read by the hub backup's read path**: no open, no fence, saved files before the log,
+  segment lengths measured last first. Dead letters are now read too, for both, after the saved files.
+- The target must be new or empty. The shards are written to a sibling `{target}.pulling-{id}` and
+  moved into place when all are there; a failure removes it. A shard that is a tombstone, or becomes one
+  while the pull runs, is left out. The result is a directory a filesystem cluster boots from: the log
+  is materialized under the manifest's term, so the next owner seals it there and carries on.
+
+### Tests
+
+Against Azurite, in `MelangeDB.Storage.AzureBlob.Tests` (`TransferTests`, through the driver with the
+fault policy, which also fails any unconditional create) and `MelangeDB.Cluster.Tests`
+(`ShardTransferClusterTests`, through the command):
+
+- A filesystem cluster of three shards, pushed: an Azure cluster under the same hub serves each with
+  every row, the same epoch and the same originator; pulled back, a filesystem cluster under that hub
+  serves them with the row written on Azure.
+- A hub's cluster backup, restored and pushed: an Azure cluster on the restored hub serves it.
+- Through the driver: snapshots, truncation, several terms, an empty shard, saved files and dead
+  letters there and back; a fenced owner's records past its cut are not pushed; a restored shard (term
+  0) is pushed; lost replies on every second write repeat and lose nothing; prefixes and identities.
+- Refusals: a container holding a shard, a missing directory, a directory naming one shard, a node's
+  working directory, a running engine, a connection string, a SAS token or an unset variable on the
+  command line, a pull into a directory that is not empty.
+- Interruptions: a refused manifest, then a refused append in the middle of a segment, then a run that
+  finishes; meanwhile nodes cannot read the identity and pulls refuse; a run from another directory, or
+  after a pushed shard changed, is refused; nothing a stopped attempt wrote is left. A shard that
+  appears during a push leaves it unfinished.
+- A pull while the owner writes, rolls and snapshots boots as a whole prefix holding everything
+  acknowledged before it began; a deleted shard is left out.
+
+**Each guard was removed once to see a test fail:** the conditional manifest create, the refusal of a
+container holding a shard, the marker's refusal in `ReadIdentity` and in `Pull`, the originator
+reservation, the cut, the append position condition, the check of a shard already pushed, the cleanup
+of a stopped attempt, the refusal of a shard that appears, the refusal of a working copy, the lock (on Windows the share mode then
+refuses too, with a less helpful message), the tombstone check in listing and reading together, and the
+pull's empty-target check.
+
+### What is still open
+
+- **Not measured, by design of this step:** how long a push or pull takes. A push appends one 4 MiB
+  piece at a time and one shard at a time; a pull downloads as a takeover does.
+- Not run against a real account, or on Linux, where the lock is the only thing that refuses a running
+  engine.
+- The SAS refusal was not checked by removing it: without it the test would send a request to a real
+  host.
 
 ## Not built here
 

@@ -124,10 +124,24 @@ runs all of them against this release.
   - **New metrics:** `melange.storage.append.duration`, `melange.storage.append.size`,
     `melange.storage.retries`, `melange.storage.unavailable`. On a shard node with this storage,
     `melange-log` also covers the shard engines.
-  - **Not supported yet:** putting a restored backup or an existing filesystem cluster into an account
-    (the CLI's pull and push are not built), the Aspire integration, other object stores, and the
-    hub's own log, which stays on its local disk. There is no automatic move between storage kinds and
-    no mixed cluster: every node has the same `Cluster:ShardStorage`.
+  - **Moving to it and back: `melange shards push` and `melange shards pull`**
+    ([CLUSTERING.md](docs/CLUSTERING.md#moving-a-cluster-between-a-filesystem-and-azure-blob-storage)).
+    `push <shard-data-path>` writes a stopped filesystem cluster's shards into a container, or prefix,
+    that holds no shard: each opens there with every row, the same epoch and the same AutoInc
+    originator, which the push reserves. It is also how a cluster backup reaches an account: restore it
+    into a directory, then push its `shards/` ([BACKUP.md](docs/BACKUP.md#restoring-into-azure-blob-storage-restore-then-push)).
+    A push that stops part way leaves the account marked unfinished, so no node registers against it,
+    and running it again finishes it. `pull -o <shard-data-path>` writes every shard an account holds
+    into a new directory a filesystem cluster boots from, each read as the hub's backup reads it, and
+    leaves deleted shards out. Both take `--azure-blob` with the account's endpoint
+    (`DefaultAzureCredential`) or `env:NAME` naming a variable that holds a connection string, which is
+    refused on the command line, and `--container` and `--prefix`. The hub's data directory does not
+    move. `MelangeDB.Cli` now depends on `MelangeDB.Storage.AzureBlob`; the commands call the driver's
+    `AzureBlobShardStorage.Push` and `Pull`, which read a shard directory through `ShardDirectoryReader`
+    in `MelangeDB.Core`, unstable before 1.0 like `IShardStorage`.
+  - **Not supported yet:** the Aspire integration, other object stores, moving a running cluster, and
+    the hub's own log, which stays on its local disk. There is no automatic move between storage kinds
+    and no mixed cluster: every node has the same `Cluster:ShardStorage`.
   - **The filesystem storage is the default and behaves as before.**
   - **Load tool:** `failover --azure-blob` times failover by shard size, cold and warm
     ([LOAD-TESTING.md](docs/LOAD-TESTING.md#the-window-with-shards-on-azure-blob-storage)).

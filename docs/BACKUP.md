@@ -313,6 +313,38 @@ the time the hub spends fetching.
 - What a shard's capture holds is what the account held when the shard was read. Under
   `CommitLog:FsyncPolicy = Interval`, commits not yet appended are not in it.
 - A shard reaped while the backup runs fails the backup. Take it again.
-- **The archive restores into directories, as any cluster archive does**, so into a cluster on
-  filesystem shard storage. Putting a restored world back into an account needs the CLI's push,
-  which is not built yet.
+- **The archive restores into directories, as any cluster archive does**: into a cluster on
+  filesystem shard storage directly, or into an account by restoring and then pushing (below).
+
+### Restoring into Azure Blob storage: restore, then push
+
+A restore writes directories, and `melange shards push` (beta) writes shard directories into an account.
+Together they put a cluster archive, from either kind of cluster, back into Azure Blob storage:
+
+```bash
+melange restore cluster.mbak -o ./restored
+export MELANGE_SHARD_BLOBS='<connection string>'   # or give the endpoint and use DefaultAzureCredential
+melange shards push ./restored/shards --azure-blob env:MELANGE_SHARD_BLOBS --container world-restored
+```
+
+Then point the hub's `CommitLog:Path` at `restored/hub/` as for any cluster restore, set
+`Cluster:ShardStorage = AzureBlob` with the `Cluster:AzureBlob:*` settings the push named on the hub
+and every shard node (each calling `UseAzureBlobShardStorage()`), give each shard node an empty
+`Cluster:ShardDataPath` of its own, and start the cluster. Each shard opens with
+what the archive held for it: its restored rows, the fresh epoch the restore gave it, and its AutoInc
+originator, which the push also reserves in the account.
+
+- **The push needs a container, or a prefix, that holds no shard.** It refuses one that does rather
+  than mix two worlds: restore next to production, not over it. Use a new container or `--prefix`.
+- **A push that stops part way leaves the account marked unfinished.** No node registers against it and
+  `melange shards pull` refuses it, so no cluster runs with some shards missing. Run the same command
+  again: shards that arrived whole are kept, after checking them against the directory, and the rest
+  are written. Nothing is overwritten, since every blob is created only if it is absent.
+- `--azure-blob` takes the account's endpoint (`https://<account>.blob.core.windows.net`, signed in with
+  `DefaultAzureCredential`) or `env:NAME`, an environment variable holding a connection string. A
+  connection string or a SAS token on the command line is refused. `--container` defaults to
+  `melange-shards`, as `Cluster:AzureBlob:Container` does.
+
+The reverse, `melange shards pull`, writes what an account holds into a directory a filesystem cluster
+boots from. It is not a backup: it carries no hub, and a cluster archive from the hub is still the way
+to capture a whole world ([CLUSTERING.md](CLUSTERING.md#moving-a-cluster-between-a-filesystem-and-azure-blob-storage)).
