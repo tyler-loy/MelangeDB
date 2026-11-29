@@ -24,10 +24,13 @@ public sealed class AzuriteFixture : IAsyncLifetime
     /// <summary>Why the container could not start, or null when Azurite is up.</summary>
     public string? UnavailableReason { get; private set; }
 
-    public string ConnectionString => _container!.GetConnectionString();
+    public string ConnectionString => TestAccount.Endpoint is null ? _container!.GetConnectionString() : "";
 
     public async ValueTask InitializeAsync()
     {
+        if (TestAccount.Endpoint is not null)
+            return;
+
         try
         {
             _container = new AzuriteBuilder(Image).Build();

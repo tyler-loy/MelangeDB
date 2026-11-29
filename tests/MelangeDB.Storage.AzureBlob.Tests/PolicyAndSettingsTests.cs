@@ -265,7 +265,7 @@ public sealed class PolicyAndSettingsTests(AzuriteFixture azurite) : IDisposable
         var probe = new FaultPolicy();
         var client = new Azure.Storage.Blobs.BlobClientOptions();
         client.AddPolicy(probe, Azure.Core.HttpPipelinePosition.PerRetry);
-        var blob = new Azure.Storage.Blobs.BlobServiceClient(azurite.ConnectionString, client)
+        var blob = TestAccount.Client(azurite.ConnectionString, client)
             .GetBlobContainerClient(Cluster.Container.Name)
             .GetAppendBlobClient("unconditional");
         Assert.ThrowsAny<Exception>(() => blob.Create(new AppendBlobCreateOptions(), TestContext.Current.CancellationToken));

@@ -277,7 +277,7 @@ public sealed class ShardStorageAgreementTests : IDisposable
     private static Dictionary<string, string?> Azure(string connection, string container) => new()
     {
         ["MelangeDb:Cluster:ShardStorage"] = "AzureBlob",
-        ["MelangeDb:Cluster:AzureBlob:ConnectionString"] = connection,
+        [AzuriteForClusters.AccountKey] = connection,
         ["MelangeDb:Cluster:AzureBlob:Container"] = container,
     };
 

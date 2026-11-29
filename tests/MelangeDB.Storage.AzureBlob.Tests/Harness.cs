@@ -221,7 +221,7 @@ internal sealed class AzureCluster : IDisposable
 
     public string Prefix { get; set; } = "";
 
-    public BlobContainerClient Container => new BlobServiceClient(_azurite.ConnectionString).GetBlobContainerClient(_container);
+    public BlobContainerClient Container => TestAccount.Client(_azurite.ConnectionString).GetBlobContainerClient(_container);
 
     public Node Node(string name)
     {
@@ -233,6 +233,7 @@ internal sealed class AzureCluster : IDisposable
             AzureBlob =
             {
                 ConnectionString = _azurite.ConnectionString,
+                ServiceUri = TestAccount.Endpoint ?? "",
                 Container = _container,
                 Prefix = Prefix,
                 MinAppendIntervalMs = MinAppendIntervalMs,

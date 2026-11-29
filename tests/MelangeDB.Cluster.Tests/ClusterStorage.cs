@@ -30,6 +30,19 @@ public sealed class AzuriteForClusters : IAsyncLifetime
     private static readonly Lock Gate = new();
     private static Task<(AzuriteContainer? Container, string? Unavailable)>? _start;
 
+    /// <summary>
+    /// A real storage account in place of Azurite, for a run by hand: set <c>MELANGE_TEST_AZURE_BLOB_URI</c>
+    /// to its blob endpoint, and <c>DefaultAzureCredential</c> signs in. The "connection string" the tests
+    /// pass around is then that endpoint. The tests leave their containers behind.
+    /// </summary>
+    internal static string? Endpoint { get; } =
+        Environment.GetEnvironmentVariable("MELANGE_TEST_AZURE_BLOB_URI") is { Length: > 0 } uri ? uri : null;
+
+    /// <summary>The setting that takes what <see cref="ConnectionStringAsync"/> returns.</summary>
+    internal static string AccountKey => Endpoint is null
+        ? "MelangeDb:Cluster:AzureBlob:ConnectionString"
+        : "MelangeDb:Cluster:AzureBlob:ServiceUri";
+
     public ValueTask InitializeAsync() => ValueTask.CompletedTask;
 
     public async ValueTask DisposeAsync()
@@ -41,6 +54,9 @@ public sealed class AzuriteForClusters : IAsyncLifetime
     /// <summary>The connection string, or a skip when Azurite cannot run here.</summary>
     internal static async Task<string> ConnectionStringAsync()
     {
+        if (Endpoint is not null)
+            return Endpoint;
+
         Task<(AzuriteContainer? Container, string? Unavailable)> start;
         lock (Gate)
         {
@@ -84,7 +100,7 @@ internal sealed class AzureClusterStorage : IClusterStorage
     public void Configure(string root, string nodeName, IDictionary<string, string?> settings)
     {
         settings["MelangeDb:Cluster:ShardStorage"] = "AzureBlob";
-        settings["MelangeDb:Cluster:AzureBlob:ConnectionString"] = _connectionString;
+        settings[AzuriteForClusters.AccountKey] = _connectionString;
         settings["MelangeDb:Cluster:AzureBlob:Container"] = ContainerFor(root);
         settings["MelangeDb:Cluster:AzureBlob:MinAppendIntervalMs"] = "0";
         settings["MelangeDb:Cluster:ShardDataPath"] = Path.Combine(root, "work", nodeName);

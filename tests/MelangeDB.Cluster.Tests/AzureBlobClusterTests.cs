@@ -650,7 +650,12 @@ public sealed class AzureBlobClusterTests : IAsyncLifetime
     private AzureBlobShardStorage Storage(string container) => new(new ClusterOptions
     {
         ShardStorage = ShardStorageKind.AzureBlob,
-        AzureBlob = { ConnectionString = _connectionString, Container = container },
+        AzureBlob =
+        {
+            ConnectionString = AzuriteForClusters.Endpoint is null ? _connectionString : "",
+            ServiceUri = AzuriteForClusters.Endpoint ?? "",
+            Container = container,
+        },
     });
 
     private IShardStore Open(AzureBlobShardStorage storage, string node, ulong shard) => storage.Open(new ShardStoreRequest
@@ -675,7 +680,7 @@ public sealed class AzureBlobClusterTests : IAsyncLifetime
         var every = new Dictionary<string, string?>(everySettings ?? [])
         {
             ["MelangeDb:Cluster:ShardStorage"] = "AzureBlob",
-            ["MelangeDb:Cluster:AzureBlob:ConnectionString"] = _connectionString,
+            [AzuriteForClusters.AccountKey] = _connectionString,
             ["MelangeDb:Cluster:AzureBlob:Container"] = container ?? NewContainer(),
             ["MelangeDb:Cluster:AzureBlob:MinAppendIntervalMs"] = "0",
         };
