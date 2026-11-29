@@ -357,7 +357,8 @@ public sealed class FilesMirrorTests : IDisposable
         replica.Catch(owner.Engine.EgressLsn);
 
         Assert.True(reads > 1);
-        Assert.Equal(1, replica.Files.Starts); // A gap would have started the copy again.
+        Assert.Equal(0, replica.Files.DamagedReads); // A gap would have been read as damage, and read again.
+        Assert.Equal(1, replica.Files.Starts);
         Assert.Equal(Expected(written), replica.Names());
     }
 

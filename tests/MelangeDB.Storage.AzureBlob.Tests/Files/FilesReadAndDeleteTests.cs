@@ -63,6 +63,7 @@ public sealed class FilesReadTests : IDisposable
             await writer;
         }
 
+        Assert.Equal(0, reader.Files.DamagedReads);
         owner.Add(Name(acknowledged));
         Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(Cluster.Root, "scratch")));
     }
@@ -134,6 +135,7 @@ public sealed class FilesReadTests : IDisposable
         var names = Names(copy.Directory);
         Assert.Equal(Enumerable.Range(0, names.Count).Select(Name), names);
         Assert.True(names.Count >= 3);
+        Assert.Equal(0, reader.Files.DamagedReads); // A gap would have been read as damage, and read again.
     }
 
     [Fact]

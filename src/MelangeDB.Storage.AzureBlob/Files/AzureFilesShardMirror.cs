@@ -55,6 +55,9 @@ internal sealed class AzureFilesShardMirror : IShardMirror
     /// <summary>Test hook: times the copy has been started from the share's snapshot.</summary>
     internal int Starts { get; private set; }
 
+    /// <summary>Test hook: refreshes that read something that did not parse and read it again.</summary>
+    internal int DamagedReads { get; private set; }
+
     private string LogDirectory => Path.Combine(Directory, "log");
 
     public bool Refresh()
@@ -207,6 +210,7 @@ internal sealed class AzureFilesShardMirror : IShardMirror
                 catch (InvalidDataException) when (!strict)
                 {
                     _taken[segment.Name] = taken + (_materializer.FrameBytes - before);
+                    DamagedReads++;
                     if (++_damaged < 3)
                         return false; // A range read while it was written, perhaps: read again.
                     Restart();

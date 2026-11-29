@@ -114,6 +114,11 @@ public sealed partial class AzureFilesShardStorage : IShardStorage
     /// <summary>Test hook: runs after each step of a read, named.</summary>
     internal Action<string>? ReadStep { get; set; }
 
+    private int _damagedReads;
+
+    /// <summary>Test hook: reads of a shard that did not parse and were made again, which only a range read while it was written should cause.</summary>
+    internal int DamagedReads => Volatile.Read(ref _damagedReads);
+
     internal ShardShare Share => _share;
 
     internal string Prefix => _prefix;
@@ -613,6 +618,7 @@ public sealed partial class AzureFilesShardStorage : IShardStorage
             catch (InvalidDataException) when (++damaged < 3)
             {
                 // Read while a range was being written, perhaps: what is whole is whole the next time.
+                Interlocked.Increment(ref _damagedReads);
                 ScratchShardCopy.Remove(directory);
             }
         }
