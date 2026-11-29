@@ -4,6 +4,7 @@ using System.Globalization;
 using MelangeDB.Client;
 using MelangeDB.Cluster;
 using MelangeDB.Core;
+using MelangeDB.Storage.AzureBlob;
 using MelangeDB.Storage.Paged;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -43,7 +44,7 @@ internal static class FailoverMeasurement
         // The library defaults, read rather than copied: the window measured is the one a
         // deployment on defaults gets, and a copy silently kept measuring the old ones.
         var defaults = new MelangeDB.Core.ClusterOptions();
-        var tuning = new ServeTuning(
+        ServeTuning TuningFor() => new(
             HeartbeatMs: defaults.HeartbeatIntervalMs,
             FailureTimeoutMs: defaults.FailureTimeoutMs,
             new Dictionary<string, string?>
@@ -55,20 +56,41 @@ internal static class FailoverMeasurement
                 ["MelangeDb:Cluster:FastFailoverOnLinkLoss"] = options.FastFailover ? "true" : "false",
                 ["MelangeDb:Cluster:ShardReplicas"] = options.Replicas.ToString(CultureInfo.InvariantCulture),
             });
+        var tuning = TuningFor();
         var heartbeat = options.HeartbeatMs ?? tuning.HeartbeatMs;
         var failureTimeout = options.FailureTimeoutMs ?? tuning.FailureTimeoutMs;
+        var storage = options.AzureBlob is { } azure ? ShardStorageSettings.Describe(azure) : "the shared directory";
         output.WriteLine(
             $"Failover: rows [{string.Join(", ", options.FailoverRows)}] x {options.RowBytes} B, tail {options.TailRecords} records, " +
             $"{options.Repeat} kill(s) each, {options.Clients} client(s) at {options.TickHz} Hz, hot store {options.HotStore}, " +
             $"heartbeat {heartbeat} ms, failure timeout {failureTimeout} ms (deadline check every {Math.Clamp(failureTimeout / 20, 25, 250)} ms), " +
-            $"fast failover {(options.FastFailover ? "on" : "off")}, replicas {options.Replicas}.");
+            $"fast failover {(options.FastFailover ? "on" : "off")}, replicas {string.Join(", ", options.FailoverReplicas)}.");
+        output.WriteLine($"Shard storage: {storage}.");
         output.WriteLine(
             $"Machine: {Environment.ProcessorCount} logical cores, Server GC {System.Runtime.GCSettings.IsServerGC}, " +
             $"{System.Runtime.InteropServices.RuntimeInformation.OSDescription}, .NET {Environment.Version}.");
 
         var allPassed = true;
         foreach (var rows in options.FailoverRows)
-            allPassed &= await RunSizeAsync(options, tuning, rows, output, ct).ConfigureAwait(false);
+        {
+            foreach (var replicas in options.FailoverReplicas)
+            {
+                options.Replicas = replicas;
+
+                // A container of this run's own: a run never reads another's shards, and removes its own.
+                options.AzureContainer = $"melange-failover-{Guid.NewGuid():N}";
+                try
+                {
+                    allPassed &= await RunSizeAsync(options, TuningFor(), rows, output, ct).ConfigureAwait(false);
+                }
+                finally
+                {
+                    if (options.AzureBlob is { } account)
+                        await ShardStorageSettings.DeleteContainerAsync(options, account, output).ConfigureAwait(false);
+                }
+            }
+        }
+
         return allPassed ? 0 : 1;
     }
 
@@ -83,6 +105,7 @@ internal static class FailoverMeasurement
         var shardDirectory = Path.Combine(root, "shards", $"shard-{shard.Value}");
         var runs = new List<FailoverRun>();
         ushort originator;
+        long term;
         ServerStats liveness;
         try
         {
@@ -123,14 +146,32 @@ internal static class FailoverMeasurement
                 }
 
                 originator = server.Hub.Membership.GetAssignment(shard)!.Originator;
+                term = server.Hub.Membership.GetAssignment(shard)!.FencingToken;
                 liveness = server.Stats();
             }
 
             // Recovery alone, with no cluster running: the heat-dependent part of the window.
             var isolated = new List<double>();
-            for (var i = 0; i < 3; i++)
-                isolated.Add(OpenIsolated(options, shardDirectory, originator));
-            var footprint = DirectoryBytes(shardDirectory);
+            var takeovers = new List<double>();
+            long footprint;
+            if (options.AzureBlob is { } account)
+            {
+                // A takeover from the storage into an empty directory, then recovery of what it
+                // fetched: what a cold failover pays beyond detection.
+                footprint = await ShardStorageSettings.StoredBytesAsync(options, account, shard.Value).ConfigureAwait(false);
+                for (var i = 0; i < 3; i++)
+                {
+                    var (takeover, recovery) = OpenFromStorage(options, account, root, shard.Value, originator, term + 1 + i);
+                    takeovers.Add(takeover);
+                    isolated.Add(recovery);
+                }
+            }
+            else
+            {
+                for (var i = 0; i < 3; i++)
+                    isolated.Add(OpenIsolated(options, shardDirectory, originator));
+                footprint = DirectoryBytes(shardDirectory);
+            }
             var restores = runs.SelectMany(static r => r.ClientRestoreMs).ToList();
 
             // Every kill is one death; any beyond that is a healthy node (the adopter, mid-recovery,
@@ -140,7 +181,9 @@ internal static class FailoverMeasurement
             var line =
                 FormattableString.Invariant($"FAILOVER rows={rows} row_bytes={options.RowBytes} tail={options.TailRecords} hot_store={options.HotStore} replicas={options.Replicas} ") +
                 FormattableString.Invariant($"promoted={runs.Count(static r => r.Promoted)}/{runs.Count} replica_behind_records={Range(runs.Select(static r => (double)r.ReplicaBehind))} ") +
-                FormattableString.Invariant($"kills={runs.Count} shard_dir_mib={footprint / (1024.0 * 1024):F1} ") +
+                FormattableString.Invariant($"kills={runs.Count} shard_storage={(options.AzureBlob is null ? "filesystem" : "azure-blob")} ") +
+                FormattableString.Invariant($"{(options.AzureBlob is null ? "shard_dir_mib" : "stored_mib")}={footprint / (1024.0 * 1024):F1} ") +
+                (takeovers.Count == 0 ? "" : FormattableString.Invariant($"takeover_isolated_ms={Range(takeovers)} ")) +
                 FormattableString.Invariant($"detect_ms={Range(runs.Select(static r => r.DetectMs))} ") +
                 FormattableString.Invariant($"reopen_ms={Range(runs.Select(static r => r.ReopenMs))} ") +
                 FormattableString.Invariant($"open_isolated_ms={Range(isolated)} ") +
@@ -338,6 +381,33 @@ internal static class FailoverMeasurement
             hotStoreProvider: provider.GetService<IHotStoreProvider>(),
             originator: originator);
         return Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+    }
+
+    /// <summary>
+    /// Takes the shard from the storage into an empty working directory, as a node that never held it
+    /// does, then recovers an engine from what that fetched. Returns the milliseconds of each.
+    /// </summary>
+    private static (double Takeover, double Recovery) OpenFromStorage(
+        LoadTestOptions options, string account, string root, ulong shard, ushort originator, long term)
+    {
+        var directory = Path.Combine(root, "isolated", term.ToString(CultureInfo.InvariantCulture));
+        var engineOptions = new MelangeDbOptions();
+        engineOptions.Cluster.ShardDataPath = directory;
+        engineOptions.Cluster.FailureTimeoutMs = 60_000;
+        ShardStorageSettings.Apply(engineOptions.Cluster, options, account);
+        var storage = new AzureBlobShardStorage(engineOptions.Cluster);
+        var started = Stopwatch.GetTimestamp();
+        var store = storage.Open(new ShardStoreRequest { Shard = shard, Term = term, Options = engineOptions });
+        var takeover = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        try
+        {
+            return (takeover, OpenIsolated(options, store.Directory, originator));
+        }
+        finally
+        {
+            store.Dispose();
+            Directory.Delete(directory, recursive: true);
+        }
     }
 
     private static long DirectoryBytes(string directory) =>
