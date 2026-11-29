@@ -17,7 +17,7 @@ namespace MelangeDB.Cluster;
 /// stays what it was — a node-local engine holding only Local tables — while shard state lives
 /// in the per-shard engines this runtime opens and closes as assignments change.
 /// </summary>
-internal sealed partial class ShardNodeRuntime : IDisposable
+internal sealed partial class ShardNodeRuntime : IShardLogHealth, IDisposable
 {
     private readonly IServiceProvider _services;
     private readonly IOptionsMonitor<MelangeDbOptions> _options;
@@ -50,6 +50,9 @@ internal sealed partial class ShardNodeRuntime : IDisposable
     // Shards closed, or not opened, because this node could not reach their storage, sent once on
     // the next heartbeat for the hub to place elsewhere (phase 39). Under _shardsLock.
     private readonly HashSet<ulong> _unreachableStorage = [];
+
+    // The same shards, kept for the health check: when each was last found out of reach. Under _shardsLock.
+    private readonly Dictionary<ShardKey, long> _storageOutages = [];
 
     // With shard storage that is not a filesystem, runtimes being closed on tasks of their own: a
     // close can wait out the storage's deadline, and must not do so on the heartbeat or the lease
@@ -991,8 +994,7 @@ internal sealed partial class ShardNodeRuntime : IDisposable
                     // from this node; another node may reach it.
                     if (ShardStorage.Kind != ShardStorageKind.FileSystem && IsStorageUnreachable(failure))
                     {
-                        _unreachableStorage.Add(shard.Value);
-                        LogShardStorageUnreachable(_logger, shard.Value, NodeName, failure.Message);
+                        ReportUnreachableLocked(shard, failure);
                     }
 
                     continue;
@@ -1105,6 +1107,53 @@ internal sealed partial class ShardNodeRuntime : IDisposable
             return;
         foreach (var runtime in runtimes)
             runtime.Dispose();
+    }
+
+    private void ReportUnreachableLocked(ShardKey shard, Exception failure)
+    {
+        _unreachableStorage.Add(shard.Value);
+        _storageOutages[shard] = _time.GetTimestamp();
+        LogShardStorageUnreachable(_logger, shard.Value, NodeName, failure.Message);
+    }
+
+    /// <summary>
+    /// The <c>melange-log</c> health of this node's shard logs, with shard storage that is not a
+    /// filesystem: unhealthy while a shard assigned here is not served because its log or storage
+    /// failed, degraded for a while after shards were handed back.
+    /// </summary>
+    (bool Unhealthy, string Description)? IShardLogHealth.Check()
+    {
+        if (_shardStorage is null or { Kind: ShardStorageKind.FileSystem })
+            return null;
+        var memory = TimeSpan.FromMilliseconds(Math.Max(30_000, 6L * Math.Max(1, _leaseTimeoutMs)));
+        lock (_shardsLock)
+        {
+            var unserved = _shards
+                .Where(static pair => pair.Value.Engine.LogFailure is not null || pair.Value.Engine.ProjectionFailure is not null)
+                .Select(static pair => pair.Key)
+                .ToList();
+            var recent = new List<ShardKey>();
+            foreach (var (shard, at) in _storageOutages.ToList())
+            {
+                if (!_shards.ContainsKey(shard) && _assigned.ContainsKey(shard))
+                    unserved.Add(shard);
+                else if (_time.GetElapsedTime(at) <= memory)
+                    recent.Add(shard);
+                else
+                    _storageOutages.Remove(shard);
+            }
+
+            if (unserved.Count > 0)
+            {
+                return (true, $"Shard(s) {string.Join(", ", unserved.Order().Select(static s => s.Value))} assigned to this node " +
+                    "are not served: their commit logs failed, or this node cannot reach their storage (EventIds 1018, 1777).");
+            }
+
+            return recent.Count == 0
+                ? null
+                : (false, $"This node could not reach the storage of shard(s) {string.Join(", ", recent.Order().Select(static s => s.Value))} " +
+                    "lately and handed them back (EventId 1777).");
+        }
     }
 
     /// <summary>Whether a failure is the shard storage not being reached, rather than another owner or damage.</summary>
@@ -1319,10 +1368,7 @@ internal sealed partial class ShardNodeRuntime : IDisposable
                 lock (_shardsLock)
                 {
                     if (_assigned.ContainsKey(shard))
-                    {
-                        _unreachableStorage.Add(shard.Value);
-                        LogShardStorageUnreachable(_logger, shard.Value, NodeName, exception.Message);
-                    }
+                        ReportUnreachableLocked(shard, exception);
                 }
             }
 
@@ -1469,6 +1515,7 @@ internal sealed partial class ShardNodeRuntime : IDisposable
     private void PublishLocked(ShardKey shard, ShardRuntime runtime)
     {
         _shards[shard] = runtime;
+        _storageOutages.Remove(shard);
         var forwarder = new EventForwarder(
             runtime.Engine,
             shard.Value,

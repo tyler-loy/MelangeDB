@@ -6,6 +6,18 @@ using Microsoft.Extensions.Options;
 namespace MelangeDB.Cluster;
 
 /// <summary>
+/// The shard half of <c>melange-log</c>, asked of the node's runtime only on a shard node: resolving
+/// the runtime anywhere else would start the machinery of a role this node does not play.
+/// </summary>
+internal sealed class ShardLogHealth(IServiceProvider services, IOptionsMonitor<MelangeDbOptions> options) : IShardLogHealth
+{
+    public (bool Unhealthy, string Description)? Check() =>
+        options.CurrentValue.Cluster.Role == ClusterRole.Shard
+            ? ((IShardLogHealth)services.GetRequiredService<ShardNodeRuntime>()).Check()
+            : null;
+}
+
+/// <summary>
 /// The <c>melange-shard</c> health check: unhealthy when this shard node's ownership is unknown
 /// or contested — its hub lease has expired, so it has self-fenced and the hub may have
 /// reassigned its shards. Degraded while registered but owning nothing (valid, but worth seeing).

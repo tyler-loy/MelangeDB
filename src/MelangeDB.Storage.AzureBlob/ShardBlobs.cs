@@ -88,10 +88,12 @@ internal sealed partial class ShardBlobs
         var remaining = deadline - Stopwatch.GetElapsedTime(started);
         if (remaining <= TimeSpan.Zero)
         {
+            AzureBlobMetrics.GaveUp(operation);
             throw new Core.ShardStorageUnavailableException(
                 $"Azure Blob storage did not {operation} within {deadline.TotalMilliseconds:F0}ms.", failure);
         }
 
+        AzureBlobMetrics.Retried(operation);
         LogRetrying(_logger, operation, failure.Message);
         Thread.Sleep(backoff < remaining ? backoff : remaining);
         backoff = TimeSpan.FromTicks(Math.Min(backoff.Ticks * 2, TimeSpan.FromSeconds(1).Ticks));

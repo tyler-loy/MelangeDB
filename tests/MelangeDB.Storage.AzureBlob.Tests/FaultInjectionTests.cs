@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Diagnostics.Metrics;
 using Azure.Core;
 using MelangeDB.Core;
 using Xunit;
@@ -167,6 +168,67 @@ public sealed class FaultInjectionTests(AzuriteFixture azurite) : IDisposable
         var deadline = TimeSpan.FromMilliseconds(1_000 * AzureCluster.TimeScale);
         var limit = (policy == FsyncPolicy.Interval ? 1.7 : 0.7) * deadline;
         Assert.True(Stopwatch.GetElapsedTime(started) < limit, $"Closing took {Stopwatch.GetElapsedTime(started).TotalSeconds:F1}s.");
+        a.Faults.Decide = null;
+    }
+
+    [Fact]
+    public void Appends_their_retries_and_what_is_given_up_on_are_measured()
+    {
+        const ulong shard = 4242; // A tag of this test's own: the meter is process-wide.
+        var appends = new List<(double Value, ulong Shard)>();
+        var sizes = new List<long>();
+        var retried = new System.Collections.Concurrent.ConcurrentBag<string>();
+        var abandoned = new System.Collections.Concurrent.ConcurrentBag<string>();
+        using var listener = new MeterListener();
+        listener.InstrumentPublished = static (instrument, l) =>
+        {
+            if (instrument.Meter.Name == "MelangeDB" && instrument.Name.StartsWith("melange.storage.", StringComparison.Ordinal))
+                l.EnableMeasurementEvents(instrument);
+        };
+        listener.SetMeasurementEventCallback<double>((_, value, tags, _) =>
+        {
+            if (tags[0].Value is ulong tagged && tagged == shard)
+            {
+                lock (appends)
+                    appends.Add((value, tagged));
+            }
+        });
+        listener.SetMeasurementEventCallback<long>((instrument, value, tags, _) =>
+        {
+            if (instrument.Name == "melange.storage.append.size" && tags[0].Value is ulong tagged && tagged == shard)
+            {
+                lock (sizes)
+                    sizes.Add(value);
+            }
+            else if (instrument.Name == "melange.storage.retries")
+            {
+                retried.Add((string)tags[0].Value!);
+            }
+            else if (instrument.Name == "melange.storage.unavailable")
+            {
+                abandoned.Add((string)tags[0].Value!);
+            }
+        });
+        listener.Start();
+        Cluster.FailureTimeoutMs = 500;
+        var a = Cluster.Node("a");
+        using var owner = a.Open(shard, term: 1);
+        var calls = 0;
+        a.Faults!.Decide = (call, _) => call == StorageCall.Append && Interlocked.Increment(ref calls) == 1 ? Fault.Busy : Fault.None;
+
+        owner.Add("one");
+        owner.Add("two");
+
+        Assert.Equal(2, appends.Count);
+        Assert.All(appends, static a => Assert.True(a.Value > 0));
+        Assert.Equal(2, sizes.Count);
+        Assert.All(sizes, static size => Assert.True(size > 0));
+        Assert.Contains("append", retried);
+
+        a.Faults.Decide = (_, _) => Fault.Busy;
+        Assert.Throws<CommitOutcomeUnknownException>(() => owner.Add("three"));
+        Assert.Contains("append", abandoned);
+        Assert.Equal(2, appends.Count); // Only what was accepted.
         a.Faults.Decide = null;
     }
 

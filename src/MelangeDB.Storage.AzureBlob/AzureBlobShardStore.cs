@@ -295,6 +295,7 @@ internal sealed partial class AzureBlobShardStore : IShardStore, IShardLogShippe
 
         segment.Length += count;
         segment.Appends++;
+        AzureBlobMetrics.Appended(_shard, count, Stopwatch.GetElapsedTime(started));
     }
 
     /// <summary>Whether an append whose answer was lost is what the blob holds at <paramref name="position"/>, and nothing after it.</summary>

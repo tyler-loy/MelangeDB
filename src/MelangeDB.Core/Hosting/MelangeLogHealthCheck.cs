@@ -3,6 +3,16 @@ using Microsoft.Extensions.Diagnostics.HealthChecks;
 namespace MelangeDB.Core;
 
 /// <summary>
+/// What the cluster adds to <c>melange-log</c> on a shard node whose shards are in storage elsewhere:
+/// the shard engines' logs, which the node's own engine says nothing about.
+/// </summary>
+internal interface IShardLogHealth
+{
+    /// <summary>What is wrong with the shards' logs, or null when nothing is. <c>Unhealthy</c> when a shard here is not being served.</summary>
+    (bool Unhealthy, string Description)? Check();
+}
+
+/// <summary>
 /// The <c>melange-log</c> health check: unhealthy when the commit log cannot accept appends —
 /// before startup completes, after an append failure (disk full being the realistic case)
 /// poisoned the log, or after the hot store failed to apply a committed record, which closes the
@@ -39,6 +49,13 @@ internal sealed class MelangeLogHealthCheck : IHealthCheck
                 "Applying a committed record to the hot store failed, so this database refuses writes until restart " +
                 "(EventId 1517; a restart rebuilds the store from the commit log).",
                 projection));
+        }
+
+        if (_provider.GetService(typeof(IShardLogHealth)) is IShardLogHealth shards && shards.Check() is { } trouble)
+        {
+            return Task.FromResult(trouble.Unhealthy
+                ? HealthCheckResult.Unhealthy(trouble.Description)
+                : HealthCheckResult.Degraded(trouble.Description));
         }
 
         return Task.FromResult(HealthCheckResult.Healthy($"Commit log writable at LSN {engine.Log.HeadLsn}."));

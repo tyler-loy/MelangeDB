@@ -4,8 +4,10 @@ using MelangeDB.Client;
 using MelangeDB.Core;
 using MelangeDB.Storage.AzureBlob;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Testcontainers.Azurite;
 using Xunit;
 
@@ -383,7 +385,11 @@ public sealed class AzureBlobClusterTests : IAsyncLifetime
         var moved = other.Runtime.TryGetShard(new ShardKey(91))!;
         Assert.Equal(1, Assert.Single(moved.Engine.CommittedView.Scan<Mob>()).Hp);
         moved.ReducerHost.Call("SpawnMob", ClusterFixture.Caller, 91u, 3);
-        ct.ThrowIfCancellationRequested();
+
+        var health = await LogHealthAsync(owner, ct);
+        Assert.Equal(HealthStatus.Degraded, health.Status);
+        Assert.Contains("91", health.Description);
+        Assert.Equal(HealthStatus.Healthy, (await LogHealthAsync(other, ct)).Status);
     }
 
     [Fact]
@@ -418,6 +424,11 @@ public sealed class AzureBlobClusterTests : IAsyncLifetime
         await ClusterFixture.WaitUntilAsync(() => log.Count(1779) > 0, "the hub found no node left to move it to", timeoutSeconds: 60);
         var moves = log.Count(1778);
         Assert.Equal(1, moves); // One try on the other node, then it stays.
+        var holder = cluster.Node(cluster.Hub.Membership.GetAssignment(new ShardKey(95))!.NodeName!);
+        await ClusterFixture.WaitUntilAsync(() => holder.Runtime.TryGetShard(new ShardKey(95)) is null, "it is not served there");
+        var unserved = await LogHealthAsync(holder, TestContext.Current.CancellationToken);
+        Assert.Equal(HealthStatus.Unhealthy, unserved.Status);
+        Assert.Contains("95", unserved.Description);
 
         severed.Sever(null);
         await ClusterFixture.WaitUntilAsync(
@@ -458,6 +469,15 @@ public sealed class AzureBlobClusterTests : IAsyncLifetime
         // The deadline is Cluster:FailureTimeoutMs: one, not one for each of at least four shards.
         var deadline = TimeSpan.FromMilliseconds(2_000 * TestTime.Scale);
         Assert.True(started.Elapsed < 2.5 * deadline, $"Closing {owned.Count} shards took {started.Elapsed.TotalSeconds:F1}s.");
+    }
+
+    /// <summary>The node's registered <c>melange-log</c> check, as a host's health endpoint would run it.</summary>
+    private static async Task<HealthCheckResult> LogHealthAsync(ClusterNode node, CancellationToken ct)
+    {
+        var services = node.App!.Services;
+        var registration = services.GetRequiredService<IOptions<HealthCheckServiceOptions>>()
+            .Value.Registrations.Single(static r => r.Name == "melange-log");
+        return await registration.Factory(services).CheckHealthAsync(new HealthCheckContext { Registration = registration }, ct);
     }
 
     private const string BackupOwnerRole = "melange-backup-owner";

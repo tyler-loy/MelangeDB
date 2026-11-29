@@ -349,6 +349,10 @@ Meter name: `MelangeDB`.
 | `melange.cluster.lease.renewal_gap` | histogram | `ms` | `node` | 30 |
 | `melange.cluster.lease.lapses` | counter | `{lapse}` | `node` | 30 |
 | `melange.cluster.replica.lag` | gauge | `{record}` | `shard` | 30 |
+| `melange.storage.append.duration` | histogram | `ms` | `shard` | 39 |
+| `melange.storage.append.size` | histogram | `By` | `shard` | 39 |
+| `melange.storage.retries` | counter | `{retry}` | `operation` | 39 |
+| `melange.storage.unavailable` | counter | `{request}` | `operation` | 39 |
 | `melange.backup.bytes` | counter | `By` | `outcome` | 15 |
 | `melange.backup.duration` | histogram | `ms` | `outcome` | 15 |
 
@@ -762,9 +766,18 @@ Warning). With no such node the shard stays where it is, unserved, and its node 
 (`1779 NoNodeForUnreachableShard`, Error: when every node logs it, the account itself is unreachable).
 A node does not report a shard that is idle and has nothing to write, which needs nothing from the storage.
 `1780 ShardCloseFailed` (closing a shard's runtime threw) and `1781 ShardStorageMoveFailed` (the hub could
-not record the move; the node reports again) are both Warnings. The `melange-log` health check covers the
-node's own engine, not shard engines, and there are no append latency or retry metrics yet (phase 39
-step 3).
+not record the move; the node reports again) are both Warnings. The `melange-log` health check covers
+these shard engines too (see [health checks](#health-checks)).
+
+**Its metrics** are on the `MelangeDB` meter, from the `MelangeDB.Storage.AzureBlob` package.
+`melange.storage.append.duration` is what a commit waits for: from the first try of an append until the
+account accepted it, retries and backoff included, to a shard's log or its dead letters.
+`melange.storage.append.size` is the bytes of each accepted append, and its count is the number of appends,
+which is most of the bill. `melange.storage.retries` counts requests that failed transiently and were
+tried again, and `melange.storage.unavailable` those given up on at the deadline, both tagged with
+`operation` (`append`, `read`, `write`, `create`, `seal`, `delete`, `upload`, `download`, `list`). A rising
+retry rate with a steady append duration is throttling or a flaky path; `unavailable` above zero means a
+shard was closed and reported.
 
 ## Health checks
 
@@ -775,7 +788,7 @@ host to register into, so the first one landed with phase 02's host integration 
 
 | Check | Unhealthy when | Phase |
 | --- | --- | --- |
-| `melange-log` | The commit log is unwritable or out of disk — concretely, before startup opens it, or once a failed append has poisoned it (**shipped, 02**); or the hot store failed to apply a committed record, which closes the database to writes the same way (EventId 1517, 0.5.0) | 02 |
+| `melange-log` | The commit log is unwritable or out of disk — concretely, before startup opens it, or once a failed append has poisoned it (**shipped, 02**); or the hot store failed to apply a committed record, which closes the database to writes the same way (EventId 1517, 0.5.0). On a shard node with `Cluster:ShardStorage = AzureBlob` (beta) it also covers the shard engines: unhealthy while a shard assigned to the node is not served because its log failed or the node cannot reach its storage, degraded for a while (six times the failure timeout, at least 30 s) after the node handed shards back for that reason (phase 39) | 02 |
 | `melange-applier` | Any applier's lag exceeds `HealthChecks:ApplierLagThreshold` (**shipped, 08**) — the silent-stall alarm in health-endpoint form; `melange.applier.lag` is its metric form. **Degraded** while an applier reports a condition lag cannot show (`IApplierCondition`): the Postgres applier does so while `__melange_archive_dead_letter` holds rows, because a dead-lettered row leaves the checkpoint advancing and the lag at zero (road-to-0.3 phase 25) | 08 |
 | `melange-shard` | This node's shard ownership is contested — its hub lease expired and it has self-fenced (**shipped, 09**). Degraded while registered but owning nothing; healthy on hubs and single-node deployments, where ownership is not a question. | 09 |
 | `melange-capacity` | Two provision attempts failed or expired and the loop has stopped asking (**shipped, 14**) — EventId 1738 in health-endpoint form, cleared when a ticket-named node joins. Degraded while a ticket is outstanding; healthy off the hub or with no provisioner registered. | 14 |
