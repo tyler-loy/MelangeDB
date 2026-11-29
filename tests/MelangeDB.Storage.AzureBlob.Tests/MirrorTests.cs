@@ -208,6 +208,44 @@ public sealed class MirrorTests(AzuriteFixture azurite) : IDisposable
         Assert.False(Directory.Exists(replica.Mirror.Directory));
     }
 
+    [Fact]
+    public void A_retried_promotion_that_has_given_the_copy_up_keeps_out_of_the_copys_directory()
+    {
+        var a = Cluster.Node("a");
+        var b = Cluster.Node("b");
+        var old = a.Open(Shard, term: 1);
+        old.Add(Name(0));
+        var replica = b.Follow(Shard);
+        replica.Catch(old.Engine.EgressLsn);
+        var written = 1;
+        while (written < 30)
+        {
+            old.Add(Name(written++));
+            old.Azure.AwaitPreparation();
+            if (written % 10 == 0)
+                old.Engine.TakeSnapshot(); // Truncation passes the copy: it cannot be carried on from.
+        }
+
+        // The first attempt fetches the shard whole and then loses the manifest to a change by the
+        // old owner, so it is made again.
+        var attempts = 0;
+        b.Azure.TakeoverStep = step =>
+        {
+            if (step != "segment-created" || attempts++ != 0)
+                return;
+            File.WriteAllText(Path.Combine(old.Directory, "log", "melange.note"), "changed");
+            old.Store.PublishFile("log/melange.note");
+        };
+
+        var next = b.Open(Shard, term: 2, mirror: replica.Mirror);
+
+        Assert.True(attempts > 1, "The takeover was not retried.");
+        Assert.NotEqual(replica.Mirror.Directory, next.Directory);
+        Assert.Equal(Expected(written), next.Names());
+        Assert.Equal([Name(0)], replica.Names()); // The follower's projection is as it was,
+        Assert.NotNull(replica.Follower.Release()); // and its copy still reads as what it was built from.
+    }
+
     [Theory]
     [InlineData("read")]
     [InlineData("sealed")]

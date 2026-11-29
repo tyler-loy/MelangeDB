@@ -127,8 +127,8 @@ public sealed partial class AzureBlobShardStorage : IShardStorage
 
         // Every open has a directory of its own: a former owner of this shard in this process, or
         // one that is fenced and still running, writes its files by path, and must never reach a
-        // newer one's.
-        var directory = mirror?.Directory ?? Path.Combine(shardRoot, Guid.NewGuid().ToString("N"));
+        // newer one's. A replica's copy is used instead while the open can carry on from it.
+        var directory = Path.Combine(shardRoot, Guid.NewGuid().ToString("N"));
         for (var attempt = 1; attempt <= 100; attempt++)
         {
             // Each attempt is an incarnation of its own, so what an abandoned one wrote is never in
@@ -208,6 +208,8 @@ public sealed partial class AzureBlobShardStorage : IShardStorage
                 mirror = null;
                 directory = Path.Combine(WorkingRoot(request.Options.Cluster.ShardDataPath, request.Shard), owner);
             }
+
+            // Not the copy's directory, whatever an earlier attempt of this open used.
 
             PrepareWorkingRoot(request.Options.Cluster.ShardDataPath, request.Shard, directory, request.Mirror?.Directory);
             if (Directory.Exists(directory))
