@@ -326,25 +326,38 @@ public sealed partial class AzureBlobShardStorage : IShardStorage
     /// <summary>
     /// A random value kept in <c>{Prefix}/cluster.id</c>, created if missing: whoever reads the same
     /// one is looking at the same account, container and prefix, however each spells the account.
+    /// <para>
+    /// Refused while a <see cref="Push"/> into the storage has not finished: a node does not register
+    /// before it has read the identity, so no cluster runs on a storage that holds only some of the
+    /// shards it was meant to.
+    /// </para>
     /// </summary>
+    /// <exception cref="ShardStorageUnavailableException">The storage refused the request, or a push into it has not finished.</exception>
     public string? ReadIdentity()
     {
         try
         {
             EnsureContainer();
-            var name = _prefix + IdentityName;
-            while (true)
-            {
-                if (_blobs.TryRead(name) is { } stored)
-                    return Encoding.ASCII.GetString(stored.Content);
-                var created = Guid.NewGuid().ToString("N");
-                if (_blobs.TryWrite(name, Encoding.ASCII.GetBytes(created), null) is not null)
-                    return created;
-            }
+            if (ReadPushMarker() is { } pending)
+                throw new ShardStorageUnavailableException(PushUnfinished(pending.Marker));
+            return ReadOrCreateIdentity();
         }
         catch (Exception exception) when (ShardBlobs.IsRefusal(exception))
         {
             throw new ShardStorageUnavailableException("Azure Blob storage refused this node while it read the storage's identity.", exception);
+        }
+    }
+
+    private string ReadOrCreateIdentity()
+    {
+        var name = _prefix + IdentityName;
+        while (true)
+        {
+            if (_blobs.TryRead(name) is { } stored)
+                return Encoding.ASCII.GetString(stored.Content);
+            var created = Guid.NewGuid().ToString("N");
+            if (_blobs.TryWrite(name, Encoding.ASCII.GetBytes(created), null) is not null)
+                return created;
         }
     }
 
@@ -450,16 +463,24 @@ public sealed partial class AzureBlobShardStorage : IShardStorage
         ArgumentException.ThrowIfNullOrEmpty(scratchDirectory);
         EnsureContainer();
         var directory = Path.Combine(scratchDirectory, $"read-{shard.ToString(CultureInfo.InvariantCulture)}-{Guid.NewGuid():N}");
+        return ReadInto(shard, directory) is null ? null : new ShardCopy(directory);
+    }
 
+    /// <summary>
+    /// Reads the shard into <paramref name="directory"/>, which must not exist yet, laid out as a
+    /// shard's directory. Null, with nothing left behind, when the storage holds no such shard.
+    /// </summary>
+    private (long Term, ulong HeadLsn)? ReadInto(ulong shard, string directory)
+    {
         // Nothing is fenced, so the shard changes while it is read: a snapshot replaces another,
         // truncation removes segments, a new owner drops empty ones. Whatever is missing by the
         // time it is fetched means the manifest read is out of date: read it again.
         for (var attempt = 1; attempt <= 100; attempt++)
         {
-            switch (TryCopy(shard, directory))
+            switch (TryCopy(shard, directory, out var read))
             {
                 case Copied.Yes:
-                    return new ShardCopy(directory);
+                    return read;
                 case Copied.NoSuchShard:
                     ShardCopy.Remove(directory);
                     return null;
@@ -485,8 +506,9 @@ public sealed partial class AzureBlobShardStorage : IShardStorage
     /// <summary>Test hook: runs after each step of a read, named.</summary>
     internal Action<string>? ReadStep { get; set; }
 
-    private Copied TryCopy(ulong shard, string directory)
+    private Copied TryCopy(ulong shard, string directory, out (long Term, ulong HeadLsn) read)
     {
+        read = default;
         if (TryReadManifest(shard) is not { Manifest: { Deleted: false } manifest })
             return Copied.NoSuchShard;
         ReadStep?.Invoke("read");
@@ -506,6 +528,20 @@ public sealed partial class AzureBlobShardStorage : IShardStorage
                     return Copied.Changed;
                 WriteLocal(directory, name[manifest.State.Length..], state.Content);
             }
+        }
+
+        // The files that only grow, after the saved ones: a stored checkpoint never passes a dead
+        // letter that is not stored, and these only gain lines after it was read.
+        foreach (var group in manifest.Appended.GroupBy(static a => a.File, StringComparer.Ordinal))
+        {
+            using var whole = new MemoryStream();
+            foreach (var appended in group)
+            {
+                if (_blobs.TryRead(appended.Name) is { } part)
+                    whole.Write(part.Content);
+            }
+
+            WriteLocal(directory, group.Key, whole.ToArray());
         }
 
         if (manifest.Snapshot is { } snapshot && !_blobs.TryDownload(snapshot.Name, Path.Combine(logDirectory, "melange.snapshot")))
@@ -540,6 +576,7 @@ public sealed partial class AzureBlobShardStorage : IShardStorage
         }
 
         materializer.Complete(manifest.Snapshot?.Lsn ?? 0);
+        read = (manifest.Term, materializer.HeadLsn);
         return Copied.Yes;
     }
 

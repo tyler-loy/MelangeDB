@@ -249,7 +249,7 @@ public sealed partial class MelangeEngine : IDisposable
     {
         if (RemoteStore is not { } store)
             return;
-        foreach (var name in (ReadOnlySpan<string>)[FileCommitLog.EpochFileName, EpochLineage.FileName, ShapeHistory.FileName, OriginatorRecord.FileName])
+        foreach (var name in ShardDirectoryReader.PublishedLogFiles)
         {
             var path = Path.Combine(_options.CommitLog.Path, name);
             if (File.Exists(path))
