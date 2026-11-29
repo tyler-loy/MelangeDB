@@ -244,6 +244,11 @@ opened, and a new one is reserved with a create-if-absent blob
 leaves a tombstone ([above](#reaping-a-shard-that-holds-nothing)). **Backups** are taken by the hub
 from the account ([BACKUP.md](BACKUP.md#a-cluster-whose-shards-are-in-azure-blob-storage-beta)).
 
+**Who can write the container controls the data.** Anyone with write access can forge or roll
+back a shard's stored history, and anyone with read access reads the whole world past every policy.
+Every node holds the same credential. [THREAT-MODEL.md](THREAT-MODEL.md#shard-storage-on-azure-blob-phase-39)
+says what follows for credentials and the account's settings.
+
 **What it costs.** Every append is a billed write: at most 20 a second per busy shard with the default
 interval, none when idle. Replicas and backups read, and a replica in another region pays egress.
 
@@ -351,7 +356,7 @@ What differs is below.
   Privileged Contributor** on the share or the account. Roles meant for mounted access, such as Storage File
   Data SMB Share Contributor, do not grant it.
 - **Whoever can write the share controls the data**, as with a container
-  ([THREAT-MODEL.md](THREAT-MODEL.md)).
+  ([THREAT-MODEL.md](THREAT-MODEL.md#shard-storage-on-azure-files-phase-40)).
 - The settings are in [CONFIGURATION.md](CONFIGURATION.md).
 
 **How a shard is stored.** The owner still writes its log to local disk first; "durable" means the

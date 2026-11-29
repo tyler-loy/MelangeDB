@@ -176,6 +176,28 @@ provide. So publishing (`aspire publish`, or any `--operation publish`) with sha
 `AddShardNode` throws, naming `ShardDataPath` and the shared-storage requirement. A hub alone
 publishes, with no local paths written. Deploy shard nodes yourself, on a volume they all mount.
 
+### Shards on Azure Blob storage
+
+[Azure Blob shard storage](CLUSTERING.md#shards-on-azure-blob-storage-beta) (beta) removes the
+shared-directory requirement, but the integration does not set it up yet: `WithShardStorage(blobs)`
+is step 5 of [phase 39](road-to-0.6/plan-phase-39.md#aspire) and is not built. Every shard node the
+integration adds gets the shared `{data}/shards` and the default `FileSystem` storage.
+
+To try Azure storage under an AppHost now, call `UseAzureBlobShardStorage()` in the node project
+(hub and shard nodes alike), and override with `WithEnvironment` on the hub and on every shard node:
+
+| Key | Value |
+| --- | --- |
+| `MelangeDb__Cluster__ShardStorage` | `AzureBlob`, the same on every node |
+| `MelangeDb__Cluster__AzureBlob__ServiceUri` or `__ConnectionString` | the account, the same on every node |
+| `MelangeDb__Cluster__AzureBlob__Container` | the container, the same on every node |
+| `MelangeDb__Cluster__ShardDataPath` | a directory **of each node's own**; with `AzureBlob` it is a working copy and must not be shared |
+
+The cluster refuses a node whose storage differs from the hub's, so a node you forget to override
+is turned away rather than run against the shared folder. **Publishing still refuses shard nodes**,
+with or without these settings: the check is in `AddShardNode`, and deploying from Aspire is a
+separate decision (phase 39's decision 5).
+
 A `WithShardDataVolume(...)` for a user who has such a volume, deployment targets, a client-side
 integration package, and dashboard commands (drain a shard node, take a backup) are not built; the
 [phase 38 plan](road-to-0.6/plan-phase-38.md#decisions-settled-2026-11-28-every-leaning-taken) says

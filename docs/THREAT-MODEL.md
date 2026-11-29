@@ -298,32 +298,6 @@ substitute for it.
 Fencing tokens and leases are a *correctness* mechanism, not a security one: they stop a wrongly-suspected-dead
 node from split-brain writes, but a node that ignores them is already inside the trust boundary above.
 
-## Shard storage elsewhere (phases 39 and 40)
-
-With `Cluster:ShardStorage = AzureBlob` or `AzureFiles` (beta) a shard's system of record is a blob
-container or a file share, not a disk inside the cluster. **The container, or the share, is a trust
-boundary of its own: whoever can write it controls the data**, and whoever can read it reads every row
-of every shard in it, unfiltered by any row or column policy.
-
-- **Writing it** means rewriting history: a log segment, a snapshot, or the manifest that says which of
-  them count. The fence (sealed append blobs and conditional writes for blobs, leases for files) stops a
-  *stale owner* of the cluster's own; it is not access control. Anyone holding a credential that can
-  write can break a lease or replace a manifest. Treat the account key, a connection string
-  (`Cluster:AzureBlob:ConnectionString`, `Cluster:AzureFiles:ConnectionString`) and a SAS token like
-  `Cluster:Secret`.
-- **Prefer a managed identity scoped to the one container or share.** Blob needs Storage Blob Data
-  Contributor. Files needs a role that allows the REST API's backup intent, such as Storage File Data
-  Privileged Contributor. That role reads and writes every file in its scope whatever the file's
-  permissions say, so scope it to the share, not the account.
-- **For Azure Files the share is the boundary, whether or not anything mounts it.** The driver uses the
-  REST API only, but a share on SMB can still be mounted by anyone with the account key or an SMB role,
-  and what they write through the mount is written to the shard. Keep the share for the cluster alone,
-  and do not grant mount access to it.
-- **The working copy on each node** (`Cluster:ShardDataPath`) holds a copy of what the node owns or
-  replicates. It is trusted no further than the node: nothing local is read back as the system of record.
-- **The storage identity** (`{Prefix}/cluster.id`) is not a secret, and does not authenticate anything.
-  It stops a misconfigured node from serving another cluster's shards. It does not stop a malicious one.
-
 ## The agent endpoint (phase 29)
 
 `MelangeDB.Mcp` exposes the schema, ad-hoc SQL, health, signals and, where named, reducer calls
@@ -388,6 +362,68 @@ take `melange.lock`, so a running engine and the inspector never wait on each ot
 **Not defended against:** an operator who copies inspector output somewhere less protected than the
 directory it came from. `--json` makes the whole log scriptable, which is the point, and the output
 is exactly as sensitive as its source.
+
+## Shard storage on Azure Blob (phase 39)
+
+With `Cluster:ShardStorage = AzureBlob` ([CLUSTERING.md](CLUSTERING.md#shards-on-azure-blob-storage-beta))
+a shard's commit log, snapshot and sidecars live in a storage account. That adds one boundary:
+**whoever can write the container controls the data.**
+
+**What write access allows.** A record's CRC catches damage, not forgery: anyone who can write the
+container can append records that replay as committed, replace a manifest to roll a shard back to an
+older snapshot, unseal a segment by creating over it, or delete a shard. Reducers trust the state
+they recover, so a forged row is a real row. The fence (sealing, append positions and the manifest's
+If-Match) is a correctness mechanism, like fencing tokens: it stops a stale owner, not a principal
+who writes the blobs directly.
+
+**What read access allows.** The whole world, past every row and column policy, as a copy of a data
+directory or a `.mbak` archive does ([the inspector](#the-inspector-phase-21)).
+
+**Every node can write every shard.** Shards move between nodes, so every shard node and the hub hold
+the same storage credential, and nothing scopes a node to the shards it owns. A compromised node is
+inside the trust boundary already ([the cluster trust boundary](#the-cluster-trust-boundary-phase-09));
+with this storage it can also rewrite any shard's stored history, not only the shards it runs.
+
+**Credentials.** Prefer `Cluster:AzureBlob:ServiceUri` with a managed identity
+(`DefaultAzureCredential`) holding Storage Blob Data Contributor, on an account that holds nothing
+else. Granting the role on the container alone has not been tested. `Cluster:AzureBlob:ConnectionString`
+is a secret: with an account key it controls the whole account. Keep it in a secret store, not a
+settings file. The `{Prefix}/cluster.id` value is not a secret: it lets nodes notice they are pointed
+at different storage, and authenticates nothing. `melange shards push` and `pull` take an endpoint
+(`DefaultAzureCredential`) or `env:NAME`, and refuse a connection string or a SAS on the command line,
+where it would land in shell history; whoever runs `push` holds the same write power as a node.
+
+**What MelangeDB does not add.** Encryption at rest, network rules (a storage firewall, private
+endpoints) and protection against deletion (soft delete) are the account's settings, not
+MelangeDB's. Soft delete keeps deleted blobs for its retention period, and truncation deletes log
+segments as a matter of course, so it is billed for those as well. The hub's cluster backup is
+an independent copy that holds the whole world in one file.
+
+## Shard storage on Azure Files (phase 40)
+
+With `Cluster:ShardStorage = AzureFiles` ([CLUSTERING.md](CLUSTERING.md#shards-on-azure-files-beta)) a
+shard lives in an Azure Files share, reached through the Files REST API. **The share is the boundary,
+as the container is for blobs: whoever can write it controls the data**, and everything in
+[the Azure Blob section](#shard-storage-on-azure-blob-phase-39) holds for it: what write and read
+access allow, every node holding a credential that writes every shard, the identity file
+authenticating nothing, and what the account's own settings, not MelangeDB's, protect. What differs:
+
+- **The fence is the file lease, and a lease is not access control.** Anyone who can write the share
+  can break a lease, take it, and write under it; the lease stops a stale owner of the cluster's own,
+  as sealing does for blobs.
+- **The share can be mounted, whatever the driver does.** The driver never mounts it, but a share on
+  SMB can be mounted by anyone with the account key or an SMB data role, and what they write through
+  the mount is written to a shard. Grant no mount access to the share, and keep it for the cluster
+  alone.
+- **The role the driver needs is broad within its scope.** The Files REST API takes an identity only
+  with the backup intent, so the identity needs a role such as Storage File Data Privileged
+  Contributor, which reads and writes every file in its scope regardless of the files' own
+  permissions. Scope it to the share, not the account. `Cluster:AzureFiles:ConnectionString` is a
+  secret on the same terms as the blob one, and an account key also mounts the share.
+- **Share snapshots and soft delete** are the share's settings. Truncation deletes log segments as a
+  matter of course, so soft delete keeps, and bills, those too.
+- `melange shards push|pull --azure-files` refuse a connection string or a SAS on the command line, as
+  the blob flags do; whoever runs `push` holds the same write power as a node.
 
 ## Explicitly not defended against
 
