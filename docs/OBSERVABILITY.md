@@ -55,7 +55,10 @@ EF Core use, and it matters for three reasons:
 2. Any OpenTelemetry setup, any vendor SDK, or no telemetry at all all work unchanged.
 3. It costs nothing when unused — an `ActivitySource` with no listener is a null check.
 
-`MelangeDB.OpenTelemetry` exists purely as convenience, registering the source and meter names:
+`MelangeDB.OpenTelemetry` exists purely as convenience, registering the source and meter names. Its
+two `AddMelangeDbInstrumentation()` methods live in OpenTelemetry's own `OpenTelemetry.Trace` and
+`OpenTelemetry.Metrics` namespaces, as instrumentation packages' methods do, so the call needs no extra
+`using`. (Releases up to 0.5.3 published the package empty; use the equivalent below on those.)
 
 ```csharp
 builder.Services.AddOpenTelemetry()
