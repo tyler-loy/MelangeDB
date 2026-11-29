@@ -492,7 +492,12 @@ an open reader does not refuse it; on a filesystem without them (FAT), another h
 log does, and one now and then is a race with a read. Every compaction failing means something
 holds the file open without sharing delete. `1017 CompactionSwapPoisoned` — a compaction closed the log's file
 and could not reopen it, or its rename happened but could not be made durable; Critical, the log
-rejects appends until restart like `1007`, and `melange-log` goes unhealthy; `1003 SlowReducer` —
+rejects appends until restart like `1007`, and `melange-log` goes unhealthy;
+`1018 ShardLogShipFailed` — on shard storage that is not a filesystem (road-to-0.6 phase 39), the
+storage did not accept appended records: another owner took the shard, or the storage did not
+answer within the deadline. Critical; their outcome is unknown, and the log rejects appends like
+`1007`; `1019 ShardStorageTruncationFailed`, Warning — the storage could not drop what a
+truncation removed and keeps it until a later one; `1003 SlowReducer` —
 also emitted as `SlowReducerDeferredFsync` when the fsync policy defers the flush, and
 `SlowReducerAborted` when the transaction did not commit, both under the same id —
 `1004 SnapshotIsolationUnavailable`, once per engine when a store offers no pinned reads,

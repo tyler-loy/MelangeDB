@@ -85,7 +85,7 @@ internal sealed partial class ShardRuntime : IDisposable
         ShardKey shard,
         long fencingToken,
         ushort originator,
-        string shardDirectory,
+        IShardStore shardStore,
         string scratchDirectory,
         string nodeName,
         SchemaRegistry schema,
@@ -101,6 +101,7 @@ internal sealed partial class ShardRuntime : IDisposable
     {
         Shard = shard;
         FencingToken = fencingToken;
+        var shardDirectory = shardStore.Directory;
         Directory = shardDirectory;
         _logger = loggerFactory.CreateLogger("MelangeDB.Cluster.Shard");
         _handoffSet = services.GetService<IHandoffSet>();
@@ -125,7 +126,8 @@ internal sealed partial class ShardRuntime : IDisposable
             services.GetService<IHotStoreProvider>(),
             originator,
             services.GetService<IReducerRandomProvider>(),
-            warmStart);
+            warmStart,
+            shardStore);
         Engine.SetTableAccessGuard(PlacementGuards.ShardAccess(shard, nodeName));
         Engine.AddCommitGuard(new ShardCommitGuard(
             schema,
@@ -154,12 +156,14 @@ internal sealed partial class ShardRuntime : IDisposable
         // itself): after the write, everything at or below the head is reconstructible from
         // sidecar plus tail, and nothing needs pinning. The stale-sidecar check in recovery stays
         // as the loud safety net.
-        // Named like the rest even though it never pins: a floor that always answers null is absent
-        // from the report, which is the honest reading of "this one is holding nothing".
+        // Named like the rest even though on a filesystem it never pins: a floor that always
+        // answers null is absent from the report, which is the honest reading of "this one is
+        // holding nothing". Where the storage lags the local file, the next owner reads the stored
+        // sidecar, so truncation is held to that one's LSN.
         Engine.AddTruncationFloor(TruncationFloorNames.ShardSidecar, () =>
         {
             WriteBorrowedSidecar();
-            return null;
+            return StoredBorrowedFloor();
         });
 
         ReducerHost = new MelangeReducerHost(
@@ -355,7 +359,7 @@ internal sealed partial class ShardRuntime : IDisposable
         // lock, in the same hold that stops further writes — see SealIfEmpty.
         return new ShardLoadDto(
             Shard.Value, utilization, Engine.Log.HeadLsn, _residentBytes, BorrowedRowCount, _authoritativeRows,
-            DurableLsn: Engine.Log.DurableLsn);
+            DurableLsn: Engine.EgressLsn);
     }
 
     /// <summary>
@@ -628,8 +632,12 @@ internal sealed partial class ShardRuntime : IDisposable
     /// <summary>The band depth the next persisted cursor records; set by the subscribe sweep.</summary>
     public void SetBorderCursorBand(int bandChunks) => _borderCursorBand = bandChunks;
 
-    private void WriteBorderCursor(ulong ownerShard, string epoch, ulong lsn) =>
-        File.WriteAllText(BorderCursorPath(ownerShard), $"{epoch}|{lsn}|{_borderCursorBand}");
+    private void WriteBorderCursor(ulong ownerShard, string epoch, ulong lsn)
+    {
+        var path = BorderCursorPath(ownerShard);
+        File.WriteAllText(path, $"{epoch}|{lsn}|{_borderCursorBand}");
+        Engine.NotifyFileSaved(path);
+    }
 
     private string BorderCursorPath(ulong ownerShard) => Path.Combine(Directory, $"border-from-{ownerShard}.cursor");
 
@@ -706,6 +714,7 @@ internal sealed partial class ShardRuntime : IDisposable
         var record = Engine.ApplyInternal(
             ClusterRecordNames.HandoffFreeze, ClusterCaller, [],
             arguments: JsonSerializer.SerializeToUtf8Bytes(marker), alwaysAppend: true);
+        ShipMarker(record);
         lock (_handoffLock)
         {
             if (_pendingFreezes.ContainsKey(handoffId))
@@ -778,6 +787,7 @@ internal sealed partial class ShardRuntime : IDisposable
             WriteBorrowedSidecar();
         }
 
+        ShipMarker(record);
         lock (_handoffLock)
         {
             _importedHandoffs.Add(handoffId);
@@ -802,9 +812,9 @@ internal sealed partial class ShardRuntime : IDisposable
             marker = pending.Marker;
         }
 
-        Engine.ApplyInternal(
+        ShipMarker(Engine.ApplyInternal(
             ClusterRecordNames.HandoffSettled, ClusterCaller, [],
-            arguments: JsonSerializer.SerializeToUtf8Bytes(marker), alwaysAppend: true);
+            arguments: JsonSerializer.SerializeToUtf8Bytes(marker), alwaysAppend: true));
         lock (_handoffLock)
         {
             _unsettledImports.Remove(handoffId);
@@ -835,9 +845,9 @@ internal sealed partial class ShardRuntime : IDisposable
                 .Where(r => !_borrowedRows.ContainsKey((new TableId(r.Table), new RowKey(r.Key))))
                 .Select(static r => new RowOp(RowOpKind.Delete, new TableId(r.Table), new RowKey(r.Key)))
                 .ToList();
-            Engine.ApplyInternal(
+            ShipMarker(Engine.ApplyInternal(
                 ClusterRecordNames.HandoffRelease, ClusterCaller, ops,
-                arguments: JsonSerializer.SerializeToUtf8Bytes(marker), reconcile: true, alwaysAppend: true);
+                arguments: JsonSerializer.SerializeToUtf8Bytes(marker), reconcile: true, alwaysAppend: true));
         }
 
         Unfreeze(handoffId, marker);
@@ -854,10 +864,22 @@ internal sealed partial class ShardRuntime : IDisposable
             marker = pending.Marker;
         }
 
-        Engine.ApplyInternal(
+        ShipMarker(Engine.ApplyInternal(
             ClusterRecordNames.HandoffAbort, ClusterCaller, [],
-            arguments: JsonSerializer.SerializeToUtf8Bytes(marker), alwaysAppend: true);
+            arguments: JsonSerializer.SerializeToUtf8Bytes(marker), alwaysAppend: true));
         Unfreeze(handoffId, marker);
+    }
+
+    /// <summary>
+    /// A handoff marker is a promise to the other half of the saga, so it waits for the storage even
+    /// under <see cref="FsyncPolicy.Interval"/>, where a process crash on shard storage that is not
+    /// a filesystem would otherwise lose a freeze the destination already acted on: two owners.
+    /// Nothing on a filesystem, whose policy stands as it always has.
+    /// </summary>
+    private void ShipMarker(CommitRecord? record)
+    {
+        if (record is not null)
+            Engine.ShipThrough(record.Lsn);
     }
 
     private void Unfreeze(string handoffId, HandoffMarker marker)
@@ -1019,6 +1041,29 @@ internal sealed partial class ShardRuntime : IDisposable
         lock (_sidecarLock)
         {
             File.WriteAllBytes(BorrowedSidecarPath, bytes);
+            Engine.NotifyFileSaved(BorrowedSidecarPath);
+        }
+    }
+
+    /// <summary>
+    /// How far truncation may go without stranding the borrowed sidecar the shard's next owner would
+    /// read: its LSN, where the storage holds one apart from the local file, and nothing removable
+    /// while it holds none. Null on a filesystem, where the file just written is that sidecar.
+    /// </summary>
+    private ulong? StoredBorrowedFloor()
+    {
+        if (!Engine.IsLogShipped)
+            return null;
+        if (Engine.ReadStoredElsewhere(BorrowedSidecarPath) is not { } stored)
+            return 0;
+        try
+        {
+            var sidecar = JsonSerializer.Deserialize<BorrowedSidecar>(stored);
+            return sidecar is not null && sidecar.Epoch == Engine.Log.EpochId ? sidecar.Lsn : 0;
+        }
+        catch (JsonException)
+        {
+            return 0;
         }
     }
 

@@ -20,7 +20,9 @@ public sealed record DeadLetterRecord(
     JsonElement Payload);
 
 /// <summary>Appends dead-letter records durably. One line per event, flushed per append.</summary>
-internal sealed class DeadLetterStore(string directory)
+/// <param name="directory">Where the file lives: <c>Events:DeadLetterPath</c>.</param>
+/// <param name="appended">Told the file and the bytes after each append, for a shard whose storage is not its directory.</param>
+internal sealed class DeadLetterStore(string directory, Action<string, ReadOnlyMemory<byte>>? appended = null)
 {
     private readonly Lock _lock = new();
     private bool _created;
@@ -39,9 +41,11 @@ internal sealed class DeadLetterStore(string directory)
 
             using var stream = new FileStream(FilePath, FileMode.Append, FileAccess.Write, FileShare.Read);
             using var writer = new StreamWriter(stream);
-            writer.WriteLine(JsonSerializer.Serialize(record));
+            var line = JsonSerializer.Serialize(record);
+            writer.WriteLine(line);
             writer.Flush();
             stream.Flush(flushToDisk: true);
+            appended?.Invoke(FilePath, System.Text.Encoding.UTF8.GetBytes(line + writer.NewLine));
         }
     }
 }

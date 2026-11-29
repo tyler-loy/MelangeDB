@@ -68,7 +68,10 @@ public static class TruncationFloorNames
     /// <summary>A shard handoff's unsettled import marker, held until the origin is known settled.</summary>
     public const string ShardImport = "shard-import";
 
-    /// <summary>The borrowed-sidecar refresh point — a floor that never pins, registered to run when truncation is decided.</summary>
+    /// <summary>
+    /// The borrowed-sidecar refresh point, registered to run when truncation is decided. It never
+    /// pins on a filesystem; on other shard storage it holds truncation to the stored sidecar's LSN.
+    /// </summary>
     public const string ShardSidecar = "shard-sidecar";
 
     /// <summary>The cluster event forwarder's cursor: records not yet forwarded to the hub.</summary>

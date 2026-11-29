@@ -18,6 +18,13 @@ public sealed partial class MelangeEngine : IDisposable
     private readonly IReducerRandomProvider _randomProvider;
     private readonly ILogger _logger;
     private readonly FileCommitLog _log;
+
+    /// <summary>
+    /// The shard storage this engine's directory is opened through (road-to-0.6 phase 39); null for
+    /// every engine that is not a cluster shard. See <see cref="IShardStore"/>.
+    /// </summary>
+    private readonly IShardStore? _shardStore;
+
     private readonly AutoIncSequencer _sequencer;
     private readonly ShapeResolution _shapes;
 
@@ -91,6 +98,12 @@ public sealed partial class MelangeEngine : IDisposable
     /// holds), the engine adopts its store and sequences and replays only the records after its
     /// cursor; otherwise it disposes the store and recovers cold. Everything after recovery is the
     /// ordinary path.
+    /// <para>
+    /// <paramref name="shardStore"/> is the shard storage the log directory was opened through, when
+    /// this engine is a shard's: it ships the log if the storage is not the directory, and is told
+    /// of every file the shard's next owner needs. The engine owns it from here, and disposes it
+    /// after the log, or now if construction fails.
+    /// </para>
     /// </summary>
     internal MelangeEngine(
         MelangeDbOptions options,
@@ -100,8 +113,11 @@ public sealed partial class MelangeEngine : IDisposable
         IHotStoreProvider? hotStoreProvider,
         ushort originator,
         IReducerRandomProvider? randomProvider,
-        Func<WarmStart?>? warmStartSource)
+        Func<WarmStart?>? warmStartSource,
+        IShardStore? shardStore = null)
     {
+        _shardStore = shardStore;
+
         // Owned once taken: the engine disposes the warm store on every path that does not adopt it.
         WarmStart? warmStart = null;
         IDisposable? unadoptedWarmStore = null;
@@ -135,7 +151,8 @@ public sealed partial class MelangeEngine : IDisposable
                 options.CommitLog,
                 loggers.CreateLogger<FileCommitLog>(),
                 _telemetry,
-                SnapshotFile.DurableFloor(options.CommitLog.Path));
+                SnapshotFile.DurableFloor(options.CommitLog.Path),
+                shardStore?.LogShipper);
             Lineage = EpochLineage.Load(options.CommitLog.Path);
             warmStart = warmStartSource?.Invoke();
             unadoptedWarmStore = warmStart?.Store as IDisposable;
@@ -204,16 +221,64 @@ public sealed partial class MelangeEngine : IDisposable
             VerifyUniqueConstraints(store);
             CompleteShapeMigration(store);
             RecordUniqueness(options.CommitLog.Path);
+
+            // The epoch, lineage, shapes and originator the next owner reads: stored before this
+            // engine takes a commit from anyone.
+            PublishShardMetadata();
         }
         catch
         {
             unadoptedWarmStore?.Dispose();
             _storeLifetime?.Dispose();
             _log?.Dispose();
+            _shardStore?.Dispose();
             _telemetry?.Dispose();
             throw;
         }
     }
+
+    /// <summary>The rarely written files of a shard's log directory, published to its storage. See <see cref="IShardStore.PublishFile"/>.</summary>
+    private void PublishShardMetadata()
+    {
+        if (_shardStore is null)
+            return;
+        foreach (var name in (ReadOnlySpan<string>)[FileCommitLog.EpochFileName, EpochLineage.FileName, ShapeHistory.FileName, OriginatorRecord.FileName])
+        {
+            var path = Path.Combine(_options.CommitLog.Path, name);
+            if (File.Exists(path))
+                _shardStore.PublishFile(ShardRelativePath(path));
+        }
+    }
+
+    private string ShardRelativePath(string path) => Path.GetRelativePath(_shardStore!.Directory, path).Replace('\\', '/');
+
+    /// <summary>
+    /// Says that <paramref name="path"/>, a file the shard's next owner reads, has just been
+    /// rewritten. The storage may lag, and never holds the new version until it holds the log
+    /// through the head as it is now, which covers everything the file can refer to. Nothing for an
+    /// engine that is not a shard's.
+    /// </summary>
+    internal void NotifyFileSaved(string path) => _shardStore?.SaveFile(ShardRelativePath(path), _log.HeadLsn);
+
+    /// <summary>Says that <paramref name="appended"/> was just appended to <paramref name="path"/>.</summary>
+    internal void NotifyFileAppended(string path, ReadOnlyMemory<byte> appended) =>
+        _shardStore?.AppendToFile(ShardRelativePath(path), appended);
+
+    /// <summary>
+    /// The version of <paramref name="path"/> the shard's next owner would read, when the storage is
+    /// not the directory; null when the local file is that version, or there is none.
+    /// </summary>
+    internal byte[]? ReadStoredElsewhere(string path) =>
+        _shardStore?.ReadStoredFile(ShardRelativePath(path));
+
+    /// <summary>Whether this engine's log is made durable by shard storage rather than by its own file.</summary>
+    internal bool IsLogShipped => _log.IsShipped;
+
+    /// <summary>See <see cref="FileCommitLog.EgressLsn"/>.</summary>
+    internal ulong EgressLsn => _log.EgressLsn;
+
+    /// <summary>See <see cref="FileCommitLog.ShipThrough"/>.</summary>
+    internal void ShipThrough(ulong lsn) => _log.ShipThrough(lsn);
 
     /// <summary>The cold path: the snapshot, then the whole log after it.</summary>
     private void RecoverCold(IHotStore store, SchemaRegistry schema)
@@ -452,6 +517,9 @@ public sealed partial class MelangeEngine : IDisposable
         _shapes.NoteEntryAppended();
         _shapes.History.Save(_shapes.SidecarPath);
         LogMessages.ShapeMigrated(_logger, string.Join("; ", _shapes.Changes), marker.Lsn);
+
+        // Before the snapshot: a stored snapshot must never be newer than the stored shapes.
+        PublishShardMetadata();
 
         // Seal the migration so the transform never runs for these rows again. Correctness does
         // not depend on it — every boot decodes by LSN through the history — so a disabled
@@ -1384,6 +1452,9 @@ public sealed partial class MelangeEngine : IDisposable
             SnapshotFile.Write(SnapshotPath, pending.Header, tables);
             LogMessages.SnapshotWritten(_logger, pending.Lsn, SnapshotPath);
 
+            // Stored before the log is truncated behind it, and a failure abandons the truncation.
+            _shardStore?.PublishSnapshot(pending.Lsn);
+
             if (_options.Snapshots.TruncateLog)
                 TruncateLog(pending.Lsn);
 
@@ -1690,6 +1761,7 @@ public sealed partial class MelangeEngine : IDisposable
         // here would turn a release into a possible deadlock.
         Volatile.Write(ref _closed, true);
         _log.Dispose();
+        _shardStore?.Dispose();
         _storeLifetime?.Dispose();
         _telemetry?.Dispose();
         _inReducer.Dispose();

@@ -24,6 +24,12 @@ namespace MelangeDB.Core;
 /// <see cref="WaitDurable"/> returns — which is why the engine calls it before any commit returns
 /// to its caller.
 /// </para>
+/// <para>
+/// A shard whose storage is not this directory (<see cref="IShardStore.LogShipper"/>, road-to-0.6
+/// phase 39) works the same way with one substitution: where this log would fsync, it ships the
+/// new bytes to the storage and waits for them to be accepted, so "durable" means "the storage has
+/// it" and every watermark below means that.
+/// </para>
 /// </summary>
 public sealed class FileCommitLog : ICommitLog
 {
@@ -116,14 +122,24 @@ public sealed class FileCommitLog : ICommitLog
     private long _skippedFrames;
     private long _failedSwaps;
 
+    // Null for every log whose file is the system of record, which is every log that is not a shard
+    // on remote storage; nothing then differs. When set, _durableLsn and _durableLength say what the
+    // storage has accepted, they move only under _fsyncLock, and a local fsync or rewrite advances
+    // neither.
+    private readonly IShardLogShipper? _shipper;
+
     public FileCommitLog(CommitLogOptions options, ILogger<FileCommitLog>? logger = null)
         : this(options, (ILogger?)logger, null)
     {
     }
 
-    internal FileCommitLog(CommitLogOptions options, ILogger? logger, EngineTelemetry? telemetry, ulong durableFloor = 0)
+    internal FileCommitLog(
+        CommitLogOptions options, ILogger? logger, EngineTelemetry? telemetry, ulong durableFloor = 0, IShardLogShipper? shipper = null)
     {
         ArgumentNullException.ThrowIfNull(options);
+        if (shipper is not null)
+            ThrowIfUnshippable(options.FsyncPolicy, options.GroupCommit);
+        _shipper = shipper;
         _options = options;
         _logger = logger ?? NullLogger.Instance;
         _telemetry = telemetry;
@@ -171,7 +187,8 @@ public sealed class FileCommitLog : ICommitLog
             _flushHandle = OpenFlushHandle();
 
             // Everything that survived recovery is durable: the file's intact prefix is what the
-            // disk actually held, and recovery fsyncs its own truncations.
+            // disk actually held, and recovery fsyncs its own truncations. A shipped log's file is
+            // a working copy its store has just written from the storage, so the same holds.
             _durableLsn = _headLsn;
             _durableLength = _stream.Length;
         }
@@ -192,6 +209,18 @@ public sealed class FileCommitLog : ICommitLog
 
     /// <summary>The ownership term the log is open under: the live segment's.</summary>
     internal long Term => Segments.ActiveSegment.Term;
+
+    /// <summary>Whether durability is a shard store's, rather than this file's fsync.</summary>
+    internal bool IsShipped => _shipper is not null;
+
+    /// <summary>
+    /// The newest LSN that may be told to anything that keeps it and can outlive this process: a
+    /// replica's ceiling, events forwarded to another node, rows copied to a neighbour. It is
+    /// <see cref="DurableLsn"/> for a local log. A shipped log holds it to what the storage has
+    /// accepted, under every policy: under <see cref="FsyncPolicy.Interval"/> a mere process crash
+    /// loses what was not shipped, and none of it may survive elsewhere.
+    /// </summary>
+    internal ulong EgressLsn => _shipper is null ? DurableLsn : FsyncedLsn;
 
     /// <summary>The segment manifest as it stands: sealed segments, then the live one.</summary>
     internal LogSegments.Manifest Segments
@@ -345,9 +374,18 @@ public sealed class FileCommitLog : ICommitLog
         }
     }
 
-    /// <summary>Forces buffered appends to stable storage regardless of the fsync policy.</summary>
+    /// <summary>
+    /// Forces buffered appends to stable storage regardless of the fsync policy. A failed or
+    /// closed log is left as it is, without throwing.
+    /// </summary>
     public void FlushToDisk()
     {
+        if (_shipper is not null)
+        {
+            ShipTail();
+            return;
+        }
+
         ulong head;
         long length;
         lock (_fsyncLock)
@@ -377,6 +415,22 @@ public sealed class FileCommitLog : ICommitLog
     /// </summary>
     internal void ApplyDurabilityPolicy(FsyncPolicy policy, bool groupCommit)
     {
+        if (_shipper is not null)
+        {
+            ThrowIfUnshippable(policy, groupCommit);
+            ShipTail();
+            lock (_fsyncLock)
+            {
+                lock (_lock)
+                {
+                    _options.FsyncPolicy = policy;
+                    _options.GroupCommit = groupCommit;
+                }
+            }
+
+            return;
+        }
+
         lock (_fsyncLock)
         {
             ulong head;
@@ -431,6 +485,14 @@ public sealed class FileCommitLog : ICommitLog
         {
             if (_failure is not null)
             {
+                if (_failure is ShardStorageFencedException)
+                {
+                    throw new TransientRejectionException(
+                        $"This shard has a new owner, so '{request.ReducerName}' was not committed. Retry: the call is " +
+                        "routed to wherever the shard is now.",
+                        _failure);
+                }
+
                 throw new InvalidOperationException(
                     "The commit log is in a failed state: a partially written record could not be " +
                     "rolled back, or a compaction could not reopen the log's file, so further appends " +
@@ -546,13 +608,33 @@ public sealed class FileCommitLog : ICommitLog
         // have a durability to wait for.
         ArgumentOutOfRangeException.ThrowIfGreaterThan(lsn, HeadLsn);
         var started = Stopwatch.GetTimestamp();
+        WaitForWatermark(lsn);
+        return Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+    }
+
+    /// <summary>
+    /// For a shipped log, waits until the storage has accepted <paramref name="lsn"/>, shipping now
+    /// rather than on the interval timer: what a commit that another party is about to act on needs
+    /// under <see cref="FsyncPolicy.Interval"/> too, such as a handoff marker. Does nothing for a
+    /// local log, whose policy stands.
+    /// </summary>
+    internal void ShipThrough(ulong lsn)
+    {
+        if (_shipper is null)
+            return;
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(lsn, HeadLsn);
+        WaitForWatermark(lsn);
+    }
+
+    private void WaitForWatermark(ulong lsn)
+    {
         while (true)
         {
             var flush = false;
             lock (_flushGate)
             {
                 if (_durableLsn >= lsn)
-                    return Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                    return;
                 if (_flusherActive)
                     Monitor.Wait(_flushGate);
                 else
@@ -580,6 +662,12 @@ public sealed class FileCommitLog : ICommitLog
     /// </summary>
     private void FlushBatch()
     {
+        if (_shipper is not null)
+        {
+            ShipBatch();
+            return;
+        }
+
         ulong target = 0;
         long targetLength = 0;
         ulong covered = 0;
@@ -654,6 +742,115 @@ public sealed class FileCommitLog : ICommitLog
     }
 
     /// <summary>
+    /// <see cref="FlushBatch"/> for a shipped log: ship what was appended since the storage's
+    /// watermark. Never throws; a failure poisons the log as a failed fsync does. Call as the
+    /// elected flusher (<see cref="_flusherActive"/>), which it releases.
+    /// </summary>
+    private void ShipBatch()
+    {
+        try
+        {
+            // Paced before the batch is chosen, so what is appended while waiting joins it.
+            _shipper!.Pace();
+            lock (_fsyncLock)
+            {
+                ShipBuffered();
+            }
+        }
+        catch (Exception failure)
+        {
+            PoisonBatch(failure);
+        }
+        finally
+        {
+            lock (_flushGate)
+            {
+                _flusherActive = false;
+                Monitor.PulseAll(_flushGate);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Ships the records above the watermark. Holding <c>_fsyncLock</c> throughout, because the
+    /// bytes shipped and the watermark that says so must move together: a second shipper reading
+    /// the old watermark would send the same bytes twice. Appends proceed meanwhile.
+    /// </summary>
+    private void ShipBuffered()
+    {
+        ulong target;
+        long targetLength;
+        SafeFileHandle handle;
+        lock (_lock)
+        {
+            if (_disposed || _failure is not null)
+                return;
+            target = _headLsn;
+            targetLength = _stream.Length;
+            handle = _flushHandle;
+        }
+
+        ulong shipped;
+        long shippedLength;
+        lock (_flushGate)
+        {
+            shipped = _durableLsn;
+            shippedLength = _durableLength;
+        }
+
+        if (target <= shipped)
+            return;
+        FlushFaultInjection?.Invoke();
+        _shipper!.Ship(handle, shippedLength, targetLength, target);
+        Interlocked.Increment(ref _fsyncCount);
+        _telemetry?.RecordGroupCommitBatch((long)(target - shipped));
+        lock (_flushGate)
+        {
+            _durableLsn = target;
+            _durableLength = targetLength;
+            Monitor.PulseAll(_flushGate);
+        }
+    }
+
+    /// <summary>Ships through the head if the log can, without throwing: the shipped log's flush.</summary>
+    private void ShipTail()
+    {
+        ulong head;
+        lock (_lock)
+        {
+            if (_disposed || _failure is not null)
+                return;
+            head = _headLsn;
+        }
+
+        try
+        {
+            ShipThrough(head);
+        }
+        catch (InvalidOperationException)
+        {
+            // The failure poisoned the log and was logged where it happened.
+        }
+    }
+
+    private static void ThrowIfUnshippable(FsyncPolicy policy, bool groupCommit)
+    {
+        if (policy == FsyncPolicy.OsBuffered)
+        {
+            throw new InvalidOperationException(
+                "CommitLog:FsyncPolicy = OsBuffered cannot be used with shard storage that is not a filesystem: there " +
+                "is no operating system buffer between this node and the storage. Use OnCommit or Interval.");
+        }
+
+        if (!groupCommit)
+        {
+            throw new InvalidOperationException(
+                "CommitLog:GroupCommit = false cannot be used with shard storage that is not a filesystem: an append " +
+                "to the storage cannot happen inside the write lock. Remove the setting.");
+        }
+    }
+
+    /// <summary>
     /// A group fsync failed, so every record above the durable watermark is a commit that will be
     /// reported failed — the bytes must not outlive the report. The file is rolled back to the
     /// last durable length (were they left in place, the OS could persist them later and a
@@ -683,7 +880,10 @@ public sealed class FileCommitLog : ICommitLog
             }
 
             _failure = failure;
-            LogMessages.GroupFlushFailed(_logger, FilePath, failure);
+            if (_shipper is null)
+                LogMessages.GroupFlushFailed(_logger, FilePath, failure);
+            else
+                LogMessages.ShipFailed(_logger, FilePath, failure);
         }
     }
 
@@ -693,6 +893,15 @@ public sealed class FileCommitLog : ICommitLog
         {
             if (_failure is not null)
             {
+                if (_shipper is not null)
+                {
+                    // Part of the batch may have arrived, or all of it with the answer lost.
+                    throw new CommitOutcomeUnknownException(
+                        "The shard storage did not accept the commit log's records, so whether they are part of the " +
+                        "shard's history is unknown, and this log rejects further appends. See the inner exception.",
+                        _failure);
+                }
+
                 throw new InvalidOperationException(
                     "The commit log could not make appended records durable: a batch fsync failed, " +
                     "so every commit it covered has been failed and rolled back, and the log rejects " +
@@ -1188,6 +1397,10 @@ public sealed class FileCommitLog : ICommitLog
 
     public void Dispose()
     {
+        // A shipped log's tail is shipped while the log is still whole.
+        if (_shipper is not null)
+            ShipTail();
+
         ulong head = 0;
         long length = 0;
         var flushed = false;
@@ -1200,7 +1413,7 @@ public sealed class FileCommitLog : ICommitLog
                 _disposed = true;
                 _flushTimer?.Dispose();
                 _flushTimer = null;
-                if (_failure is null)
+                if (_failure is null && _shipper is null)
                 {
                     _stream.Flush(flushToDisk: true);
                     head = _headLsn;
@@ -1390,111 +1603,145 @@ public sealed class FileCommitLog : ICommitLog
     {
         lock (_truncateLock)
         {
-            // Sealed segments go whole: below the cut they never change, so there is nothing to
-            // copy, only files to forget. A truncation that ends inside them moves the base and
-            // stops; the live segment is rewritten only when the truncation reaches into it.
-            if (!DropSealedSegments(ref upToLsn))
-                return;
-
-            // Phase one, under the append lock only long enough to read the decision's inputs:
-            // what to remove, and how much of the file is already there to be copied.
-            long copiedThrough;
-            ulong baseAtStart;
-            lock (_lock)
+            if (_shipper is null)
             {
-                if (_disposed || _failure is not null)
-                    return;
-                upToLsn = Math.Min(upToLsn, _headLsn);
-                if (upToLsn <= _baseLsn)
-                    return;
-                _stream.Flush();
-                copiedThrough = _stream.Length;
-                baseAtStart = _baseLsn;
+                CompactThrough(upToLsn);
+                return;
             }
 
-            // Phase two, with no lock held: find where the survivors begin and copy them as bytes.
-            // This used to decode every record in the file — removed and surviving alike — to
-            // learn its LSN, and did so holding the append lock and the fsync lock, so every
-            // snapshot froze the engine for as long as it took to rewrite the whole retained log.
-            // The index puts the first survivor within a stride; the survivors need no decoding
-            // to be copied; and appends that land during the copy are picked up in phase three.
-            var tempPath = FilePath + ".compact";
-            var frame = new byte[FrameSize];
-            var reader = new FileStream(FilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            var compact = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None);
-            long firstSurviving;
+            // Never past what the storage holds: a record removed here before it was shipped would
+            // be in neither copy.
+            CompactThrough(Math.Min(upToLsn, FsyncedLsn));
             try
             {
-                firstSurviving = Math.Min(Locate(reader, upToLsn + 1, frame), copiedThrough);
-
-                Span<byte> header = stackalloc byte[HeaderSize];
-                BinaryPrimitives.WriteUInt32LittleEndian(header, Magic);
-                BinaryPrimitives.WriteUInt16LittleEndian(header[4..], FileFormatVersion);
-                BinaryPrimitives.WriteUInt16LittleEndian(header[6..], 0);
-                compact.Write(header);
-                CopyRange(reader, firstSurviving, copiedThrough, compact);
+                _shipper.Truncate(BaseLsn);
             }
-            catch
+            catch (Exception failure) when (failure is IOException or InvalidOperationException)
             {
-                reader.Dispose();
-                compact.Dispose();
-                File.Delete(tempPath);
-                throw;
+                // The storage keeps more than it needs; the next truncation drops it.
+                LogMessages.ShippedTruncationFailed(_logger, FilePath, BaseLsn, failure);
             }
+        }
+    }
 
-            BetweenCompactionPhases?.Invoke();
+    /// <summary>The local half of <see cref="TruncateBefore"/>. Call under <c>_truncateLock</c>.</summary>
+    private void CompactThrough(ulong upToLsn)
+    {
+        // Sealed segments go whole: below the cut they never change, so there is nothing to
+        // copy, only files to forget. A truncation that ends inside them moves the base and
+        // stops; the live segment is rewritten only when the truncation reaches into it.
+        if (!DropSealedSegments(ref upToLsn))
+            return;
 
-            // Phase three, under both locks: the tail appended meanwhile, the fsync, the swap.
-            // Only this part stalls an append, and it is proportional to what arrived during the
-            // copy, not to the log.
-            ulong head;
-            long newLength;
-            SwapOutcome outcome;
-            lock (_fsyncLock)
+        // Phase one, under the append lock only long enough to read the decision's inputs:
+        // what to remove, and how much of the file is already there to be copied.
+        long copiedThrough;
+        ulong baseAtStart;
+        lock (_lock)
+        {
+            if (_disposed || _failure is not null)
+                return;
+            upToLsn = Math.Min(upToLsn, _headLsn);
+            if (upToLsn <= _baseLsn)
+                return;
+            _stream.Flush();
+            copiedThrough = _stream.Length;
+            baseAtStart = _baseLsn;
+        }
+
+        // Phase two, with no lock held: find where the survivors begin and copy them as bytes.
+        // This used to decode every record in the file — removed and surviving alike — to
+        // learn its LSN, and did so holding the append lock and the fsync lock, so every
+        // snapshot froze the engine for as long as it took to rewrite the whole retained log.
+        // The index puts the first survivor within a stride; the survivors need no decoding
+        // to be copied; and appends that land during the copy are picked up in phase three.
+        var tempPath = FilePath + ".compact";
+        var frame = new byte[FrameSize];
+        var reader = new FileStream(FilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        var compact = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None);
+        long firstSurviving;
+        try
+        {
+            firstSurviving = Math.Min(Locate(reader, upToLsn + 1, frame), copiedThrough);
+
+            Span<byte> header = stackalloc byte[HeaderSize];
+            BinaryPrimitives.WriteUInt32LittleEndian(header, Magic);
+            BinaryPrimitives.WriteUInt16LittleEndian(header[4..], FileFormatVersion);
+            BinaryPrimitives.WriteUInt16LittleEndian(header[6..], 0);
+            compact.Write(header);
+            CopyRange(reader, firstSurviving, copiedThrough, compact);
+        }
+        catch
+        {
+            reader.Dispose();
+            compact.Dispose();
+            File.Delete(tempPath);
+            throw;
+        }
+
+        BetweenCompactionPhases?.Invoke();
+
+        // Phase three, under both locks: the tail appended meanwhile, the fsync, the swap.
+        // Only this part stalls an append, and it is proportional to what arrived during the
+        // copy, not to the log.
+        ulong head;
+        long newLength;
+        SwapOutcome outcome;
+        lock (_fsyncLock)
+        {
+            lock (_lock)
             {
-                lock (_lock)
+                // A poisoned log rolled its file back to the durable length, possibly below
+                // what was copied; a concurrent base change means another truncation won the
+                // race. Either way this compaction describes a file that no longer exists.
+                if (_disposed || _failure is not null || _baseLsn != baseAtStart || _stream.Length < copiedThrough)
                 {
-                    // A poisoned log rolled its file back to the durable length, possibly below
-                    // what was copied; a concurrent base change means another truncation won the
-                    // race. Either way this compaction describes a file that no longer exists.
-                    if (_disposed || _failure is not null || _baseLsn != baseAtStart || _stream.Length < copiedThrough)
-                    {
-                        reader.Dispose();
-                        compact.Dispose();
-                        File.Delete(tempPath);
-                        return;
-                    }
+                    reader.Dispose();
+                    compact.Dispose();
+                    File.Delete(tempPath);
+                    return;
+                }
 
-                    _stream.Flush();
-                    try
-                    {
-                        CopyRange(reader, copiedThrough, _stream.Length, compact);
-                        compact.Flush(flushToDisk: true);
-                    }
-                    finally
-                    {
-                        reader.Dispose();
-                        compact.Dispose();
-                    }
+                _stream.Flush();
+                try
+                {
+                    CopyRange(reader, copiedThrough, _stream.Length, compact);
+                    compact.Flush(flushToDisk: true);
+                }
+                finally
+                {
+                    reader.Dispose();
+                    compact.Dispose();
+                }
 
-                    WriteBaseLsn(upToLsn);
-                    outcome = SwapInCompactedFile(tempPath, upToLsn, firstSurviving);
-                    head = _headLsn;
-                    newLength = outcome == SwapOutcome.Swapped ? _stream.Length : 0;
+                WriteBaseLsn(upToLsn);
+                outcome = SwapInCompactedFile(tempPath, upToLsn, firstSurviving);
+                head = _headLsn;
+                newLength = outcome == SwapOutcome.Swapped ? _stream.Length : 0;
+
+                // A shipped log's rewrite makes nothing durable; it only moves the bytes
+                // still to be shipped. Under _fsyncLock, so no ship reads the old offset.
+                if (_shipper is not null && outcome == SwapOutcome.Swapped)
+                {
+                    lock (_flushGate)
+                    {
+                        _durableLength -= firstSurviving - HeaderSize;
+                    }
                 }
             }
+        }
 
-            if (outcome == SwapOutcome.Swapped)
-            {
+        if (outcome == SwapOutcome.Swapped)
+        {
+            if (_shipper is null)
                 AdvanceDurable(head, newLength);
-            }
-            else if (outcome == SwapOutcome.Poisoned)
+        }
+        else if (outcome == SwapOutcome.Poisoned)
+        {
+            // Parked durability waiters wake to find the log failed, as after a failed fsync.
+            lock (_flushGate)
             {
-                // Parked durability waiters wake to find the log failed, as after a failed fsync.
-                lock (_flushGate)
-                {
-                    Monitor.PulseAll(_flushGate);
-                }
+                Monitor.PulseAll(_flushGate);
             }
         }
     }
@@ -1758,6 +2005,12 @@ public sealed class FileCommitLog : ICommitLog
 
     private void FlushInterval()
     {
+        if (_shipper is not null)
+        {
+            ShipInterval();
+            return;
+        }
+
         ulong head;
         long length;
         double elapsed;
@@ -1791,8 +2044,49 @@ public sealed class FileCommitLog : ICommitLog
         AdvanceDurable(head, length);
     }
 
+    /// <summary>The interval tick for a shipped log: whatever built up goes in one shipment.</summary>
+    private void ShipInterval()
+    {
+        ulong head;
+        lock (_lock)
+        {
+            if (_flushTimer is null || _disposed || _failure is not null || _options.FsyncPolicy != FsyncPolicy.Interval)
+                return;
+            head = _headLsn;
+        }
+
+        lock (_flushGate)
+        {
+            // A commit already waiting for its shipment covers this tick too.
+            if (_flusherActive || head <= _durableLsn)
+                return;
+            _flusherActive = true;
+        }
+
+        ShipBatch();
+    }
+
     private static class LogMessages
     {
+        private static readonly Action<ILogger, string, Exception?> ShipFailedMessage =
+            LoggerMessage.Define<string>(
+                LogLevel.Critical,
+                new EventId(1018, "ShardLogShipFailed"),
+                "Commit log '{Path}': the shard storage did not accept appended records, so their outcome is unknown and the log " +
+                "rejects further appends. Another owner took the shard, or the storage did not answer within the deadline.");
+
+        public static void ShipFailed(ILogger logger, string path, Exception failure) =>
+            ShipFailedMessage(logger, path, failure);
+
+        private static readonly Action<ILogger, string, ulong, Exception?> ShippedTruncationFailedMessage =
+            LoggerMessage.Define<string, ulong>(
+                LogLevel.Warning,
+                new EventId(1019, "ShardStorageTruncationFailed"),
+                "Commit log '{Path}': the shard storage could not drop records through LSN {Lsn}; it keeps them until a later truncation.");
+
+        public static void ShippedTruncationFailed(ILogger logger, string path, ulong lsn, Exception failure) =>
+            ShippedTruncationFailedMessage(logger, path, lsn, failure);
+
         private static readonly Action<ILogger, string, long, string, ulong, Exception?> TornRecordTruncatedMessage =
             LoggerMessage.Define<string, long, string, ulong>(
                 LogLevel.Warning,

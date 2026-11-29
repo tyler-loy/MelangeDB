@@ -201,8 +201,9 @@ internal sealed partial class BorderPublisher : ICommitObserver, IDisposable
 
         // Durable, not head: ReadFrom serves nothing beyond the durability watermark, so judging
         // availability by the head would report more-to-do through a gap the scan cannot reach yet
-        // and drain-until-done would spin through it.
-        var head = _engine.Log.DurableLsn;
+        // and drain-until-done would spin through it. The egress LSN: neighbours keep these rows,
+        // so a shard on shard storage publishes only what that storage holds.
+        var head = _engine.EgressLsn;
         if (cursor >= head)
             return false;
 
@@ -212,6 +213,9 @@ internal sealed partial class BorderPublisher : ICommitObserver, IDisposable
         var records = 0;
         foreach (var record in _engine.Log.ReadFrom(cursor + 1))
         {
+            // Under Interval a shipped log reads past what is stored.
+            if (_engine.IsLogShipped && record.Lsn > head)
+                break;
             scanned = record.Lsn;
 
             // An observer whose border cursor lagged across an additive schema migration must
@@ -328,6 +332,9 @@ internal sealed partial class BorderPublisher : ICommitObserver, IDisposable
                 tables.Add(new ReplicaTableSnapshot(table.Id.Value, [.. slice]));
             }
         });
+
+        // Rows the observer will keep: stored first, where the storage is not this directory.
+        _engine.ShipThrough(resetLsn);
 
         // In parts, each acked before the next: the observer applies nothing until the last.
         var epoch = _engine.Log.EpochId.ToString();

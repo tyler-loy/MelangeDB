@@ -1,0 +1,109 @@
+using System.Globalization;
+
+namespace MelangeDB.Core;
+
+/// <summary>
+/// The default shard storage: a directory per shard under <c>Cluster:ShardDataPath</c>, on a
+/// filesystem every shard node reaches. <b>Unstable before 1.0.</b>
+/// <para>
+/// The directory is the system of record, so there is nothing to publish, save or ship: the owner's
+/// own file writes and fsyncs are the storage. The fence is the commit log's term segments
+/// (road-to-0.4 phase 30), applied when the log opens.
+/// </para>
+/// </summary>
+public sealed class FileSystemShardStorage : IShardStorage
+{
+    private const string DirectoryPrefix = "shard-";
+    private readonly string _root;
+
+    /// <param name="shardDataPath"><c>Cluster:ShardDataPath</c>.</param>
+    public FileSystemShardStorage(string shardDataPath)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(shardDataPath);
+        _root = shardDataPath;
+    }
+
+    public IShardStore Open(ShardStoreRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var directory = ShardDirectory(request.Shard);
+        Directory.CreateDirectory(directory);
+        return new Store(directory);
+    }
+
+    public IReadOnlyList<ulong> ListShards()
+    {
+        if (!Directory.Exists(_root))
+            return [];
+        var shards = new List<ulong>();
+        foreach (var directory in Directory.EnumerateDirectories(_root, DirectoryPrefix + "*"))
+        {
+            var name = Path.GetFileName(directory);
+            if (ulong.TryParse(name.AsSpan(DirectoryPrefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out var shard))
+                shards.Add(shard);
+        }
+
+        shards.Sort();
+        return shards;
+    }
+
+    public void Delete(ulong shard)
+    {
+        var directory = ShardDirectory(shard);
+        if (!Directory.Exists(directory))
+            return;
+
+        // The originator record first: a delete interrupted after it leaves a directory that can
+        // never hand the retired originator back to the hub as a record (#335).
+        var record = Path.Combine(directory, "log", OriginatorRecord.FileName);
+        if (File.Exists(record))
+            File.Delete(record);
+        Directory.Delete(directory, recursive: true);
+    }
+
+    private string ShardDirectory(ulong shard) => Path.Combine(_root, $"{DirectoryPrefix}{shard}");
+
+    /// <summary>Nothing to add to the owner's own file I/O.</summary>
+    private sealed class Store(string directory) : IShardStore
+    {
+        public string Directory => directory;
+
+        public IShardLogShipper? LogShipper => null;
+
+        public void PublishFile(string relativePath)
+        {
+        }
+
+        public void SaveFile(string relativePath, ulong requiredLsn)
+        {
+        }
+
+        public byte[]? ReadStoredFile(string relativePath)
+        {
+            try
+            {
+                return File.ReadAllBytes(Path.Combine(directory, relativePath));
+            }
+            catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+            {
+                return null;
+            }
+        }
+
+        public void AppendToFile(string relativePath, ReadOnlyMemory<byte> appended)
+        {
+        }
+
+        public void PublishSnapshot(ulong lsn)
+        {
+        }
+
+        public void Flush()
+        {
+        }
+
+        public void Dispose()
+        {
+        }
+    }
+}

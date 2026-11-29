@@ -963,6 +963,7 @@ internal sealed partial class ShardNodeRuntime : IDisposable
     private void OpenShard(ShardKey shard)
     {
         ShardRuntime? runtime = null;
+        IShardStore? unowned = null;
         try
         {
             ShardAssignment assignment;
@@ -974,17 +975,26 @@ internal sealed partial class ShardNodeRuntime : IDisposable
 
             BeforeOpen?.Invoke(shard);
             var started = _time.GetTimestamp();
-            var directory = Path.Combine(Cluster.ShardDataPath, $"shard-{shard.Value}");
-            Directory.CreateDirectory(directory);
+
+            // The storage fences previous owners and hands over the shard's directory.
+            var store = ShardStorage.Open(new ShardStoreRequest
+            {
+                Shard = shard.Value,
+                Term = assignment.FencingToken,
+                Options = _options.CurrentValue,
+                LoggerFactory = _loggerFactory,
+            });
+            unowned = store;
 
             // Before the engine opens: a shard mints only under the originator its own directory
             // records, never one the hub re-minted after forgetting it (#335).
             ShardOriginators.Claim(Cluster.ShardDataPath, shard, assignment.Originator);
+            unowned = null; // The engine takes the store, and disposes it if it fails to open.
             runtime = new ShardRuntime(
                 shard,
                 assignment.FencingToken,
                 assignment.Originator,
-                directory,
+                store,
                 Path.Combine(LocalScratch, $"shard-{shard.Value}"),
                 NodeName,
                 _services.GetRequiredService<SchemaRegistry>(),
@@ -1049,12 +1059,16 @@ internal sealed partial class ShardNodeRuntime : IDisposable
         finally
         {
             runtime?.Dispose();
+            unowned?.Dispose();
             lock (_shardsLock)
             {
                 _opening.Remove(shard);
             }
         }
     }
+
+    /// <summary>Where this node's shards live: <c>Cluster:ShardDataPath</c> on a filesystem.</summary>
+    private IShardStorage ShardStorage => new FileSystemShardStorage(Cluster.ShardDataPath);
 
     /// <summary>
     /// Brings an opened, not yet published shard's Replicated tables up to the hub's head before
@@ -1099,7 +1113,7 @@ internal sealed partial class ShardNodeRuntime : IDisposable
             // since the last one that carried a Replicated op.
             var next = Math.Max(applied, reply.ScannedTo);
             if (next > cursor)
-                WriteReplicaCursor(runtime.Directory, next);
+                WriteReplicaCursor(runtime, next);
             if (next >= target)
                 break;
             if (next == cursor)
@@ -1528,8 +1542,12 @@ internal sealed partial class ShardNodeRuntime : IDisposable
         return 0;
     }
 
-    private static void WriteReplicaCursor(string shardDirectory, ulong lsn) =>
-        File.WriteAllText(Path.Combine(shardDirectory, "replica.cursor"), lsn.ToString(System.Globalization.CultureInfo.InvariantCulture));
+    private static void WriteReplicaCursor(ShardRuntime runtime, ulong lsn)
+    {
+        var path = Path.Combine(runtime.Directory, "replica.cursor");
+        File.WriteAllText(path, lsn.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        runtime.Engine.NotifyFileSaved(path);
+    }
 
     private Task<object?> HandleAsync(NodeLink link, string type, LinkBody? body, TaskCompletionSource<string> challenge)
     {
@@ -1798,7 +1816,7 @@ internal sealed partial class ShardNodeRuntime : IDisposable
                 continue;
             var applied = ApplyReplicaRecords(runtime, cursor, batch.Lsns, batch.Records);
             if (applied > cursor)
-                WriteReplicaCursor(runtime.Directory, applied);
+                WriteReplicaCursor(runtime, applied);
         }
     }
 
@@ -1872,7 +1890,7 @@ internal sealed partial class ShardNodeRuntime : IDisposable
         }
 
         runtime.Engine.ApplyInternal(ClusterRecordNames.Replica, ReplicaCaller, ops, reconcile: true);
-        WriteReplicaCursor(runtime.Directory, reset.Lsn);
+        WriteReplicaCursor(runtime, reset.Lsn);
     }
 
     private static readonly Identity ReplicaCaller = Identity.Hash("melange/replica");
