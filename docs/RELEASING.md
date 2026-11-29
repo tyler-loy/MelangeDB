@@ -4,14 +4,18 @@ How MelangeDB packages are versioned, where they are published, and how a consum
 
 ## What ships
 
-Every library under `src/` is a NuGet package, fourteen of them:
+Every library under `src/` is a NuGet package, fifteen of them:
 
 `MelangeDB.Abstractions`, `MelangeDB.Core`, `MelangeDB.Protocol`, `MelangeDB.Client`,
 `MelangeDB.Server`, `MelangeDB.CodeGen`, `MelangeDB.Storage.Paged`, `MelangeDB.Storage.Postgres`,
-`MelangeDB.Cluster`, `MelangeDB.OpenTelemetry`, `MelangeDB.Aspire.Hosting`, `MelangeDB.Cli`,
-`MelangeDB.Mcp`, `MelangeDB.Testing`.
+`MelangeDB.Storage.AzureBlob`, `MelangeDB.Cluster`, `MelangeDB.OpenTelemetry`,
+`MelangeDB.Aspire.Hosting`, `MelangeDB.Cli`, `MelangeDB.Mcp`, `MelangeDB.Testing`.
 
-At 0.6 only, a fifteenth project packs beside them: **`MelangeDB.Storage.Faster`**, the paged
+**`MelangeDB.Storage.AzureBlob` is beta in 0.6** (road-to-0.6 phase 39): cluster shard storage on
+Azure Blob, with its `IShardStorage` interface documented as unstable before 1.0. It is the only
+package that brings the Azure SDK.
+
+At 0.6 only, a sixteenth project packs beside them: **`MelangeDB.Storage.Faster`**, the paged
 store's package id before 0.6, as a forwarder. It is not a library. It carries no assembly (only an
 empty `lib/net10.0/_._`) and one dependency, on `MelangeDB.Storage.Paged` at the same version, so a
 consumer who bumps the old reference's version still restores the paged store. 0.6.x releases ship
@@ -61,7 +65,7 @@ Simple and boring, on purpose:
   [Consuming prereleases](#consuming-prereleases) — restoring from that feed needs
   authentication even though the repository is public.
 
-All fourteen packages always publish together at the same version, and so does
+All fifteen packages always publish together at the same version, and so does
 `@melangedb/client` on npm. There is no per-package versioning: a MelangeDB version is one coherent
 set, so a C#-only release still bumps the npm package, as the owner decided for phase 23.
 `clients/typescript/package.json` carries the version beside `VersionPrefix`, and CI's
@@ -357,7 +361,7 @@ dependency steady:
 <PackageReference Include="MelangeDB.Core" Version="0.1.1-ci.42" />
 ```
 
-All fourteen packages are pushed together at the same `-ci.N`, so pin them to one number. Prereleases
+All fifteen packages are pushed together at the same `-ci.N`, so pin them to one number. Prereleases
 are **not** a supported surface: they are whatever `main` was at that commit, they can be deleted,
 and the API may change between two consecutive ones. Use them to try a fix before a release exists,
 not to run anything you care about.

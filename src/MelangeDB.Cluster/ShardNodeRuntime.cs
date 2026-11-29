@@ -266,7 +266,12 @@ internal sealed partial class ShardNodeRuntime : IDisposable
             promoting = [.. _assigned.Keys.Where(shard => !_shards.ContainsKey(shard))];
         }
 
-        var wanted = replicas.Where(r => !owned.Contains(new ShardKey(r.Shard))).ToDictionary(static r => r.Shard);
+        // A follower tails a shard directory the owner writes. With storage elsewhere there is none
+        // on this node, only a stale working copy from when it owned the shard, which must never
+        // be followed (road-to-0.6 phase 39 step 3 follows the storage instead).
+        var wanted = _shardStorage is { Kind: ShardStorageKind.FileSystem }
+            ? replicas.Where(r => !owned.Contains(new ShardKey(r.Shard))).ToDictionary(static r => r.Shard)
+            : [];
         List<LogFollower> stopped = [];
         lock (_followersLock)
         {
@@ -447,6 +452,8 @@ internal sealed partial class ShardNodeRuntime : IDisposable
             throw new InvalidOperationException("Cluster:Role is Shard but Cluster:NodeName is empty.");
         if (string.IsNullOrEmpty(cluster.HubAddress))
             throw new InvalidOperationException("Cluster:Role is Shard but Cluster:HubAddress is empty.");
+
+        _shardStorage = ResolveShardStorage(cluster);
 
         // The node-local DI engine holds only Local tables; everything else has a home elsewhere.
         var engine = _services.GetRequiredService<MelangeEngine>();
@@ -1067,8 +1074,41 @@ internal sealed partial class ShardNodeRuntime : IDisposable
         }
     }
 
-    /// <summary>Where this node's shards live: <c>Cluster:ShardDataPath</c> on a filesystem.</summary>
-    private IShardStorage ShardStorage => new FileSystemShardStorage(Cluster.ShardDataPath);
+    /// <summary>Where this node's shards live, per <c>Cluster:ShardStorage</c>; set by <see cref="Start"/>.</summary>
+    private IShardStorage ShardStorage => _shardStorage ?? throw new InvalidOperationException("The node has not started.");
+
+    private IShardStorage? _shardStorage;
+
+    /// <summary>
+    /// <c>Cluster:ShardStorage</c>: the filesystem is built in; anything else is selected by its
+    /// package's registration, and asking for one that is not registered fails here rather than
+    /// running on the filesystem.
+    /// </summary>
+    private IShardStorage ResolveShardStorage(ClusterOptions cluster)
+    {
+        if (cluster.ShardStorage == ShardStorageKind.FileSystem)
+            return new FileSystemShardStorage(cluster.ShardDataPath);
+
+        var log = _options.CurrentValue.CommitLog;
+        if (log.FsyncPolicy == FsyncPolicy.OsBuffered || !log.GroupCommit)
+        {
+            throw new InvalidOperationException(
+                $"Cluster:ShardStorage is {cluster.ShardStorage}, which needs CommitLog:FsyncPolicy OnCommit or Interval " +
+                $"and CommitLog:GroupCommit true; they are {log.FsyncPolicy} and {log.GroupCommit}.");
+        }
+
+        var storage = _services.GetServices<IShardStorage>().FirstOrDefault(s => s.Kind == cluster.ShardStorage)
+            ?? throw new InvalidOperationException(
+                $"Cluster:ShardStorage is {cluster.ShardStorage} but no shard storage for it is registered. Reference " +
+                "the storage package (MelangeDB.Storage.AzureBlob) and register it on the builder " +
+                "(UseAzureBlobShardStorage()), or set Cluster:ShardStorage to FileSystem.");
+        LogShardStorageBeta(_logger, NodeName, cluster.ShardStorage);
+        return storage;
+    }
+
+    [LoggerMessage(EventId = 1776, EventName = "ShardStorageBeta", Level = LogLevel.Warning,
+        Message = "Node '{NodeName}' keeps its shards in Cluster:ShardStorage = {ShardStorage}, which is a beta feature in this release.")]
+    private static partial void LogShardStorageBeta(ILogger logger, string nodeName, ShardStorageKind shardStorage);
 
     /// <summary>
     /// Brings an opened, not yet published shard's Replicated tables up to the hub's head before
@@ -1291,6 +1331,14 @@ internal sealed partial class ShardNodeRuntime : IDisposable
     /// </summary>
     internal ShardReapReply ReapShard(ShardReap reap)
     {
+        // Deleting the local working copy would leave the shard in the storage to come back
+        // (road-to-0.6 phase 39 step 3 deletes it there).
+        if (ShardStorage.Kind != ShardStorageKind.FileSystem)
+        {
+            return new ShardReapReply(
+                false, $"Reaping is not supported with Cluster:ShardStorage = {ShardStorage.Kind} yet; the shard stays.");
+        }
+
         var shard = new ShardKey(reap.Shard);
 
         // A repeat of a reap this node already sealed and closed is answered, not redone: the hub

@@ -10,6 +10,49 @@ public enum ReplicaResidency
     Paged,
 }
 
+/// <summary>Where a cluster's shards live (<c>Cluster:ShardStorage</c>), the same on every node.</summary>
+public enum ShardStorageKind
+{
+    /// <summary>The default: <c>Cluster:ShardDataPath</c> on a filesystem every shard node reaches.</summary>
+    FileSystem,
+
+    /// <summary>
+    /// Beta. Azure Blob Storage, from the <c>MelangeDB.Storage.AzureBlob</c> package
+    /// (<c>UseAzureBlobShardStorage()</c>); <c>Cluster:ShardDataPath</c> is then a node-local working
+    /// directory that must not be shared.
+    /// </summary>
+    AzureBlob,
+}
+
+/// <summary>
+/// The Azure Blob shard storage's settings (<c>Cluster:AzureBlob:*</c>), read when
+/// <see cref="ClusterOptions.ShardStorage"/> is <see cref="ShardStorageKind.AzureBlob"/>.
+/// </summary>
+public sealed class AzureBlobShardStorageOptions
+{
+    /// <summary>
+    /// The storage account's blob endpoint, such as <c>https://{account}.blob.core.windows.net</c>,
+    /// authenticated with <c>DefaultAzureCredential</c> (a managed identity in Azure). Set this or
+    /// <see cref="ConnectionString"/>, not both.
+    /// </summary>
+    public string ServiceUri { get; set; } = "";
+
+    /// <summary>A connection string instead of <see cref="ServiceUri"/>, for the emulator or where identity isn't available. A secret.</summary>
+    public string ConnectionString { get; set; } = "";
+
+    /// <summary>The blob container, created if missing.</summary>
+    public string Container { get; set; } = "melange-shards";
+
+    /// <summary>A name prefix inside the container, so several clusters can share one. Empty for none.</summary>
+    public string Prefix { get; set; } = "";
+
+    /// <summary>
+    /// Under <c>CommitLog:FsyncPolicy = OnCommit</c>, the shortest time between the start of two
+    /// appends on one shard: it bounds the request bill, and adds up to this long to a commit.
+    /// </summary>
+    public int MinAppendIntervalMs { get; set; } = 50;
+}
+
 /// <summary>The role a node plays in a cluster (<c>Cluster:Role</c>).</summary>
 public enum ClusterRole
 {
@@ -167,11 +210,19 @@ public sealed class ClusterOptions
 
     /// <summary>
     /// Shard only: the directory per-shard engines root their commit logs and hot stores under;
-    /// shard <c>k</c> lives in <c>{ShardDataPath}/shard-k</c>. On reassignment the new owner
-    /// opens the same directory, so it must be storage reachable from every shard node (phase 09
-    /// assumes shared or re-attachable volumes; log shipping is a later phase).
+    /// shard <c>k</c> lives in <c>{ShardDataPath}/shard-k</c>. With <see cref="ShardStorage"/> =
+    /// <see cref="ShardStorageKind.FileSystem"/> the new owner of a reassigned shard opens the same
+    /// directory, so it must be storage reachable from every shard node (phase 09 assumes shared or
+    /// re-attachable volumes). With any other storage it is this node's working copy, which must
+    /// <b>not</b> be shared.
     /// </summary>
     public string ShardDataPath { get; set; } = "./data/shards";
+
+    /// <summary>Where shards are stored; see <see cref="ShardStorageKind"/>. The same on every node.</summary>
+    public ShardStorageKind ShardStorage { get; set; } = ShardStorageKind.FileSystem;
+
+    /// <summary>The Azure Blob shard storage's settings (<c>Cluster:AzureBlob:*</c>).</summary>
+    public AzureBlobShardStorageOptions AzureBlob { get; set; } = new();
 
     /// <summary>
     /// Warm replicas per shard (road-to-0.4 phase 30): a second node keeps each shard's hot store

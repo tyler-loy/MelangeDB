@@ -1,0 +1,373 @@
+using System.Diagnostics;
+using System.Globalization;
+using Azure;
+using Azure.Identity;
+using Azure.Storage.Blobs;
+using Azure.Storage.Blobs.Models;
+using MelangeDB.Core;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace MelangeDB.Storage.AzureBlob;
+
+/// <summary>
+/// Beta. Cluster shard storage on Azure Blob Storage (<c>Cluster:ShardStorage = AzureBlob</c>,
+/// road-to-0.6 phase 39). The storage account is each shard's system of record; the node's
+/// <c>Cluster:ShardDataPath</c> holds a working copy, materialized again on every open.
+/// <para>
+/// <b>The fence.</b> Opening a shard under a term seals every log segment the manifest names, after
+/// which the service refuses a former owner's appends and the length it read is final; then it
+/// replaces the manifest conditionally, after which the former owner cannot change it either. Every
+/// append the former owner was told had succeeded happened before the seal, so the new owner reads
+/// it. Every blob is created with <c>If-None-Match: *</c>, because creating over a sealed blob would
+/// empty and unseal it.
+/// </para>
+/// <para>The <see cref="IShardStorage"/> interface is unstable before 1.0.</para>
+/// </summary>
+public sealed partial class AzureBlobShardStorage : IShardStorage
+{
+    /// <summary>Marks a directory as this driver's working copy, the only kind it will empty.</summary>
+    internal const string WorkingCopyMarker = "melange.workingcopy";
+
+    private const string ManifestName = "manifest.json";
+    private readonly ShardBlobs _blobs;
+    private readonly string _prefix;
+    private readonly TimeSpan _minAppendInterval;
+    private readonly ILoggerFactory _loggers;
+    private readonly ILogger _logger;
+    private volatile bool _containerReady;
+
+    /// <param name="cluster">The node's cluster options: <c>Cluster:AzureBlob:*</c> and <c>Cluster:FailureTimeoutMs</c>, the deadline past which a write fails.</param>
+    /// <param name="loggerFactory">The host's logger factory, if any.</param>
+    /// <param name="configureClient">Adjusts the Azure SDK's client options, such as its transport. The driver does its own retrying, so the SDK's is off unless this turns it on.</param>
+    /// <exception cref="InvalidOperationException">The settings name no account, or two.</exception>
+    public AzureBlobShardStorage(ClusterOptions cluster, ILoggerFactory? loggerFactory = null, Action<BlobClientOptions>? configureClient = null)
+    {
+        ArgumentNullException.ThrowIfNull(cluster);
+        var settings = cluster.AzureBlob;
+        var hasUri = !string.IsNullOrWhiteSpace(settings.ServiceUri);
+        if (hasUri == !string.IsNullOrWhiteSpace(settings.ConnectionString))
+        {
+            throw new InvalidOperationException(
+                "Cluster:ShardStorage is AzureBlob: set exactly one of Cluster:AzureBlob:ServiceUri (the account, with " +
+                "DefaultAzureCredential) and Cluster:AzureBlob:ConnectionString.");
+        }
+
+        if (string.IsNullOrWhiteSpace(settings.Container))
+            throw new InvalidOperationException("Cluster:AzureBlob:Container is empty.");
+        if (settings.MinAppendIntervalMs < 0)
+            throw new InvalidOperationException("Cluster:AzureBlob:MinAppendIntervalMs is negative.");
+
+        var options = new BlobClientOptions();
+        options.Retry.MaxRetries = 0;
+        configureClient?.Invoke(options);
+        var service = hasUri
+            ? new BlobServiceClient(new Uri(settings.ServiceUri), new DefaultAzureCredential(), options)
+            : new BlobServiceClient(settings.ConnectionString, options);
+
+        _loggers = loggerFactory ?? NullLoggerFactory.Instance;
+        _logger = _loggers.CreateLogger<AzureBlobShardStorage>();
+        _blobs = new ShardBlobs(
+            service.GetBlobContainerClient(settings.Container),
+            TimeSpan.FromMilliseconds(Math.Max(1, cluster.FailureTimeoutMs)),
+            _logger);
+        var prefix = settings.Prefix.Trim('/');
+        _prefix = prefix.Length == 0 ? "" : prefix + "/";
+        _minAppendInterval = TimeSpan.FromMilliseconds(settings.MinAppendIntervalMs);
+    }
+
+    public ShardStorageKind Kind => ShardStorageKind.AzureBlob;
+
+    internal AzureBlobTuning Tuning { get; } = new();
+
+    /// <summary>Test hook: runs after each step of a takeover, named.</summary>
+    internal Action<string>? TakeoverStep { get; set; }
+
+    internal BlobContainerClient Container => _blobs.Container;
+
+    internal string ShardRoot(ulong shard) => $"{_prefix}shard-{shard.ToString(CultureInfo.InvariantCulture)}/";
+
+    public IShardStore Open(ShardStoreRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var log = request.Options.CommitLog;
+        if (log.FsyncPolicy == FsyncPolicy.OsBuffered || !log.GroupCommit)
+        {
+            // Before anything is fenced: the log would refuse after the shard was taken.
+            throw new InvalidOperationException(
+                "Cluster:ShardStorage = AzureBlob needs CommitLog:FsyncPolicy OnCommit or Interval and CommitLog:GroupCommit true.");
+        }
+
+        EnsureContainer();
+        var started = Stopwatch.GetTimestamp();
+        var directory = Path.Combine(request.Options.Cluster.ShardDataPath, $"shard-{request.Shard}");
+        for (var attempt = 1; attempt <= 100; attempt++)
+        {
+            // Each attempt is an incarnation of its own, so what an abandoned one wrote is never in
+            // the way of the next.
+            if (TryTakeOver(request, directory, Guid.NewGuid().ToString("N")) is { } opened)
+            {
+                LogOpened(
+                    _logger, request.Shard, request.Term, opened.HeadLsn, opened.Manifest.Segments.Count,
+                    Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+                return new AzureBlobShardStore(opened);
+            }
+        }
+
+        throw new ShardStorageUnavailableException(
+            $"Shard {request.Shard} could not be taken under term {request.Term}: it kept changing while it was read.");
+    }
+
+    /// <summary>
+    /// One attempt to take the shard; null when something changed under it, to be tried again from
+    /// the manifest. The order is the fence: read the manifest, seal what it names, read what is
+    /// sealed, and replace the manifest only if it is still the one read.
+    /// </summary>
+    private AzureBlobShardStore.Opened? TryTakeOver(ShardStoreRequest request, string directory, string owner)
+    {
+        var root = ShardRoot(request.Shard);
+        var manifestName = root + ManifestName;
+        var read = _blobs.TryRead(manifestName);
+        var current = read is { } found
+            ? ShardManifest.Parse(found.Content, manifestName)
+            : new ShardManifest { Term = request.Term, Owner = "" };
+        ETag? etag = read?.ETag;
+        if (current.Term > request.Term)
+        {
+            throw new StaleTermException(
+                $"Shard {request.Shard} in Azure Blob storage is at ownership term {current.Term}, and this owner holds term " +
+                $"{request.Term}: another node has owned the shard since.",
+                current.Term,
+                request.Term);
+        }
+
+        TakeoverStep?.Invoke("read");
+
+        // From here no append to anything listed is accepted, and each length is final.
+        foreach (var segment in current.Segments)
+        {
+            if (!segment.Sealed && !_blobs.TrySeal(segment.Name))
+                return null;
+        }
+
+        foreach (var appended in current.Appended)
+            _blobs.TrySeal(appended.Name);
+        TakeoverStep?.Invoke("sealed");
+
+        PrepareWorkingCopy(directory);
+        var logDirectory = Path.Combine(directory, "log");
+        Directory.CreateDirectory(logDirectory);
+        foreach (var (file, content) in current.Files)
+            WriteLocal(directory, file, Convert.FromBase64String(content));
+        if (current.Snapshot is { } snapshot && !_blobs.TryDownload(snapshot.Name, Path.Combine(logDirectory, "melange.snapshot")))
+            return null;
+
+        var segments = new List<ShardManifest.Segment>(current.Segments.Count + 1);
+        ulong head;
+        using (var materializer = new ShardLogMaterializer(logDirectory, request.Term, current.BaseLsn))
+        {
+            var temp = Path.Combine(logDirectory, "segment.download");
+            foreach (var segment in current.Segments)
+            {
+                if (!_blobs.TryDownload(segment.Name, temp))
+                    return null;
+                ulong? last;
+                using (var stream = new FileStream(temp, FileMode.Open, FileAccess.Read))
+                    last = materializer.AddSegment(segment.Term, stream);
+                File.Delete(temp);
+
+                // An empty sealed segment will never hold anything: forget it.
+                if (last is not null)
+                    segments.Add(segment with { Sealed = true, LastLsn = last });
+            }
+
+            materializer.Complete(current.Snapshot?.Lsn ?? 0);
+            head = materializer.HeadLsn;
+        }
+
+        var files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        var previousState = current.State.Length == 0 ? [] : _blobs.List(current.State);
+        foreach (var name in previousState)
+        {
+            if (_blobs.TryRead(name) is not { } state)
+                return null;
+            files[name[current.State.Length..]] = state.Content;
+        }
+
+        foreach (var group in current.Appended.GroupBy(static a => a.File, StringComparer.Ordinal))
+        {
+            using var whole = new MemoryStream();
+            foreach (var appended in group)
+            {
+                if (_blobs.TryRead(appended.Name) is { } part)
+                    whole.Write(part.Content);
+            }
+
+            WriteLocal(directory, group.Key, whole.ToArray());
+        }
+
+        TakeoverStep?.Invoke("materialized");
+
+        // The often-written files go into a prefix of this incarnation's own before the manifest
+        // points there, so a former owner's later writes are never read.
+        var stateRoot = $"{root}state/{request.Term:D20}-{owner}/";
+        var tags = new Dictionary<string, ETag>(StringComparer.Ordinal);
+        foreach (var (file, content) in files)
+        {
+            WriteLocal(directory, file, content);
+            if (_blobs.TryWrite(stateRoot + file, content, null) is not { } tag)
+                return null;
+            tags[file] = tag;
+        }
+
+        TakeoverStep?.Invoke("state-copied");
+
+        var live = new WritableBlob(AzureBlobShardStore.SegmentName(root, request.Term, 1, owner), 1);
+        _blobs.CreateOwnAppendBlob(live.Name);
+        TakeoverStep?.Invoke("segment-created");
+
+        var next = current with
+        {
+            Term = request.Term,
+            Owner = owner,
+            Segments = [.. segments, new(live.Name, request.Term, Sealed: false, LastLsn: null)],
+            State = stateRoot,
+        };
+        if (_blobs.TryWrite(manifestName, next.Serialize(), etag) is not { } written)
+        {
+            // Someone changed the manifest since it was read: read it again, and seal what it names.
+            _blobs.TryDelete(live.Name);
+            foreach (var file in tags.Keys)
+                _blobs.TryDelete(stateRoot + file);
+            return null;
+        }
+
+        TakeoverStep?.Invoke("committed");
+        foreach (var name in previousState)
+            _blobs.TryDelete(name);
+        foreach (var segment in current.Segments.Where(s => next.Segments.All(kept => kept.Name != s.Name)))
+            _blobs.TryDelete(segment.Name);
+
+        return new AzureBlobShardStore.Opened(
+            _blobs,
+            root,
+            request.Shard,
+            request.Term,
+            owner,
+            directory,
+            request.Options.CommitLog,
+            _minAppendInterval,
+            Tuning,
+            _logger,
+            next,
+            written,
+            live,
+            head,
+            tags,
+            files);
+    }
+
+    public IReadOnlyList<ulong> ListShards()
+    {
+        EnsureContainer();
+        var prefixes = _blobs.RunBulk("list the shards", ct => _blobs.Container
+            .GetBlobsByHierarchy(BlobTraits.None, BlobStates.None, "/", _prefix, ct)
+            .Where(static item => item.IsPrefix)
+            .Select(static item => item.Prefix)
+            .ToList());
+        var shards = new List<ulong>();
+        foreach (var prefix in prefixes)
+        {
+            var name = prefix[_prefix.Length..].TrimEnd('/');
+            if (name.StartsWith("shard-", StringComparison.Ordinal)
+                && ulong.TryParse(name.AsSpan("shard-".Length), NumberStyles.None, CultureInfo.InvariantCulture, out var shard)
+                && _blobs.TryRead(prefix + ManifestName) is not null)
+            {
+                shards.Add(shard);
+            }
+        }
+
+        shards.Sort();
+        return shards;
+    }
+
+    public void Delete(ulong shard)
+    {
+        EnsureContainer();
+        var root = ShardRoot(shard);
+        var manifestName = root + ManifestName;
+        while (_blobs.TryRead(manifestName) is { } read)
+        {
+            // Fence first: a former owner must not append to what is about to go. The manifest,
+            // which holds the originator record (#335), goes next, and with it the shard.
+            var manifest = ShardManifest.Parse(read.Content, manifestName);
+            foreach (var segment in manifest.Segments)
+                _blobs.TrySeal(segment.Name);
+            try
+            {
+                _blobs.Run($"delete '{manifestName}'", ct => _blobs.Container.GetBlobClient(manifestName)
+                    .DeleteIfExists(conditions: new BlobRequestConditions { IfMatch = read.ETag }, cancellationToken: ct).Value);
+                break;
+            }
+            catch (RequestFailedException failed) when (ShardBlobs.IsConflict(failed))
+            {
+                // Changed meanwhile; seal what it names now.
+            }
+        }
+
+        foreach (var name in _blobs.List(root))
+            _blobs.TryDelete(name);
+    }
+
+    private void EnsureContainer()
+    {
+        if (_containerReady)
+            return;
+        _blobs.Run($"create the container '{_blobs.Container.Name}'", ct => _blobs.Container.CreateIfNotExists(cancellationToken: ct));
+        _containerReady = true;
+    }
+
+    /// <summary>
+    /// Empties the shard's local directory for materializing: nothing local is trusted. Only a
+    /// directory this driver made is emptied, so that pointing <c>Cluster:ShardDataPath</c> at a
+    /// filesystem cluster's shards refuses rather than deletes them.
+    /// </summary>
+    private static void PrepareWorkingCopy(string directory)
+    {
+        var marker = Path.Combine(directory, WorkingCopyMarker);
+        if (Directory.Exists(directory))
+        {
+            if (!File.Exists(marker) && Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories).Any())
+            {
+                throw new InvalidOperationException(
+                    $"'{directory}' holds files and is not a working copy of Azure Blob shard storage (it has no " +
+                    $"{WorkingCopyMarker}). It looks like a filesystem shard directory, and opening it would delete it. " +
+                    "Point Cluster:ShardDataPath at a node-local directory of its own.");
+            }
+
+            foreach (var child in Directory.EnumerateDirectories(directory))
+                Directory.Delete(child, recursive: true);
+            foreach (var file in Directory.EnumerateFiles(directory))
+            {
+                if (Path.GetFileName(file) != WorkingCopyMarker)
+                    File.Delete(file);
+            }
+        }
+
+        Directory.CreateDirectory(directory);
+        File.WriteAllText(marker, "Azure Blob shard storage's working copy. It is emptied and rebuilt every time the shard is opened.\n");
+    }
+
+    private static void WriteLocal(string directory, string relativePath, byte[] content)
+    {
+        var path = Path.GetFullPath(Path.Combine(directory, relativePath));
+        if (!path.StartsWith(Path.GetFullPath(directory) + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+            throw new InvalidDataException($"The shard storage names a file outside the shard: '{relativePath}'.");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllBytes(path, content);
+    }
+
+    [LoggerMessage(EventId = 1903, EventName = "ShardStorageOpened", Level = LogLevel.Information,
+        Message = "Shard {Shard} was taken from Azure Blob storage under term {Term} at LSN {Head}, {Segments} segment(s), in {Milliseconds:F0}ms.")]
+    private static partial void LogOpened(ILogger logger, ulong shard, long term, ulong head, int segments, double milliseconds);
+}

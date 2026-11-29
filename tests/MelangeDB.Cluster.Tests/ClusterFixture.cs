@@ -57,6 +57,13 @@ internal sealed class ClusterFixture : IAsyncDisposable
 
     /// <summary>Settings applied to shard nodes only, after <see cref="_extraSettings"/>: a node configured unlike its hub.</summary>
     public IReadOnlyDictionary<string, string?>? ShardNodeSettings { get; init; }
+
+    /// <summary>Settings of one shard node, by name, after <see cref="ShardNodeSettings"/>.</summary>
+    public Func<string, IReadOnlyDictionary<string, string?>>? PerNodeSettings { get; init; }
+
+    /// <summary>Adds to one shard node's MelangeDB registration, by name.</summary>
+    public Action<string, MelangeDbBuilder>? ConfigureShardNode { get; init; }
+
     private readonly Action<IServiceCollection>? _configureHub;
     private int _hubHttpPort;
     private int _nodeListenPort;
@@ -102,7 +109,9 @@ internal sealed class ClusterFixture : IAsyncDisposable
         IReadOnlyDictionary<string, string?>? extraSettings = null,
         Action<IServiceCollection>? configureHub = null,
         string? dataRoot = null,
-        IReadOnlyDictionary<string, string?>? shardNodeSettings = null)
+        IReadOnlyDictionary<string, string?>? shardNodeSettings = null,
+        Func<string, IReadOnlyDictionary<string, string?>>? perNodeSettings = null,
+        Action<string, MelangeDbBuilder>? configureShardNode = null)
     {
         // A caller-provided root is how the restore tests boot a cluster over materialized
         // directories: hub data pre-placed at {root}/hub/log, shard data at {root}/shards.
@@ -116,6 +125,8 @@ internal sealed class ClusterFixture : IAsyncDisposable
         var fixture = new ClusterFixture(root, heartbeatMs, TestTime.Scale * failureTimeoutMs, spatial, extraSettings, configureHub)
         {
             ShardNodeSettings = shardNodeSettings,
+            PerNodeSettings = perNodeSettings,
+            ConfigureShardNode = configureShardNode,
         };
         fixture.HubApp = await WithFreshPortsRetryAsync(() =>
         {
@@ -318,6 +329,8 @@ internal sealed class ClusterFixture : IAsyncDisposable
         {
             foreach (var (key, value) in ShardNodeSettings ?? new Dictionary<string, string?>())
                 settings[key] = value;
+            foreach (var (key, value) in PerNodeSettings?.Invoke(nodeName) ?? new Dictionary<string, string?>())
+                settings[key] = value;
         }
 
         var builder = WebApplication.CreateBuilder();
@@ -352,6 +365,8 @@ internal sealed class ClusterFixture : IAsyncDisposable
                 .AddEventHandler<GiftSagaHandler>();
             if (PagedStoreRequested)
                 melange.UsePagedHotStore();
+            if (role == ClusterRole.Shard)
+                ConfigureShardNode?.Invoke(nodeName, melange);
         });
         if (_spatial)
         {

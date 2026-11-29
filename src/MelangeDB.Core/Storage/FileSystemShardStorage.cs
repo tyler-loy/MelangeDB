@@ -23,6 +23,8 @@ public sealed class FileSystemShardStorage : IShardStorage
         _root = shardDataPath;
     }
 
+    public ShardStorageKind Kind => ShardStorageKind.FileSystem;
+
     public IShardStore Open(ShardStoreRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);

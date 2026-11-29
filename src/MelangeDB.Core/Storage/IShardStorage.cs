@@ -19,6 +19,9 @@ namespace MelangeDB.Core;
 /// </summary>
 public interface IShardStorage
 {
+    /// <summary>Which <c>Cluster:ShardStorage</c> value selects this storage.</summary>
+    ShardStorageKind Kind { get; }
+
     /// <summary>
     /// Takes a shard for an owner under a term: fences every previous owner as far as the storage
     /// can, and returns once the shard's directory holds its whole history. Blocks; call it off
@@ -63,6 +66,10 @@ public sealed class ShardStoreRequest
 /// Every relative path is relative to <see cref="Directory"/>, with <c>/</c> as the separator. The
 /// owner writes the local file first, exactly as it would with no storage behind it, and then says
 /// so; the store reads the file it is told about.
+/// </para>
+/// <para>
+/// A store whose <see cref="LogShipper"/> is null is the directory itself: the engine tells it of
+/// nothing and asks it for nothing, and only disposes it.
 /// </para>
 /// <para>
 /// The engine owns the store it is constructed with and disposes it after the commit log.

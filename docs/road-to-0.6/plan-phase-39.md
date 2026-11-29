@@ -1,7 +1,8 @@
 # Phase 39: shard storage on Azure Blob
 
-**Status:** building (2026-11-28); the [decisions](#decisions) were taken as leaned when the owner
-asked for the build, and are the owner's to change. The owner asked for
+**Status:** building (2026-11-28); steps 1 and 2 are [built](#built-steps-1-and-2). The
+[decisions](#decisions) were taken as leaned when the owner asked for the build, and are the owner's
+to change. The owner asked for
 it once phase 38 made a local cluster one command, so an emulated storage account is one more line
 in an AppHost. This moves the Azure half of
 [idea-bin/object-storage-driver.md](../idea-bin/object-storage-driver.md) into a phase. That entry's
@@ -315,6 +316,107 @@ called production-ready until step 0's numbers are in.**
 6. *S3.* Taken: not here. S3 has no append blob or seal, so its driver would be the idea entry's
    chunk objects with conditional writes behind the same interface. It stays in the idea bin, and
    the interface's operations must not assume append blobs.
+
+## Built: steps 1 and 2
+
+2026-11-28, against Azurite 3.38.0. Real-account behaviour is the plan's probe table plus what the
+probe measured; nothing here has run against a real account.
+
+### The interface as built
+
+In `MelangeDB.Core`, public, documented unstable before 1.0:
+
+- **`IShardStorage`:** `Kind` (which `Cluster:ShardStorage` selects it), `Open(shard, term)`,
+  `ListShards()`, `Delete(shard)`.
+- **`IShardStore`:** one opened shard. `Directory` (the engine works there with ordinary file I/O),
+  `LogShipper` (null when the directory is the system of record), `PublishFile` (written through),
+  `SaveFile(path, requiredLsn)` (may lag), `ReadStoredFile`, `AppendToFile`, `PublishSnapshot`,
+  `Flush`.
+- **`IShardLogShipper`:** `Pace`, `Ship(file, from, to, lastLsn)`, `Truncate(baseLsn)`. It assumes no
+  append blobs, so an S3 driver could write one object per `Ship`.
+- **`ShardLogMaterializer`:** turns stored log segments back into a local log, so the file format
+  stays in Core.
+
+The filesystem driver (`FileSystemShardStorage`) does nothing beyond the owner's own file I/O. The
+commit log's only new work on that path is a null check per flush. Follow (for a replica) and read
+(for backup) are not in the interface: they arrive with step 3, which is when there is something to
+check them against.
+
+### Where it differs from the design
+
+- **Often-written files: the manifest names the owner's prefix**, rather than "one blob per term,
+  read the newest at or below". A takeover copies the predecessor's files into a prefix of its own
+  and then points the manifest at it. A former owner's late write lands where nobody reads, including
+  a write by an earlier open of the *same* term, and including the case where the next owner never
+  saves that file.
+- **Blob names carry the incarnation** (`log/{term}/{sequence}-{incarnation}`, and likewise
+  snapshots, state and dead letters). A create whose reply was lost answers "already exists" on the
+  retry. With shared names that reads as "taken", and a takeover under a regular fault never ends.
+- **A conditional write that conflicts but finds its own content stored has succeeded**, for the
+  same reason.
+- **Each takeover attempt is a new incarnation.** Reusing one made a retried takeover conflict with
+  its own earlier copies forever (found by a fence test).
+- **Segments hold frames only**, without the file header, so deleting the first segment needs no
+  rewrite. Materializing checks that every record follows the one before it.
+- **Empty sealed segments are dropped at takeover.**
+- **Blobs that only grow (dead letters) are named in the manifest and sealed at takeover.** They are
+  uploaded with the often-written files, not written through; files saved after a dead letter wait
+  for it, so a stored checkpoint never passes an event whose dead letter is not stored.
+- **A saved file waiting for the log is held** while newer versions replace each other, so a file
+  saved continuously is still stored.
+- **The borrowed rows may lag**, which the design left to check: every change to the registry is in
+  the log (`RecoverHandoffState` replays it), so a stale sidecar is completed by replay. What it may
+  not survive is truncation past its LSN, which would force the lossy rebuild from row content. So
+  truncation is held to the *stored* sidecar's LSN.
+- **The often-written file that matters for truncation is `events.cursor`**, the forwarder's, which
+  the table above did not list. No shard engine runs an event bus, so `melange.events.json` and dead
+  letters are never written in a shard directory today. Both are carried, and the bus is wired for
+  when one is.
+- **Held to the stored log** (`EgressLsn`): the replica ceiling, forwarded events, border batches and
+  border resets. **Handoff markers wait for the storage** even under `Interval`: a lost freeze that
+  the destination had acted on would mean two owners.
+- `DurableLsn` keeps its meaning: the head under `Interval`, the stored log under `OnCommit`.
+
+### What a client that saw lost commits does
+
+Under `Interval`, a new owner **keeps the epoch and reuses the LSNs** of commits that were never
+stored, and AutoInc ids allocated by them are allocated again.
+
+- **In a cluster, the client recovers.** Clients reach shards only through the gateway, which always
+  refuses `Resume`, and sends `overflow_resync` when a shard attachment is lost; the client
+  re-subscribes and the fresh initial set replaces its cache. Tested end to end: the lost rows leave
+  the client's cache.
+- **Other nodes never hold them:** replicas, events and border copies are held to the stored log.
+- **What would not be safe:** anything that resumes against a shard log by (epoch, LSN). Once the new
+  owner has committed past the cursor, the resume would be accepted and would silently miss records.
+  Nothing does this today. Before anything does (a gateway that resumes upstream, say), a resume
+  cursor needs the ownership term as well, refusing one from an earlier term past that term's cut.
+- **Not undone:** an id or a result already returned to a caller, and a call a shard reducer made to
+  the hub.
+
+### What step 3 still has to do
+
+- **Originators (#335).** `ShardOriginators` reads only this node's working copies. Each shard's own
+  record is still honoured when it opens, but the cross-shard conflict check, and the inventory a hub
+  that forgot its membership learns from, see only shards this node has opened. **Until this is done
+  a hub under `AzureBlob` must not lose its membership** (its file, or the Postgres store): a hub
+  that forgot could mint one shard another's originator, and their ids would repeat.
+- **Reap** is refused under `AzureBlob`; it should call `IShardStorage.Delete`.
+- **The hub's cluster backup** is refused under `AzureBlob`.
+- **Replicas** are not followed under `AzureBlob` (a node ignores its replica assignments), so every
+  failover is cold and its time grows with the shard. Add follow and promotion over the storage, and
+  time failover by shard size.
+- **A shard whose storage is out** keeps its assignment with a poisoned log until something reopens
+  it. Settle how a node hands it back. Parking such a shard on lease expiry also waits out the
+  deadline on the lease watchdog's thread.
+- **Health and metrics:** `melange-log` covers the node's own engine, not shard engines; there are no
+  append latency or retry metrics.
+- **Real account:** the `MinAppendIntervalMs` default, and the paths Azurite cannot vouch for (a
+  snapshot large enough to upload as blocks, a stalled socket rather than a refused request).
+- **The existing cluster tests** for failover, replicas, catch-up and handoff, run on the Azure
+  driver. Steps 1 and 2 added only their own cluster tests (failover, lost commits, a handoff, the
+  refusals).
+- The changelog entry.
 
 ## Not built here
 

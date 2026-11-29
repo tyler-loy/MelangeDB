@@ -157,7 +157,7 @@ client-side interpolation buffer that the "no UDP" refusal has always pointed to
 | [36](road-to-0.6/plan-phase-36.md) | Handoffs off the shared thread pool | **Built**: saga mean 60–96 ms against 197–282 ms at 1,200–1,600 players |
 | [37](road-to-0.6/plan-phase-37.md) | Smooth motion: conflation for position-like tables, and a client interpolation buffer | **Built**: a quarter fewer rows per viewer; at 1,600 players call-to-delta p50 to 0.37–0.44 s |
 | [38](road-to-0.6/plan-phase-38.md) | An Aspire integration (`MelangeDB.Aspire.Hosting`), plus the missing `AddMelangeDbInstrumentation()` it relies on | **Built**: a hub, shard nodes and Postgres from one AppHost on Aspire 13.6.5, run mode only |
-| [39](road-to-0.6/plan-phase-39.md) | Shard storage on Azure Blob (`MelangeDB.Storage.AzureBlob`): a cluster with no shared filesystem, fenced by the storage. Beta in 0.6 | Building |
+| [39](road-to-0.6/plan-phase-39.md) | Shard storage on Azure Blob (`MelangeDB.Storage.AzureBlob`): a cluster with no shared filesystem, fenced by the storage. Beta in 0.6 | Building: the storage interface and the Azure driver are built |
 
 ## What's left
 

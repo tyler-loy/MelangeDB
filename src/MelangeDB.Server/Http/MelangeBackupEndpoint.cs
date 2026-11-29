@@ -45,6 +45,18 @@ internal static class MelangeBackupEndpoint
             return;
         }
 
+        // A cluster backup reads every shard directory under Cluster:ShardDataPath. With shard
+        // storage elsewhere, the hub's copy holds none of them, so it would archive a world without
+        // its shards: refused until the hub reads the storage (road-to-0.6 phase 39 step 3).
+        if (transport.Options.Cluster is { Role: ClusterRole.Hub, ShardStorage: not ShardStorageKind.FileSystem } storage)
+        {
+            await MelangeHttpEndpoints.WriteErrorAsync(
+                context, StatusCodes.Status403Forbidden, MelangeErrorCodes.BackupDisabled,
+                $"The online cluster backup does not support Cluster:ShardStorage = {storage.ShardStorage} yet: it would " +
+                "leave every shard out.").ConfigureAwait(false);
+            return;
+        }
+
         // The archive writer is synchronous by design (its other callers write files), so this
         // request opts into synchronous body writes; the watchdog below is what bounds them.
         if (context.Features.Get<IHttpBodyControlFeature>() is { } bodyControl)

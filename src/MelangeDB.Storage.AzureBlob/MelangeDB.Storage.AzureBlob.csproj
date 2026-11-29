@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Description>Beta. MelangeDB cluster shard storage on Azure Blob Storage: a shard's commit log, snapshot and sidecars live in a storage account, fenced by it, so a cluster needs no shared filesystem. Register with UseAzureBlobShardStorage() and set Cluster:ShardStorage = AzureBlob. The IShardStorage interface is unstable before 1.0.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\MelangeDB.Core\MelangeDB.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="MelangeDB.Storage.AzureBlob.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Azure.Identity" Version="1.21.0" />
+    <PackageReference Include="Azure.Storage.Blobs" Version="12.30.1" />
+  </ItemGroup>
+
+</Project>

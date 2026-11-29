@@ -237,20 +237,28 @@ public sealed partial class MelangeEngine : IDisposable
         }
     }
 
+    /// <summary>
+    /// The shard store that has to be told what this engine writes: one whose directory is not the
+    /// system of record. Null for every other engine, a filesystem shard's included, which then does
+    /// nothing more than the file writes it always did.
+    /// </summary>
+    private IShardStore? RemoteStore => _log.IsShipped ? _shardStore : null;
+
     /// <summary>The rarely written files of a shard's log directory, published to its storage. See <see cref="IShardStore.PublishFile"/>.</summary>
     private void PublishShardMetadata()
     {
-        if (_shardStore is null)
+        if (RemoteStore is not { } store)
             return;
         foreach (var name in (ReadOnlySpan<string>)[FileCommitLog.EpochFileName, EpochLineage.FileName, ShapeHistory.FileName, OriginatorRecord.FileName])
         {
             var path = Path.Combine(_options.CommitLog.Path, name);
             if (File.Exists(path))
-                _shardStore.PublishFile(ShardRelativePath(path));
+                store.PublishFile(ShardRelativePath(store, path));
         }
     }
 
-    private string ShardRelativePath(string path) => Path.GetRelativePath(_shardStore!.Directory, path).Replace('\\', '/');
+    private static string ShardRelativePath(IShardStore store, string path) =>
+        Path.GetRelativePath(store.Directory, path).Replace('\\', '/');
 
     /// <summary>
     /// Says that <paramref name="path"/>, a file the shard's next owner reads, has just been
@@ -258,18 +266,25 @@ public sealed partial class MelangeEngine : IDisposable
     /// through the head as it is now, which covers everything the file can refer to. Nothing for an
     /// engine that is not a shard's.
     /// </summary>
-    internal void NotifyFileSaved(string path) => _shardStore?.SaveFile(ShardRelativePath(path), _log.HeadLsn);
+    internal void NotifyFileSaved(string path)
+    {
+        if (RemoteStore is { } store)
+            store.SaveFile(ShardRelativePath(store, path), _log.HeadLsn);
+    }
 
     /// <summary>Says that <paramref name="appended"/> was just appended to <paramref name="path"/>.</summary>
-    internal void NotifyFileAppended(string path, ReadOnlyMemory<byte> appended) =>
-        _shardStore?.AppendToFile(ShardRelativePath(path), appended);
+    internal void NotifyFileAppended(string path, ReadOnlyMemory<byte> appended)
+    {
+        if (RemoteStore is { } store)
+            store.AppendToFile(ShardRelativePath(store, path), appended);
+    }
 
     /// <summary>
     /// The version of <paramref name="path"/> the shard's next owner would read, when the storage is
     /// not the directory; null when the local file is that version, or there is none.
     /// </summary>
     internal byte[]? ReadStoredElsewhere(string path) =>
-        _shardStore?.ReadStoredFile(ShardRelativePath(path));
+        RemoteStore is { } store ? store.ReadStoredFile(ShardRelativePath(store, path)) : null;
 
     /// <summary>Whether this engine's log is made durable by shard storage rather than by its own file.</summary>
     internal bool IsLogShipped => _log.IsShipped;
@@ -1453,7 +1468,7 @@ public sealed partial class MelangeEngine : IDisposable
             LogMessages.SnapshotWritten(_logger, pending.Lsn, SnapshotPath);
 
             // Stored before the log is truncated behind it, and a failure abandons the truncation.
-            _shardStore?.PublishSnapshot(pending.Lsn);
+            RemoteStore?.PublishSnapshot(pending.Lsn);
 
             if (_options.Snapshots.TruncateLog)
                 TruncateLog(pending.Lsn);
