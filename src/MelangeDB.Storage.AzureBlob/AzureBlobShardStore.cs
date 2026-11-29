@@ -375,6 +375,9 @@ internal sealed partial class AzureBlobShardStore : IShardStore, IShardLogShippe
             TaskScheduler.Default);
     }
 
+    /// <summary>Whether the next segment is created and named, so that the next batch moves to it if a roll is due. For tests.</summary>
+    internal bool NextSegmentReady => _next is not null;
+
     /// <summary>
     /// The preparation in flight, or a new one. One at a time: two would add two segments to the
     /// manifest, and appending to the earlier after the later would put the log out of order.

@@ -108,6 +108,11 @@ public sealed class MirrorTests(AzuriteFixture azurite) : IDisposable
         for (var i = 0; i < 6; i++)
             old.Add(Name(written++));
         Assert.NotNull(old.Engine.TakeSnapshot());
+
+        // The snapshot asks for a new segment, prepared in the background; the first batch after it
+        // is ready moves there. Waiting puts this record at the start of that segment, so the replica
+        // holds part of it, rather than leave where it lands to timing.
+        Assert.True(SpinWait.SpinUntil(() => old.Azure.NextSegmentReady, TimeSpan.FromSeconds(10 * AzureCluster.TimeScale)));
         old.Add(Name(written++));
         var replica = b.Follow(Shard);
         replica.Catch(old.Engine.EgressLsn);
