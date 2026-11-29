@@ -402,7 +402,7 @@ Linux.
 
 ### The interface, as step 3 left it
 
-Added to `IShardStorage`: `ReadPublishedFiles(path)`, `ReserveOriginator(shard, originator)`,
+Added to `IShardStorage`: `ReadIdentity()`, `ReadPublishedFiles(path)`, `ReserveOriginator(shard, originator)`,
 `Read(shard, scratch)` (an `IShardCopy`, a directory to back up), and `Follow(shard, shardDataPath)`
 (an `IShardMirror`, or null when the directory itself is followed). `Delete(shard)` became
 `Delete(shard, term)` and returns whether it removed anything. `ShardStoreRequest` gained `Mirror`.
@@ -480,6 +480,28 @@ ever.
 - **Not covered:** a shard with nothing to write is not noticed until something writes to it. A node
   whose *local* disk fails is not treated as out of reach.
 
+### One storage for the whole cluster
+
+The design said `Cluster:ShardStorage` is the same on every node, and nothing checked it: a hub left on
+`FileSystem` beside `AzureBlob` nodes backed up no shards and reported no error.
+
+- A node states its kind as it registers, and the hub refuses another before registering it. The node
+  checks the hub's answer too, since a hub from before the setting checks nothing. Absent means
+  `FileSystem` on both sides, so 0.5 nodes and hubs are unaffected on a filesystem.
+- **Choice: the place is compared by an identity the storage keeps** (`IShardStorage.ReadIdentity()`, a
+  random value in `{Prefix}/cluster.id`), not by the settings. It catches another account, container or
+  prefix, is indifferent to how an account is spelled, and carries no secret. A node does not register
+  until it has read it. The hub's own reading is the measure when the storage is registered on the hub,
+  and otherwise the first node accepted since it started.
+- **Choice: a node the hub refuses asks again** every five seconds, since the hub may be the wrong side;
+  one that refuses a hub without the check stops, as for a hub too old in any other way, because such a
+  hub registers it at every authentication.
+- **Choice: the backup is refused while any node is being refused**, on either kind of storage. A stray
+  misconfigured node therefore stops backups until it is fixed or stopped.
+- Not caught: a container copied with its identity, a filesystem cluster whose nodes mount different
+  directories (the filesystem storage has no identity), and a backup taken after a hub restart before
+  any node has asked.
+
 ### Health and metrics
 
 `melange-log` covers shard engines on a shard node with storage that is not a filesystem: unhealthy
@@ -520,8 +542,6 @@ recorded.**
   being appended to. **A throttled account that answers 503 for longer than `Cluster:FailureTimeoutMs`
   poisons logs and moves shards**, which has only been reasoned about.
 - Tombstones and originator reservations accumulate, one small blob each.
-- The hub does not check that its nodes use the storage it does. A hub left on `FileSystem` beside
-  `AzureBlob` nodes would back up no shards.
 - Step 6's other documents: THREAT-MODEL and ASPIRE.
 
 ## Not built here

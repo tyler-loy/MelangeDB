@@ -33,6 +33,9 @@ public sealed class FileSystemShardStorage : IShardStorage
         return new Store(directory);
     }
 
+    /// <summary>None: the same directory may be mounted under different paths, and nothing is written to tell them apart.</summary>
+    public string? ReadIdentity() => null;
+
     public IReadOnlyList<ulong> ListShards()
     {
         if (!Directory.Exists(_root))

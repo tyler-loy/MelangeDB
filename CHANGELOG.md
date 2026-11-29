@@ -101,6 +101,12 @@ runs all of them against this release.
     account to accept it. **Under `Interval`, commits not yet appended are lost even on a mere process
     crash**, which on local disk loses nothing: a restarted node trusts only the account.
     `OsBuffered` and `CommitLog:GroupCommit = false` are refused at startup.
+  - **Every node must keep its shards in the same place, and the cluster enforces it.** A node states
+    `Cluster:ShardStorage` as it registers, with `AzureBlob` also an identity the storage keeps in
+    `{Prefix}/cluster.id` (not a secret), and a hub refuses a mismatch before registering the node,
+    saying why on both sides, and refuses its online backup while the node asks. A node or hub from
+    before the setting states none, which means `FileSystem`: **a 0.5 filesystem cluster upgrades as
+    before, in either order**, and no 0.5 node or hub can be part of an `AzureBlob` cluster.
   - **In a cluster:** failover, warm replicas (a copy on the replica's node, downloaded only when the
     owner has stored more), reaping, the hub's online cluster backup, AutoInc originators checked
     against every shard in the account, and a node that cannot reach a shard's storage handing it to
@@ -109,8 +115,9 @@ runs all of them against this release.
     most once per `MinAppendIntervalMs`. Replicas and backups add reads.
   - **New EventIds:** `1018 ShardLogShipFailed`, `1019 ShardStorageTruncationFailed`,
     `1776 ShardStorageBeta`, `1777 ShardStorageUnreachable`, `1778 ShardMovedOffStorageFailure`,
-    `1779 NoNodeForUnreachableShard`, `1780 ShardCloseFailed`, `1781 ShardStorageMoveFailed`, and from
-    the driver `1901`–`1907`.
+    `1779 NoNodeForUnreachableShard`, `1780 ShardCloseFailed`, `1781 ShardStorageMoveFailed`,
+    `1782 NodeShardStorageRefused`, `1783 HubShardStorageRefused`, `1784 ShardStorageIdentityUnread`,
+    `1785 HubShardStorageUnread`, and from the driver `1901`–`1907`.
   - **New metrics:** `melange.storage.append.duration`, `melange.storage.append.size`,
     `melange.storage.retries`, `melange.storage.unavailable`. On a shard node with this storage,
     `melange-log` also covers the shard engines.

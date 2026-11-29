@@ -340,6 +340,45 @@ public sealed class AzureBlobStorageSuiteTests : StorageSuite, IDisposable
     internal override int Segments(Owner owner) => owner.Azure.Manifest.Segments.Count;
 
     [Fact]
+    public async Task Every_node_of_one_place_reads_one_identity_and_another_place_another()
+    {
+        var nodes = Enumerable.Range(0, 6).Select(i => NewNode($"n{i}")).ToList();
+        using var other = new AzureCluster(_azurite); // Another container.
+        Cluster.Prefix = "elsewhere";
+        using var prefixed = NewNode("prefixed"); // The same container, under a prefix.
+        Cluster.Prefix = "";
+        try
+        {
+            using var start = new ManualResetEventSlim();
+            var reads = nodes
+                .Select(node => Task.Factory.StartNew(
+                    () =>
+                    {
+                        start.Wait();
+                        return node.Storage.ReadIdentity()!;
+                    },
+                    TestContext.Current.CancellationToken,
+                    TaskCreationOptions.LongRunning,
+                    TaskScheduler.Default))
+                .ToList();
+            start.Set(); // Racing to create it.
+            var identities = await Task.WhenAll(reads);
+
+            var identity = Assert.Single(identities.Distinct());
+            Assert.Equal(identity, nodes[0].Storage.ReadIdentity());
+            Assert.NotEqual(identity, other.Node("a").Storage.ReadIdentity());
+            Assert.NotEqual(identity, prefixed.Storage.ReadIdentity());
+
+            // It is not a shard: nothing that lists shards sees it.
+            Assert.Empty(nodes[0].Storage.ListShards());
+        }
+        finally
+        {
+            nodes.ForEach(static n => n.Dispose());
+        }
+    }
+
+    [Fact]
     public void An_originator_is_reserved_by_one_shard_and_stays_reserved()
     {
         using var a = NewNode("a");

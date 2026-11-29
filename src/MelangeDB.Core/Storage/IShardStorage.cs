@@ -30,6 +30,15 @@ public interface IShardStorage
     /// <exception cref="StaleTermException">The storage has already been opened under a higher term.</exception>
     IShardStore Open(ShardStoreRequest request);
 
+    /// <summary>
+    /// A value naming the place this storage keeps shards: the same for every node that reaches the
+    /// same place, and different for another one. The cluster compares it, so that a node configured
+    /// for another account, container or prefix is refused rather than served from. Not a secret, and
+    /// it must not contain one. Created on first use; blocks. Null when the storage has no way to tell,
+    /// such as a directory every node mounts under a path of its own.
+    /// </summary>
+    string? ReadIdentity();
+
     /// <summary>The shards the storage holds, in ascending order.</summary>
     IReadOnlyList<ulong> ListShards();
 

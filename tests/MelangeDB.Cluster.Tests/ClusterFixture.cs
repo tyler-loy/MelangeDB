@@ -119,7 +119,8 @@ internal sealed class ClusterFixture : IAsyncDisposable
         Func<string, IReadOnlyDictionary<string, string?>>? perNodeSettings = null,
         Action<string, MelangeDbBuilder>? configureShardNode = null,
         Action<MelangeDbBuilder>? configureHubMelange = null,
-        IClusterStorage? storage = null)
+        IClusterStorage? storage = null,
+        int? registeredNodes = null)
     {
         if (storage is not null)
             await storage.PrepareAsync();
@@ -159,8 +160,9 @@ internal sealed class ClusterFixture : IAsyncDisposable
         }
 
         // Every node registered before any test proceeds.
+        // registeredNodes is for a test whose point is that some node is not accepted.
         await WaitUntilAsync(
-            () => fixture.Hub.Membership.Nodes().Count(n => n.Alive) == shardNodes,
+            () => fixture.Hub.Membership.Nodes().Count(n => n.Alive) == (registeredNodes ?? shardNodes),
             "all shard nodes registered");
         return fixture;
     }

@@ -323,6 +323,33 @@ public sealed partial class AzureBlobShardStorage : IShardStorage
             files);
     }
 
+    /// <summary>
+    /// A random value kept in <c>{Prefix}/cluster.id</c>, created if missing: whoever reads the same
+    /// one is looking at the same account, container and prefix, however each spells the account.
+    /// </summary>
+    public string? ReadIdentity()
+    {
+        try
+        {
+            EnsureContainer();
+            var name = _prefix + IdentityName;
+            while (true)
+            {
+                if (_blobs.TryRead(name) is { } stored)
+                    return Encoding.ASCII.GetString(stored.Content);
+                var created = Guid.NewGuid().ToString("N");
+                if (_blobs.TryWrite(name, Encoding.ASCII.GetBytes(created), null) is not null)
+                    return created;
+            }
+        }
+        catch (Exception exception) when (ShardBlobs.IsRefusal(exception))
+        {
+            throw new ShardStorageUnavailableException("Azure Blob storage refused this node while it read the storage's identity.", exception);
+        }
+    }
+
+    private const string IdentityName = "cluster.id";
+
     public IReadOnlyList<ulong> ListShards()
     {
         EnsureContainer();

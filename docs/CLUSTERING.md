@@ -193,6 +193,17 @@ builder.Services.AddMelangeDb(melange => melange
 Storage Blob Data Contributor, and **whoever can write the container controls the data**. The settings
 are in [CONFIGURATION.md](CONFIGURATION.md).
 
+**The cluster holds every node to it.** A node states its `Cluster:ShardStorage` as it registers; a hub
+with another refuses it before it is registered or assigned anything, both sides log why, and the hub
+refuses its online backup while the node goes on asking, because the hub may be the side that is wrong.
+A node that is refused asks again every few seconds, so putting the hub right and restarting it is
+enough. With `AzureBlob` the place is compared as well: the storage keeps a random value in
+`{Prefix}/cluster.id`, and a node pointing at another account, container or prefix reads another one.
+Register the storage on the hub too, and the hub's own reading is the measure; without it, the first
+node accepted since the hub started is, and a cluster moved to a new place needs the hub restarted.
+What this does not catch: a container copied with its `cluster.id`, a filesystem cluster whose nodes
+mount different directories, and a backup taken after a hub restart before any node has asked.
+
 **How a shard is stored.** The owner writes its log to local disk as it always has; "durable" means
 the account accepted the bytes, appended to an append blob. One manifest per shard names the owner's
 term, the log's segments and the snapshot, and is only ever replaced conditionally. Taking a shard

@@ -115,6 +115,40 @@ internal sealed partial class ShardNodeRuntime : IShardLogHealth, IDisposable
 
     /// <summary>A hub outside the upgrade window: the node refuses it and does not retry.</summary>
     private sealed class HubLinkRefusedException(string message) : InvalidOperationException(message);
+
+    /// <summary>The hub has not registered this node, for where it keeps its shards. Tried again: the hub may be the side that is wrong.</summary>
+    private sealed class ShardStorageRefusedException(string message) : InvalidOperationException(message);
+
+    /// <summary>The storage's identity could not be read, so the node does not register yet.</summary>
+    private sealed class ShardStorageUnreadException(string message, Exception inner) : InvalidOperationException(message, inner);
+
+    /// <summary>Why the hub last refused this node's shard storage, or null once it has accepted it.</summary>
+    internal string? RefusedShardStorage { get; private set; }
+
+    private string? _shardStorageId;
+    private bool _shardStorageIdRead;
+    private bool _shardStorageIdFailed;
+
+    /// <summary>
+    /// What <see cref="IShardStorage.ReadIdentity"/> says of this node's storage, read once: its
+    /// settings take a restart to change. A node that cannot read it does not register, since it
+    /// could not open a shard either, and the hub could not tell whether it belongs.
+    /// </summary>
+    private string? ShardStorageIdentity()
+    {
+        if (_shardStorageIdRead)
+            return _shardStorageId;
+        try
+        {
+            _shardStorageId = ShardStorage.ReadIdentity();
+            _shardStorageIdRead = true;
+            return _shardStorageId;
+        }
+        catch (Exception exception)
+        {
+            throw new ShardStorageUnreadException(exception.Message, exception);
+        }
+    }
     private IShardStrategy? _strategy;
     /// <summary>
     /// When the lease ends, as a <see cref="TimeProvider.GetTimestamp"/> value: monotonic, so a
@@ -655,6 +689,27 @@ internal sealed partial class ShardNodeRuntime : IShardLogHealth, IDisposable
             {
                 return;
             }
+            catch (ShardStorageRefusedException refused)
+            {
+                // Once per reason, then quietly and seldom until one side has been put right.
+                if (RefusedShardStorage != refused.Message)
+                    LogHubShardStorageRefused(_logger, NodeName, refused.Message);
+                RefusedShardStorage = refused.Message;
+                try
+                {
+                    await Task.Delay(RefusedShardStorageRetry, ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+            }
+            catch (ShardStorageUnreadException unread)
+            {
+                if (!_shardStorageIdFailed)
+                    LogShardStorageIdentityUnread(_logger, NodeName, unread.Message);
+                _shardStorageIdFailed = true;
+            }
             catch (HubLinkRefusedException refused)
             {
                 // Retrying would make it worse: a hub from before 0.5.0 registers this node at
@@ -680,9 +735,16 @@ internal sealed partial class ShardNodeRuntime : IShardLogHealth, IDisposable
         }
     }
 
+    /// <summary>How long a node the hub refused for its shard storage waits before asking again.</summary>
+    private static readonly TimeSpan RefusedShardStorageRetry = TimeSpan.FromSeconds(5);
+
     private async Task ConnectAndServeAsync(CancellationToken ct)
     {
         var cluster = Cluster;
+        var storageKind = cluster.ShardStorage.ToString();
+
+        // Before connecting, so that a slow read does not hold a link open unauthenticated.
+        var storageId = ShardStorageIdentity();
         var parts = cluster.HubAddress.Split(':');
         var client = new TcpClient();
         await client.ConnectAsync(parts[0], int.Parse(parts[1], System.Globalization.CultureInfo.InvariantCulture), ct)
@@ -706,7 +768,9 @@ internal sealed partial class ShardNodeRuntime : IShardLogHealth, IDisposable
                 nodeNonce,
                 LinkProof.Compute(cluster.Secret, hubNonce, cluster.NodeName),
                 LinkCodec.BinaryFormat,
-                OriginatorInventory()), ct).ConfigureAwait(false);
+                OriginatorInventory(),
+                storageKind,
+                storageId), ct).ConfigureAwait(false);
             var auth = reply!.Value.Read<AuthReply>()!;
             if (!LinkProof.Verify(cluster.Secret, nodeNonce, "hub", auth.Proof))
                 throw new InvalidOperationException("The hub failed to prove possession of the cluster secret.");
@@ -721,6 +785,22 @@ internal sealed partial class ShardNodeRuntime : IShardLogHealth, IDisposable
                     "This node stops connecting until it is restarted.");
             }
 
+            if (auth.Refusal is { } refusal)
+                throw new ShardStorageRefusedException(refusal);
+
+            // A hub from before the setting checks nothing and registers this node all the same; it
+            // keeps shards in a filesystem, and would back up none kept anywhere else.
+            var hubStorage = auth.ShardStorage ?? nameof(ShardStorageKind.FileSystem);
+            if (hubStorage != storageKind)
+            {
+                throw new HubLinkRefusedException(
+                    $"This node keeps its shards with Cluster:ShardStorage = {storageKind}, and the hub at {cluster.HubAddress} " +
+                    $"with {hubStorage}" + (auth.ShardStorage is null ? " (it says none: it is from before the setting)" : "") +
+                    ". The setting must be the same on every node of a cluster, the hub included. This node stops connecting " +
+                    "until it is restarted.");
+            }
+
+            RefusedShardStorage = null;
             link.SendsBinary = true;
 
             _link = link;
@@ -2557,6 +2637,14 @@ internal sealed partial class ShardNodeRuntime : IShardLogHealth, IDisposable
     [LoggerMessage(EventId = 1769, EventName = "OriginatorInventoryFailed", Level = LogLevel.Warning,
         Message = "Node '{NodeName}' could not read the originator records under '{ShardDataPath}' ({Reason}); it registers without them, and each shard's open still checks its own record.")]
     private static partial void LogOriginatorInventoryFailed(ILogger logger, string nodeName, string shardDataPath, string reason);
+
+    [LoggerMessage(EventId = 1783, EventName = "HubShardStorageRefused", Level = LogLevel.Error,
+        Message = "The hub refused node '{NodeName}' for its shard storage: {Refusal} The node serves nothing until it is accepted, and asks again meanwhile.")]
+    private static partial void LogHubShardStorageRefused(ILogger logger, string nodeName, string refusal);
+
+    [LoggerMessage(EventId = 1784, EventName = "ShardStorageIdentityUnread", Level = LogLevel.Warning,
+        Message = "Node '{NodeName}' cannot read the identity of its shard storage ({Reason}); it does not register with the hub until it can.")]
+    private static partial void LogShardStorageIdentityUnread(ILogger logger, string nodeName, string reason);
 
     [LoggerMessage(EventId = 1777, EventName = "ShardStorageUnreachable", Level = LogLevel.Warning,
         Message = "Node '{NodeName}' cannot reach the shard storage for shard {Shard} ({Reason}); it has closed it and asks the hub to give it to another node.")]

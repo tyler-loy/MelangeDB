@@ -40,8 +40,22 @@ internal sealed record ShardAssignmentDto(ulong Shard, string? NodeName, long Fe
 /// <c>Cluster:ShardDataPath</c> (#335), so a hub that forgot its membership learns them back before
 /// it assigns anything. A node from before the records sends none; a hub from before them ignores it.
 /// </para>
+/// <para>
+/// <see cref="ShardStorage"/> is the node's <c>Cluster:ShardStorage</c> (phase 39), which the hub
+/// holds to its own; a node from before it sends none, which reads as <c>FileSystem</c>.
+/// <see cref="ShardStorageId"/> is <c>IShardStorage.ReadIdentity()</c>, null where the storage has
+/// none. Neither is a secret.
+/// </para>
 /// </summary>
-internal sealed record AuthRequest(string NodeName, string PublicAddress, string NodeNonce, string Proof, int LinkFormat = 0, RecordedOriginatorDto[]? Originators = null);
+internal sealed record AuthRequest(
+    string NodeName,
+    string PublicAddress,
+    string NodeNonce,
+    string Proof,
+    int LinkFormat = 0,
+    RecordedOriginatorDto[]? Originators = null,
+    string? ShardStorage = null,
+    string? ShardStorageId = null);
 
 /// <summary>A shard directory's recorded originator (#335).</summary>
 internal sealed record RecordedOriginatorDto(ulong Shard, ushort Originator)
@@ -53,9 +67,17 @@ internal sealed record RecordedOriginatorDto(ulong Shard, ushort Originator)
 
 /// <summary>
 /// The hub's answer. <see cref="LinkFormat"/> is the frame format the hub will send and accepts back:
-/// 0 (JSON only) from a hub before 0.5.0, which the node refuses.
+/// 0 (JSON only) from a hub before 0.5.0, which the node refuses. <see cref="ShardStorage"/> is the
+/// hub's <c>Cluster:ShardStorage</c>, none from a hub before it, which reads as <c>FileSystem</c>.
+/// <see cref="Refusal"/>, when set, is why the hub has not registered the node.
 /// </summary>
-internal sealed record AuthReply(string Proof, ShardAssignmentDto[] Assignments, int FailureTimeoutMs, int LinkFormat = 0);
+internal sealed record AuthReply(
+    string Proof,
+    ShardAssignmentDto[] Assignments,
+    int FailureTimeoutMs,
+    int LinkFormat = 0,
+    string? ShardStorage = null,
+    string? Refusal = null);
 
 /// <summary>
 /// A shard this node keeps a warm replica of (phase 30): the originator its sequences continue

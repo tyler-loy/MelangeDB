@@ -8,6 +8,16 @@ using Microsoft.Extensions.Logging;
 namespace MelangeDB.Server;
 
 /// <summary>
+/// What the cluster tells the backup endpoint on a hub: whether some node is being refused for where it
+/// keeps its shards. While one is, the hub may not be looking where the cluster's shards are.
+/// </summary>
+internal interface IShardStorageAgreement
+{
+    /// <summary>Why the cluster does not agree where its shards are, or null when nothing says so.</summary>
+    string? Mismatch { get; }
+}
+
+/// <summary>
 /// GET {path}/backup — the online form of <c>melange backup</c>: streams a <c>.mbak</c> archive
 /// of the live engine at a fenced LSN, holding a truncation pin for exactly the stream's
 /// duration. Gated like the other privileged HTTP surfaces (<c>Sql:*</c>, <c>Bulk:*</c>): off by
@@ -43,6 +53,17 @@ internal static class MelangeBackupEndpoint
             await MelangeHttpEndpoints.WriteErrorAsync(
                 context, StatusCodes.Status403Forbidden, MelangeErrorCodes.OwnerRequired,
                 "This caller's token carries no Backup:OwnerRole claim; backup reads everything, and the capability is never granted implicitly.").ConfigureAwait(false);
+            return;
+        }
+
+        // A node refused for where it keeps its shards means one side is wrong, and it may be this
+        // one: an archive taken now could hold none of the cluster's shards and say nothing.
+        if (transport.Options.Cluster.Role == ClusterRole.Hub
+            && context.RequestServices.GetService<IShardStorageAgreement>()?.Mismatch is { } disagreement)
+        {
+            await MelangeHttpEndpoints.WriteErrorAsync(
+                context, StatusCodes.Status403Forbidden, MelangeErrorCodes.BackupDisabled,
+                "The cluster does not agree where its shards are, so a backup could leave them out. " + disagreement).ConfigureAwait(false);
             return;
         }
 

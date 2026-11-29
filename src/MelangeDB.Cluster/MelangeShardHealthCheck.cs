@@ -1,4 +1,5 @@
 using MelangeDB.Core;
+using MelangeDB.Server;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Options;
@@ -15,6 +16,14 @@ internal sealed class ShardLogHealth(IServiceProvider services, IOptionsMonitor<
         options.CurrentValue.Cluster.Role == ClusterRole.Shard
             ? ((IShardLogHealth)services.GetRequiredService<ShardNodeRuntime>()).Check()
             : null;
+}
+
+/// <summary>The hub's word on whether its nodes agree where shards are kept, for the backup endpoint.</summary>
+internal sealed class ShardStorageAgreement(IServiceProvider services, IOptionsMonitor<MelangeDbOptions> options) : IShardStorageAgreement
+{
+    public string? Mismatch => options.CurrentValue.Cluster.Role == ClusterRole.Hub
+        ? services.GetRequiredService<HubRuntime>().ShardStorageMismatch
+        : null;
 }
 
 /// <summary>

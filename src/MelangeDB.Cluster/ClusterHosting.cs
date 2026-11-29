@@ -127,6 +127,7 @@ public static class MelangeClusterServiceCollectionExtensions
         services.TryAddSingleton<HubRuntime>();
         services.TryAddSingleton<ShardNodeRuntime>();
         services.TryAddSingleton<IShardLogHealth, ShardLogHealth>();
+        services.TryAddSingleton<IShardStorageAgreement, ShardStorageAgreement>();
         services.TryAddSingleton(static provider => new MelangeClusterCoordinator(
             provider, provider.GetRequiredService<IOptionsMonitor<MelangeDbOptions>>()));
         services.AddHostedService<ClusterRuntimeHost>();

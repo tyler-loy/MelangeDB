@@ -296,6 +296,13 @@ hub reaches, so the hub reads the account. **Register the storage on the hub as 
 (`UseAzureBlobShardStorage()`, with the same `Cluster:AzureBlob:*` settings); without it the backup is
 refused rather than leaving every shard out.
 
+**A cluster backup is refused while the hub is refusing a node for its shard storage**
+([CLUSTERING.md](CLUSTERING.md#shards-on-azure-blob-storage-beta)), on either kind: a hub left on
+`FileSystem` beside `AzureBlob` nodes would otherwise archive its own empty shard directory and report
+success. The refusal clears when the node is accepted, or once it has not asked for six failure
+timeouts (at least 30 s). The hub only knows what nodes have told it, so in the moment after a hub
+restart, before any node has asked, there is nothing to refuse on.
+
 The archive is the same and is gated the same way. Each shard is read while its owner keeps writing:
 nothing is fenced, locked or paused. One shard at a time is downloaded into
 `{Cluster:LocalScratchPath}` (by default `cluster/` under `HotStore:Path`), captured into the stream,

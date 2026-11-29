@@ -123,7 +123,7 @@ public sealed class LinkFormatRefusalTests
         }
     }
 
-    private static async Task WriteFrameAsync(NetworkStream stream, JsonObject frame)
+    internal static async Task WriteFrameAsync(NetworkStream stream, JsonObject frame)
     {
         var json = Encoding.UTF8.GetBytes(frame.ToJsonString());
         var header = new byte[4];
@@ -133,7 +133,7 @@ public sealed class LinkFormatRefusalTests
     }
 
     /// <summary>One frame: whether it was a JSON frame (first byte <c>{</c>), and its envelope.</summary>
-    private static async Task<(bool Json, JsonNode Envelope)> ReadFrameAsync(NetworkStream stream)
+    internal static async Task<(bool Json, JsonNode Envelope)> ReadFrameAsync(NetworkStream stream)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         timeout.CancelAfter(TestTime.Dilated(TimeSpan.FromSeconds(10)));
