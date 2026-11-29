@@ -234,6 +234,32 @@ public abstract class StorageSuite
         Assert.Equal(0UL, again.Engine.Log.HeadLsn);
     }
 
+    [Fact]
+    public void Every_shards_published_files_are_read_by_a_node_that_opened_none_of_them()
+    {
+        using var a = NewNode("a");
+        using var b = NewNode("b");
+        using var first = a.Open(11, term: 1, beforeEngine: directory => WriteOriginator(directory, 4));
+        using var second = a.Open(12, term: 1, beforeEngine: directory => WriteOriginator(directory, 5));
+        using var third = a.Open(13, term: 1); // Records none.
+
+        var files = b.Storage.ReadPublishedFiles("log/" + OriginatorRecord.FileName);
+
+        Assert.Equal([11UL, 12UL], files.Select(static f => f.Shard));
+        Assert.Equal(["{\"Originator\":4}", "{\"Originator\":5}"], files.Select(static f => Encoding.UTF8.GetString(f.Content)));
+
+        // Nothing was fenced or opened by reading.
+        first.Add("still-mine");
+        second.Add("still-mine");
+    }
+
+    private static void WriteOriginator(string directory, ushort originator)
+    {
+        var log = Path.Combine(directory, "log");
+        Directory.CreateDirectory(log);
+        OriginatorRecord.Write(log, originator);
+    }
+
     private static void AppendDeadLetter(Owner owner, string line)
     {
         var path = Path.Combine(owner.Directory, "deadletter", "melange.deadletter.ndjson");
@@ -312,6 +338,56 @@ public sealed class AzureBlobStorageSuiteTests : StorageSuite, IDisposable
     }
 
     internal override int Segments(Owner owner) => owner.Azure.Manifest.Segments.Count;
+
+    [Fact]
+    public void An_originator_is_reserved_by_one_shard_and_stays_reserved()
+    {
+        using var a = NewNode("a");
+        using var b = NewNode("b");
+
+        Assert.Null(a.Storage.ReserveOriginator(1, 5));
+        Assert.Null(b.Storage.ReserveOriginator(1, 5)); // The same shard asking again, from another node.
+        Assert.Equal(1UL, b.Storage.ReserveOriginator(2, 5));
+        Assert.Null(b.Storage.ReserveOriginator(2, 6));
+
+        // A reaped shard's originator is not given out again: ids minted under it outlive it.
+        a.Open(1, term: 1).Dispose();
+        a.Storage.Delete(1);
+        Assert.Equal(1UL, b.Storage.ReserveOriginator(3, 5));
+    }
+
+    [Fact]
+    public async Task Of_many_shards_reserving_one_originator_at_once_exactly_one_gets_it()
+    {
+        var nodes = Enumerable.Range(0, 4).Select(i => NewNode($"n{i}")).ToList();
+        try
+        {
+            for (ushort originator = 1; originator <= 5; originator++)
+            {
+                using var start = new ManualResetEventSlim();
+                var claims = Enumerable.Range(0, 8)
+                    .Select(i => Task.Factory.StartNew(
+                        () =>
+                        {
+                            start.Wait();
+                            return (Shard: (ulong)(100 + i), Holder: nodes[i % nodes.Count].Storage.ReserveOriginator((ulong)(100 + i), originator));
+                        },
+                        TestContext.Current.CancellationToken,
+                        TaskCreationOptions.LongRunning,
+                        TaskScheduler.Default))
+                    .ToList();
+                start.Set();
+                var results = await Task.WhenAll(claims);
+
+                var winner = Assert.Single(results, static r => r.Holder is null).Shard;
+                Assert.All(results.Where(r => r.Shard != winner), r => Assert.Equal(winner, r.Holder));
+            }
+        }
+        finally
+        {
+            nodes.ForEach(static n => n.Dispose());
+        }
+    }
 
     public void Dispose() => _cluster?.Dispose();
 }

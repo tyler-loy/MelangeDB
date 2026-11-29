@@ -177,21 +177,125 @@ public sealed class AzureBlobClusterTests : IAsyncLifetime
         Assert.Contains("UseAzureBlobShardStorage()", refused.Message);
     }
 
-    private async Task<ClusterFixture> StartAsync(Dictionary<string, string?> shardSettings, SeverableTransport? severed = null)
+    [Fact]
+    public async Task A_hub_that_forgot_its_membership_learns_every_shards_originator_from_the_storage()
+    {
+        // No node of the second life has a working copy of anything: what it knows about the
+        // shards of the first, it reads from the storage.
+        var ct = TestContext.Current.CancellationToken;
+        var container = NewContainer();
+        static void InMemory(IServiceCollection services) =>
+            services.AddSingleton<IMembershipStore, InMemoryMembershipStore>();
+        ushort first, second;
+        await using (var life = await StartAsync([], container: container, life: "first", configureHub: InMemory))
+        {
+            await life.EnsureShardOwnedAsync(41);
+            await life.EnsureShardOwnedAsync(42);
+            first = Recorded(life, 41);
+            second = Recorded(life, 42);
+        }
+
+        await using var again = await StartAsync([], container: container, life: "second", configureHub: InMemory);
+
+        // A shard the forgetful hub has never seen is minted above every recorded originator: the
+        // registrations raised the mark before any shard opened, so the mint is right first time.
+        var fresh = again.Hub.ResolveShard(new ShardKey(43)).Assignment.Originator;
+        Assert.True(fresh > Math.Max(first, second), $"Shard 43 was minted originator {fresh} beside {first} and {second}.");
+
+        // The old shards, asked for in the other order, keep their own.
+        await again.EnsureShardOwnedAsync(42);
+        await again.EnsureShardOwnedAsync(41);
+        Assert.Equal(second, Recorded(again, 42));
+        Assert.Equal(first, Recorded(again, 41));
+        ct.ThrowIfCancellationRequested();
+    }
+
+    [Fact]
+    public void A_node_that_never_opened_a_shard_still_sees_its_originator()
+    {
+        Assert.SkipWhen(_unavailable is not null, $"Docker/Azurite unavailable: {_unavailable}");
+        var container = NewContainer();
+        var a = Storage(container);
+        var b = Storage(container);
+
+        // Shard 51 records originator 3 the way a shard pushed into the container would: a record,
+        // and no reservation.
+        using var held = Open(a, "a", 51);
+        Directory.CreateDirectory(Path.Combine(held.Directory, "log"));
+        OriginatorRecord.Write(Path.Combine(held.Directory, "log"), 3);
+        held.PublishFile(ShardOriginators.RecordPath);
+
+        using var other = Open(b, "b", 52);
+        var conflict = Assert.Throws<OriginatorConflictException>(
+            () => ShardOriginators.Claim(b, other.Directory, new ShardKey(52), 3, other.PublishFile));
+
+        Assert.Equal(new RecordedOriginator(new ShardKey(51), 3), conflict.Report);
+        Assert.Null(OriginatorRecord.Read(Path.Combine(other.Directory, "log")));
+        Assert.Equal([new RecordedOriginator(new ShardKey(51), 3)], ShardOriginators.Inventory(b));
+    }
+
+    [Fact]
+    public void A_claimed_originator_is_stored_at_once_and_one_reserved_elsewhere_is_refused()
+    {
+        Assert.SkipWhen(_unavailable is not null, $"Docker/Azurite unavailable: {_unavailable}");
+        var container = NewContainer();
+        var a = Storage(container);
+        var b = Storage(container);
+
+        // The claim publishes the record before any engine has opened.
+        using var claimed = Open(a, "a", 61);
+        ShardOriginators.Claim(a, claimed.Directory, new ShardKey(61), 4, claimed.PublishFile);
+        Assert.Equal([new RecordedOriginator(new ShardKey(61), 4)], ShardOriginators.Inventory(b));
+
+        // Shard 62 holds originator 5 and has not published its record yet: another new shard,
+        // whose check of the records sees nothing, is still refused.
+        Assert.Null(a.ReserveOriginator(62, 5));
+        using var other = Open(b, "b", 63);
+        var conflict = Assert.Throws<OriginatorConflictException>(
+            () => ShardOriginators.Claim(b, other.Directory, new ShardKey(63), 5, other.PublishFile));
+        Assert.Equal(new RecordedOriginator(new ShardKey(62), 5), conflict.Report);
+        Assert.Null(OriginatorRecord.Read(Path.Combine(other.Directory, "log")));
+    }
+
+    private static ushort Recorded(ClusterFixture cluster, ulong shard) =>
+        OriginatorRecord.Read(Path.Combine(cluster.ShardOf(shard).Directory, "log"))!.Value;
+
+    private static string NewContainer() => "c" + Guid.NewGuid().ToString("N")[..16];
+
+    private AzureBlobShardStorage Storage(string container) => new(new ClusterOptions
+    {
+        ShardStorage = ShardStorageKind.AzureBlob,
+        AzureBlob = { ConnectionString = _azurite!.GetConnectionString(), Container = container },
+    });
+
+    private IShardStore Open(AzureBlobShardStorage storage, string node, ulong shard) => storage.Open(new ShardStoreRequest
+    {
+        Shard = shard,
+        Term = 1,
+        Options = new MelangeDbOptions { Cluster = { ShardDataPath = Path.Combine(_root, "direct", node) } },
+    });
+
+    private async Task<ClusterFixture> StartAsync(
+        Dictionary<string, string?> shardSettings,
+        SeverableTransport? severed = null,
+        string? container = null,
+        string life = "",
+        Action<IServiceCollection>? configureHub = null)
     {
         Assert.SkipWhen(_unavailable is not null, $"Docker/Azurite unavailable: {_unavailable}");
         shardSettings["MelangeDb:Cluster:AzureBlob:ConnectionString"] = _azurite!.GetConnectionString();
-        shardSettings["MelangeDb:Cluster:AzureBlob:Container"] = "c" + Guid.NewGuid().ToString("N")[..16];
+        shardSettings["MelangeDb:Cluster:AzureBlob:Container"] = container ?? NewContainer();
         shardSettings["MelangeDb:Cluster:AzureBlob:MinAppendIntervalMs"] = "0";
         return await ClusterFixture.StartAsync(
             shardNodes: 2,
             heartbeatMs: 150,
             failureTimeoutMs: 2_000,
+            configureHub: configureHub,
             extraSettings: new Dictionary<string, string?> { ["MelangeDb:Cluster:ShardStorage"] = "AzureBlob" },
             shardNodeSettings: shardSettings,
             perNodeSettings: name => new Dictionary<string, string?>
             {
-                ["MelangeDb:Cluster:ShardDataPath"] = Path.Combine(_root, name),
+                ["MelangeDb:Cluster:ShardDataPath"] = Path.Combine(_root, life, name),
             },
             configureShardNode: (name, melange) =>
             {

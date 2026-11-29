@@ -34,12 +34,33 @@ public interface IShardStorage
     IReadOnlyList<ulong> ListShards();
 
     /// <summary>
+    /// The stored version of one file <see cref="IShardStore.PublishFile"/> publishes, for every
+    /// shard that holds it, in ascending shard order. Opens and fences nothing, so it reads shards
+    /// that other owners are writing. It sees every shard in the storage, not only those this node
+    /// has opened, and it throws rather than leave out a shard it could not reach.
+    /// </summary>
+    IReadOnlyList<StoredShardFile> ReadPublishedFiles(string relativePath);
+
+    /// <summary>
+    /// Reserves an AutoInc originator for a shard that does not record one yet, atomically: of two
+    /// shards asking for one originator at once, at most one is given it. Returns null when the
+    /// originator is this shard's to record (asking again is not an error), or the shard that holds
+    /// the reservation. A reservation outlives its shard: ids minted under it do. A storage whose
+    /// shard directories are shared and written directly may have nothing to add here, and return
+    /// null.
+    /// </summary>
+    ulong? ReserveOriginator(ulong shard, ushort originator);
+
+    /// <summary>
     /// Removes everything the storage holds for a shard. The caller makes sure no one should own it
     /// any more; a former owner that is still running is refused from here on. A shard the storage
     /// does not hold is not an error.
     /// </summary>
     void Delete(ulong shard);
 }
+
+/// <summary>One shard's stored version of a published file. <b>Unstable before 1.0.</b></summary>
+public sealed record StoredShardFile(ulong Shard, byte[] Content);
 
 /// <summary>What <see cref="IShardStorage.Open"/> needs. <b>Unstable before 1.0.</b></summary>
 public sealed class ShardStoreRequest

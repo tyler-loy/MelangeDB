@@ -582,6 +582,11 @@ from its key on the first transfer. The shard id is its own column.
   backup) learns every recorded originator from each node's registration, and from any open a record
   refused, instead of minting them again in first-visit order. The cost is a heartbeat's delay before such
   a shard first opens after the hub forgot.
+  With `Cluster:ShardStorage = AzureBlob` (beta) the records are in the storage account, not in any one
+  node's directories, so both reads go there: a node reads every shard's manifest as it registers and as a
+  new shard first opens. A new record is stored before the shard's engine opens, and the originator is also
+  reserved with a create-if-absent blob (`originator/{n}`), so two new shards cannot pass the check at once.
+  A reservation is never removed, a reaped shard's included.
 - **Scheduled reducers partition with their rows.** Timers are rows (DESIGN.md §3), so a timer fires on
   whichever node owns its shard — no global timer wheel, no leader election. The reference workload's single
   global `CreatureAiTick` row becomes one row per shard, and the hand-written "only chunks near a player"

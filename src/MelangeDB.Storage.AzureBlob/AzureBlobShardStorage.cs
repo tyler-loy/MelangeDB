@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.ExceptionServices;
+using System.Text;
 using Azure;
 using Azure.Identity;
 using Azure.Storage.Blobs;
@@ -270,6 +272,12 @@ public sealed partial class AzureBlobShardStorage : IShardStorage
     public IReadOnlyList<ulong> ListShards()
     {
         EnsureContainer();
+        return [.. ListShardPrefixes().Where(shard => _blobs.TryRead(ShardRoot(shard) + ManifestName) is not null)];
+    }
+
+    /// <summary>Every shard that has a blob under it, in ascending order, whether or not it still has a manifest.</summary>
+    private List<ulong> ListShardPrefixes()
+    {
         var prefixes = _blobs.RunBulk("list the shards", ct => _blobs.Container
             .GetBlobsByHierarchy(BlobTraits.None, BlobStates.None, "/", _prefix, ct)
             .Where(static item => item.IsPrefix)
@@ -280,8 +288,7 @@ public sealed partial class AzureBlobShardStorage : IShardStorage
         {
             var name = prefix[_prefix.Length..].TrimEnd('/');
             if (name.StartsWith("shard-", StringComparison.Ordinal)
-                && ulong.TryParse(name.AsSpan("shard-".Length), NumberStyles.None, CultureInfo.InvariantCulture, out var shard)
-                && _blobs.TryRead(prefix + ManifestName) is not null)
+                && ulong.TryParse(name.AsSpan("shard-".Length), NumberStyles.None, CultureInfo.InvariantCulture, out var shard))
             {
                 shards.Add(shard);
             }
@@ -289,6 +296,66 @@ public sealed partial class AzureBlobShardStorage : IShardStorage
 
         shards.Sort();
         return shards;
+    }
+
+    /// <summary>How many manifests are read at once when every shard's is wanted.</summary>
+    private const int ManifestReaders = 16;
+
+    public IReadOnlyList<StoredShardFile> ReadPublishedFiles(string relativePath)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(relativePath);
+        EnsureContainer();
+        var shards = ListShardPrefixes();
+        var contents = new byte[]?[shards.Count];
+
+        // One request a shard, read side by side, because a node does this as it registers and as a
+        // new shard first opens. A failure fails the whole read: a shard left out would read as a
+        // shard that holds nothing.
+        try
+        {
+            Parallel.For(0, shards.Count, new ParallelOptions { MaxDegreeOfParallelism = ManifestReaders }, i =>
+            {
+                var name = ShardRoot(shards[i]) + ManifestName;
+                if (_blobs.TryRead(name) is { } read
+                    && ShardManifest.Parse(read.Content, name).Files.TryGetValue(relativePath, out var content))
+                {
+                    contents[i] = Convert.FromBase64String(content);
+                }
+            });
+        }
+        catch (AggregateException aggregate)
+        {
+            ExceptionDispatchInfo.Throw(aggregate.InnerExceptions[0]);
+        }
+
+        var files = new List<StoredShardFile>(shards.Count);
+        for (var i = 0; i < shards.Count; i++)
+        {
+            if (contents[i] is { } content)
+                files.Add(new StoredShardFile(shards[i], content));
+        }
+
+        return files;
+    }
+
+    public ulong? ReserveOriginator(ulong shard, ushort originator)
+    {
+        EnsureContainer();
+
+        // One blob per originator, created only if it does not exist, holding the shard that took
+        // it. It is never replaced and never deleted, a reaped shard's included.
+        var name = $"{_prefix}originator/{originator.ToString("D5", CultureInfo.InvariantCulture)}";
+        var content = Encoding.ASCII.GetBytes(shard.ToString(CultureInfo.InvariantCulture));
+        while (true)
+        {
+            if (_blobs.TryWrite(name, content, null) is not null)
+                return null;
+            if (_blobs.TryRead(name) is not { } held)
+                continue;
+            if (!ulong.TryParse(Encoding.ASCII.GetString(held.Content), NumberStyles.None, CultureInfo.InvariantCulture, out var holder))
+                throw new InvalidDataException($"'{name}' does not hold a shard number.");
+            return holder == shard ? null : holder;
+        }
     }
 
     public void Delete(ulong shard)

@@ -920,20 +920,26 @@ internal sealed partial class ShardNodeRuntime : IDisposable
     }
 
     /// <summary>
-    /// Every originator recorded under <c>Cluster:ShardDataPath</c>, for the registration (#335).
-    /// A scan that fails is logged and skipped: registering matters more, and each shard's own open
-    /// still refuses a disagreeing record and reports it.
+    /// Every originator the shard storage's shards record, for the registration (#335): all of
+    /// them, not only those of shards this node has opened. A read that fails is logged and
+    /// skipped: registering matters more, and each shard's own open still refuses a disagreeing
+    /// record, or an originator another shard records, and reports it.
     /// </summary>
     private RecordedOriginatorDto[]? OriginatorInventory()
     {
         try
         {
-            var recorded = ShardOriginators.Inventory(Cluster.ShardDataPath);
+            var recorded = ShardOriginators.Inventory(ShardStorage);
             return recorded.Count == 0 ? null : [.. recorded.Select(RecordedOriginatorDto.From)];
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
+            || ShardStorage.Kind != ShardStorageKind.FileSystem)
         {
-            LogOriginatorInventoryFailed(_logger, NodeName, Cluster.ShardDataPath, exception.Message);
+            // A remote storage fails in ways of its own, such as refused credentials.
+            var where = ShardStorage.Kind == ShardStorageKind.FileSystem
+                ? Cluster.ShardDataPath
+                : $"Cluster:ShardStorage = {ShardStorage.Kind}";
+            LogOriginatorInventoryFailed(_logger, NodeName, where, exception.Message);
             return null;
         }
     }
@@ -995,7 +1001,7 @@ internal sealed partial class ShardNodeRuntime : IDisposable
 
             // Before the engine opens: a shard mints only under the originator its own directory
             // records, never one the hub re-minted after forgetting it (#335).
-            ShardOriginators.Claim(Cluster.ShardDataPath, shard, assignment.Originator);
+            ShardOriginators.Claim(ShardStorage, store.Directory, shard, assignment.Originator, store.PublishFile);
             unowned = null; // The engine takes the store, and disposes it if it fails to open.
             runtime = new ShardRuntime(
                 shard,

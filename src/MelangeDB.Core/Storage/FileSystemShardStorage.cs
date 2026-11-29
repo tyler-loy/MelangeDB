@@ -49,6 +49,36 @@ public sealed class FileSystemShardStorage : IShardStorage
         return shards;
     }
 
+    public IReadOnlyList<StoredShardFile> ReadPublishedFiles(string relativePath)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(relativePath);
+        if (!Directory.Exists(_root))
+            return [];
+        var files = new List<StoredShardFile>();
+        foreach (var directory in Directory.EnumerateDirectories(_root, DirectoryPrefix + "*"))
+        {
+            if (!ulong.TryParse(Path.GetFileName(directory).AsSpan(DirectoryPrefix.Length), out var shard))
+                continue;
+            try
+            {
+                files.Add(new StoredShardFile(shard, File.ReadAllBytes(Path.Combine(directory, relativePath))));
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                // Not there, or being deleted by a reap.
+            }
+        }
+
+        files.Sort(static (a, b) => a.Shard.CompareTo(b.Shard));
+        return files;
+    }
+
+    /// <summary>
+    /// Nothing to reserve: every node sees every shard's record the moment it is written, which is
+    /// what the caller's own check of <see cref="ReadPublishedFiles"/> reads.
+    /// </summary>
+    public ulong? ReserveOriginator(ulong shard, ushort originator) => null;
+
     public void Delete(ulong shard)
     {
         var directory = ShardDirectory(shard);
