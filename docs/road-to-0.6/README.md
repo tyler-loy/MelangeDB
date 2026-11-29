@@ -48,6 +48,7 @@ Each phase gets its own `plan-phase-NN.md` when it starts; until then this secti
 | [35](plan-phase-35.md) | Rolling upgrades, tested | **Built** 2026-11-28: the suite runs 0.5.3 and the current build in one cluster, both orders; found one bug, fixed, with a 0.5.x Upgrading note |
 | [36](plan-phase-36.md) | Handoffs off the shared thread pool | **Built** 2026-11-28: saga mean 60–96 ms against 0.5.3's 197–282 ms in the game's shape at 1,200–1,600 players |
 | [37](plan-phase-37.md) | Smooth motion: conflation for position-like tables, and a client interpolation buffer | **Built** 2026-11-28: a quarter fewer rows per viewer for a conflated position table; at 1,600 players p50 1.1–1.7 s to 0.37–0.44 s |
+| [38](plan-phase-38.md) | An Aspire integration: a hub, shard nodes and Postgres from one AppHost, MelangeDB's telemetry in the dashboard | Planned (2026-11-28); decisions settled |
 
 ### 32. MelangeLog holds any key the codec can encode
 
