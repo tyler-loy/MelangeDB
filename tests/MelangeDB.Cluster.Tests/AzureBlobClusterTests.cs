@@ -326,6 +326,41 @@ public sealed class AzureBlobClusterTests : IAsyncLifetime
         Assert.Null(OriginatorRecord.Read(Path.Combine(other.Directory, "log")));
     }
 
+    [Fact]
+    public async Task A_replica_follows_from_the_storage_and_a_dead_owners_shard_is_promoted_from_it()
+    {
+        var requests = new RequestCounter();
+        await using var cluster = await StartAsync([], counted: requests);
+        var owner = await cluster.EnsureShardOwnedAsync(71);
+        var other = cluster.Nodes.Single(n => n != owner);
+        var shard = owner.Runtime.TryGetShard(new ShardKey(71))!;
+        for (var i = 0; i < 5; i++)
+            shard.ReducerHost.Call("SpawnMob", ClusterFixture.Caller, 71u, i);
+        await ClusterFixture.WaitUntilAsync(
+            () => other.Runtime.ReplicaAppliedLsn(new ShardKey(71)) == shard.Engine.Log.HeadLsn,
+            "the replica on the other node caught up");
+        var mirror = other.Runtime.TryGetMirror(new ShardKey(71))!;
+        Assert.StartsWith(Path.Combine(_root, other.Name), mirror.Directory);
+
+        // Caught up, a replica asks the account nothing until the owner stores something more.
+        await Task.Delay(700, TestContext.Current.CancellationToken);
+        var idle = requests.Of(other.Name);
+        await Task.Delay(1_500, TestContext.Current.CancellationToken);
+        Assert.Equal(idle, requests.Of(other.Name));
+
+        var applied = shard.Engine.Log.HeadLsn;
+        await cluster.StopNodeAsync(owner.Name);
+        await ClusterFixture.WaitUntilAsync(
+            () => other.Runtime.TryGetShard(new ShardKey(71)) is not null, "the replica's node takes the shard");
+
+        var promoted = other.Runtime.TryGetShard(new ShardKey(71))!;
+        Assert.True(promoted.WarmStartedFrom >= applied, $"Promoted from {promoted.WarmStartedFrom}; the replica had applied {applied}.");
+        Assert.Equal(mirror.Directory, promoted.Directory);
+        Assert.Equal(5, promoted.Engine.CommittedView.Count<Mob>());
+        promoted.ReducerHost.Call("SpawnMob", ClusterFixture.Caller, 71u, 9);
+        Assert.Equal(6, promoted.Engine.CommittedView.Count<Mob>());
+    }
+
     private const string BackupOwnerRole = "melange-backup-owner";
 
     [Fact]
@@ -438,7 +473,8 @@ public sealed class AzureBlobClusterTests : IAsyncLifetime
         string life = "",
         Action<IServiceCollection>? configureHub = null,
         Dictionary<string, string?>? everySettings = null,
-        bool registerOnHub = true)
+        bool registerOnHub = true,
+        RequestCounter? counted = null)
     {
         Assert.SkipWhen(_unavailable is not null, $"Docker/Azurite unavailable: {_unavailable}");
         var every = new Dictionary<string, string?>(everySettings ?? [])
@@ -467,6 +503,8 @@ public sealed class AzureBlobClusterTests : IAsyncLifetime
                 {
                     if (severed is not null)
                         client.AddPolicy(severed.For(name), HttpPipelinePosition.PerRetry);
+                    if (counted is not null)
+                        client.AddPolicy(counted.For(name), HttpPipelinePosition.PerRetry);
                 });
             });
     }
@@ -498,6 +536,28 @@ public sealed class AzureBlobClusterTests : IAsyncLifetime
             public void Dispose()
             {
             }
+        }
+    }
+
+    /// <summary>Counts each node's requests to the storage.</summary>
+    private sealed class RequestCounter
+    {
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> _requests = new();
+
+        public int Of(string node) => _requests.GetValueOrDefault(node);
+
+        public HttpPipelinePolicy For(string node) => new Policy(this, node);
+
+        private sealed class Policy(RequestCounter counter, string node) : HttpPipelinePolicy
+        {
+            public override void Process(HttpMessage message, ReadOnlyMemory<HttpPipelinePolicy> pipeline)
+            {
+                counter._requests.AddOrUpdate(node, 1, static (_, count) => count + 1);
+                ProcessNext(message, pipeline);
+            }
+
+            public override ValueTask ProcessAsync(HttpMessage message, ReadOnlyMemory<HttpPipelinePolicy> pipeline) =>
+                throw new NotSupportedException();
         }
     }
 

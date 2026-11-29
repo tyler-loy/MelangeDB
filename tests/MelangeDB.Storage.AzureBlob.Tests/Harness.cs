@@ -23,6 +23,7 @@ internal sealed class Node : IDisposable
 {
     private readonly string _root;
     private readonly List<Owner> _owners = [];
+    private readonly List<Replica> _replicas = [];
 
     public Node(IShardStorage storage, string root, string shardDataPath, FaultPolicy? faults = null)
     {
@@ -54,10 +55,11 @@ internal sealed class Node : IDisposable
     };
 
     /// <summary>Opens the shard under <paramref name="term"/>, as a shard node does.</summary>
-    public Owner Open(ulong shard, long term, Action<string>? beforeEngine = null)
+    public Owner Open(
+        ulong shard, long term, Action<string>? beforeEngine = null, IShardMirror? mirror = null, Func<WarmStart?>? warmStart = null)
     {
         var options = CreateOptions();
-        var store = Storage.Open(new ShardStoreRequest { Shard = shard, Term = term, Options = options });
+        var store = Storage.Open(new ShardStoreRequest { Shard = shard, Term = term, Options = options, Mirror = mirror });
         options.CommitLog.Path = Path.Combine(store.Directory, "log");
         options.CommitLog.Term = term;
         options.Events.DeadLetterPath = Path.Combine(store.Directory, "deadletter");
@@ -71,12 +73,25 @@ internal sealed class Node : IDisposable
             hotStoreProvider: null,
             originator: 0,
             randomProvider: null,
-            warmStartSource: null,
+            warmStartSource: warmStart,
             store);
         var owner = new Owner(engine, store);
         _owners.Add(owner);
         return owner;
     }
+
+    /// <summary>A replica of a shard on this node: the copy the storage keeps up, and the follower reading it.</summary>
+    public Replica Follow(ulong shard)
+    {
+        var mirror = Storage.Follow(shard, ShardDataPath)!;
+        var options = CreateOptions();
+        options.CommitLog.Path = Path.Combine(mirror.Directory, "log");
+        var replica = new Replica(mirror, new LogFollower(options, Model(), originator: 0));
+        _replicas.Add(replica);
+        return replica;
+    }
+
+    internal static SchemaRegistry Model() => new(new MelangeDB.Generated.MelangeModel().Tables());
 
     public void Dispose()
     {
@@ -84,6 +99,43 @@ internal sealed class Node : IDisposable
             Faults.Decide = null;
         foreach (var owner in _owners)
             owner.Dispose();
+        foreach (var replica in _replicas)
+            replica.Dispose();
+    }
+}
+
+/// <summary>A copy of a shard and the follower that reads it, as a shard node keeps them.</summary>
+internal sealed class Replica(IShardMirror mirror, LogFollower follower) : IDisposable
+{
+    public IShardMirror Mirror { get; } = mirror;
+
+    public LogFollower Follower { get; } = follower;
+
+    public AzureBlobShardMirror Azure => (AzureBlobShardMirror)Mirror;
+
+    /// <summary>One round of a node's follower loop: fetch, then apply up to what the hub says is stored.</summary>
+    public void Catch(ulong ceiling)
+    {
+        if (!Mirror.Refresh())
+            return;
+        Follower.Ceiling = ceiling;
+        while (Follower.Poll() > 0)
+        {
+        }
+    }
+
+    public List<string> Names()
+    {
+        var schema = Node.Model().Get(typeof(Item));
+        return [.. Follower.Store!.Scan(schema.Id)
+            .Select(pair => ((Item)RowSerializer.Deserialize(schema, pair.Value.Span.ToArray())).Name)
+            .Order(StringComparer.Ordinal)];
+    }
+
+    public void Dispose()
+    {
+        Follower.Dispose();
+        Mirror.Dispose();
     }
 }
 

@@ -45,6 +45,9 @@ public sealed class FaultPolicy : HttpPipelinePolicy
     private readonly List<string> _unconditional = [];
     private int _creates;
 
+    /// <summary>Told of every request before anything happens to it.</summary>
+    public Action<StorageCall, Request>? Seen { get; set; }
+
     /// <summary>Chooses the fault for a request; none by default.</summary>
     public Func<StorageCall, Request, Fault>? Decide { get; set; }
 
@@ -89,6 +92,7 @@ public sealed class FaultPolicy : HttpPipelinePolicy
         var request = message.Request;
         var call = Classify(request);
         Check(call, request);
+        Seen?.Invoke(call, request);
         switch (Decide?.Invoke(call, request) ?? Fault.None)
         {
             case Fault.Busy:

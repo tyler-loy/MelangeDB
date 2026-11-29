@@ -14,6 +14,12 @@ namespace MelangeDB.Storage.AzureBlob;
 /// <summary>Sizes and schedules the tests shrink; none is configuration.</summary>
 internal sealed class AzureBlobTuning
 {
+    /// <summary>
+    /// The log a replica's copy takes before it starts again from the current snapshot, so that
+    /// what truncation has removed from the account is removed from its disk too.
+    /// </summary>
+    public long MirrorRestartBytes { get; set; } = 512 * 1024 * 1024;
+
     /// <summary>Appends a segment takes before the next one is used: well under the service's 50,000.</summary>
     public int MaxAppendsPerSegment { get; set; } = 40_000;
 

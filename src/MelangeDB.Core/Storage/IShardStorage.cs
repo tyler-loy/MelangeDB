@@ -64,6 +64,14 @@ public interface IShardStorage
     IShardCopy? Read(ulong shard, string scratchDirectory);
 
     /// <summary>
+    /// A local copy of a shard another node owns, kept up from the storage, for a warm replica to
+    /// follow. Opens and fences nothing. The copy is made under <paramref name="shardDataPath"/>,
+    /// and does nothing until <see cref="IShardMirror.Refresh"/>. Null when the shard's directory is
+    /// itself what the owner writes, so a replica follows it there.
+    /// </summary>
+    IShardMirror? Follow(ulong shard, string shardDataPath);
+
+    /// <summary>
     /// Removes what the storage holds for a shard whose last owner held <paramref name="term"/>. The
     /// caller makes sure no one should own it any more. Returns false, removing nothing, when an
     /// owner has opened the shard under a later term. A shard the storage does not hold is not an
@@ -76,6 +84,32 @@ public interface IShardStorage
     /// </para>
     /// </summary>
     bool Delete(ulong shard, long term);
+}
+
+/// <summary>
+/// A local copy of a shard another node owns (<see cref="IShardStorage.Follow"/>).
+/// <b>Unstable before 1.0.</b>
+/// <para>
+/// It holds only what was read from the storage, so whatever reads it is never ahead of the stored
+/// log. One caller at a time, and nothing reads <see cref="Directory"/> while
+/// <see cref="Refresh"/> runs. Disposing it removes the copy, unless an
+/// <see cref="IShardStorage.Open"/> it was handed to (<see cref="ShardStoreRequest.Mirror"/>) kept
+/// it as the store's directory.
+/// </para>
+/// </summary>
+public interface IShardMirror : IDisposable
+{
+    /// <summary>The copy's shard directory.</summary>
+    string Directory { get; }
+
+    /// <summary>The newest LSN of the copy's log; 0 before the first refresh that found the shard.</summary>
+    ulong HeadLsn { get; }
+
+    /// <summary>
+    /// Fetches what the storage holds beyond the copy, and leaves the directory readable. Blocks.
+    /// Returns false when there is nothing to copy yet: no such shard, or one that never opened.
+    /// </summary>
+    bool Refresh();
 }
 
 /// <summary>A shard read by <see cref="IShardStorage.Read"/>. <b>Unstable before 1.0.</b></summary>
@@ -112,6 +146,14 @@ public sealed class ShardStoreRequest
 
     /// <summary>The host's logger factory, or null outside a host.</summary>
     public ILoggerFactory? LoggerFactory { get; init; }
+
+    /// <summary>
+    /// A copy of this shard that this storage's <see cref="IShardStorage.Follow"/> made, which the
+    /// open may keep rather than fetch again: a replica's promotion. When it is kept,
+    /// <see cref="IShardStore.Directory"/> is the copy's directory and the copy is refreshed no
+    /// more. The caller still disposes it, once nothing needs what it read.
+    /// </summary>
+    public IShardMirror? Mirror { get; init; }
 }
 
 /// <summary>

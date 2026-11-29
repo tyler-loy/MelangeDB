@@ -86,6 +86,9 @@ public sealed class FileSystemShardStorage : IShardStorage
         return Directory.Exists(directory) ? new InPlace(directory) : null;
     }
 
+    /// <summary>None: a replica follows the directory the owner writes.</summary>
+    public IShardMirror? Follow(ulong shard, string shardDataPath) => null;
+
     /// <summary>The term is not consulted: the directory is the shard, and nothing in it fences a deletion.</summary>
     public bool Delete(ulong shard, long term)
     {

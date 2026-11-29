@@ -13,13 +13,18 @@ namespace MelangeDB.Core;
 /// is a shipment that only partly arrived, which no caller was told had committed, and is left out;
 /// anything else that does not read is damage, and fails.
 /// </para>
+/// <para>
+/// It can also be fed a stored log as it grows, for a copy that follows a shard another node owns
+/// (<see cref="Following"/>): add what is new, then <see cref="Publish"/>, which leaves a log a
+/// follower can read. <see cref="OpenUnder"/> turns such a copy into the log of a new owner.
+/// </para>
 /// </summary>
 public sealed class ShardLogMaterializer : IDisposable
 {
     private const int LsnOffset = sizeof(ushort);
 
     private readonly string _directory;
-    private readonly long _term;
+    private long _term;
     private readonly ulong _baseLsn;
     private readonly List<LogSegments.Sealed> _sealed = [];
     private FileStream? _file;
@@ -36,6 +41,45 @@ public sealed class ShardLogMaterializer : IDisposable
         _term = term;
         _baseLsn = baseLsn;
         Directory.CreateDirectory(logDirectory);
+    }
+
+    /// <summary>A materializer for a copy that follows the stored log, opened under no term yet.</summary>
+    /// <param name="logDirectory">The copy's <c>log/</c> directory, holding no log yet.</param>
+    /// <param name="baseLsn">The highest LSN truncation has removed from the stored log.</param>
+    public static ShardLogMaterializer Following(string logDirectory, ulong baseLsn) => new(logDirectory, long.MaxValue, baseLsn);
+
+    /// <summary>The bytes of whole records added so far: how far into what it was given a caller has been read.</summary>
+    public long FrameBytes { get; private set; }
+
+    /// <summary>
+    /// Closes the files and records the segments as they stand, so that the log can be read until
+    /// more is added. The newest term's segment is the live one. For a following materializer.
+    /// </summary>
+    public void Publish()
+    {
+        var newest = _sealed.Count > 0 ? _sealed[^1].Term : 0;
+        _file?.Dispose();
+        _file = null;
+        LogSegments.Save(
+            _directory,
+            new LogSegments.Manifest(
+                [.. _sealed.Where(s => s.Term != newest)],
+                new LogSegments.Active(newest, LogSegments.SegmentFileName(newest))));
+        WriteBase();
+    }
+
+    /// <summary>
+    /// The term the log is now being opened under, for a following materializer whose copy a new
+    /// owner takes over. Add what the stored log holds beyond the copy, then <see cref="Complete"/>.
+    /// </summary>
+    /// <exception cref="InvalidDataException">The copy already holds records of that term or a later one.</exception>
+    public void OpenUnder(long term)
+    {
+        if (_sealed.Count > 0 && _sealed[^1].Term >= term)
+            throw new InvalidDataException($"The copy holds records of term {_sealed[^1].Term}; it cannot be opened under term {term}.");
+        _file?.Dispose();
+        _file = null;
+        _term = term;
     }
 
     /// <summary>The last LSN of the log so far: the base until a record above it is added.</summary>
@@ -81,6 +125,7 @@ public sealed class ShardLogMaterializer : IDisposable
             var file = FileFor(term);
             file.Write(frame);
             file.Write(body);
+            FrameBytes += frame.Length + body.Length;
             _lastLsn = lsn;
             last = lsn;
         }
@@ -111,12 +156,16 @@ public sealed class ShardLogMaterializer : IDisposable
         FileFor(_term).Dispose();
         _file = null;
         LogSegments.Save(_directory, new LogSegments.Manifest(_sealed, new LogSegments.Active(_term, LogSegments.SegmentFileName(_term))));
-        if (_baseLsn > 0)
-        {
-            var bytes = new byte[sizeof(ulong)];
-            BinaryPrimitives.WriteUInt64LittleEndian(bytes, _baseLsn);
-            File.WriteAllBytes(Path.Combine(_directory, "melange.base"), bytes);
-        }
+        WriteBase();
+    }
+
+    private void WriteBase()
+    {
+        if (_baseLsn == 0)
+            return;
+        var bytes = new byte[sizeof(ulong)];
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes, _baseLsn);
+        File.WriteAllBytes(Path.Combine(_directory, "melange.base"), bytes);
     }
 
     private FileStream FileFor(long term)
@@ -125,7 +174,10 @@ public sealed class ShardLogMaterializer : IDisposable
             return _file;
         _file?.Dispose();
         _fileTerm = term;
-        _file = new FileStream(Path.Combine(_directory, LogSegments.SegmentFileName(term)), FileMode.OpenOrCreate, FileAccess.Write, FileShare.None);
+        // A follower of this copy may have the file open to read it.
+        _file = new FileStream(
+            Path.Combine(_directory, LogSegments.SegmentFileName(term)), FileMode.OpenOrCreate, FileAccess.Write,
+            FileShare.ReadWrite | FileShare.Delete);
         if (_file.Length == 0)
         {
             Span<byte> header = stackalloc byte[FileCommitLog.HeaderSize];

@@ -105,12 +105,20 @@ public sealed partial class AzureBlobShardStorage : IShardStorage
 
         EnsureContainer();
         var started = Stopwatch.GetTimestamp();
-        var directory = Path.Combine(request.Options.Cluster.ShardDataPath, $"shard-{request.Shard}");
+        var shardRoot = WorkingRoot(request.Options.Cluster.ShardDataPath, request.Shard);
+        var mirror = request.Mirror as AzureBlobShardMirror;
+        if (mirror is not null && (mirror.Shard != request.Shard || mirror.Storage != this))
+            mirror = null;
+
+        // Every open has a directory of its own: a former owner of this shard in this process, or
+        // one that is fenced and still running, writes its files by path, and must never reach a
+        // newer one's.
+        var directory = mirror?.Directory ?? Path.Combine(shardRoot, Guid.NewGuid().ToString("N"));
         for (var attempt = 1; attempt <= 100; attempt++)
         {
             // Each attempt is an incarnation of its own, so what an abandoned one wrote is never in
             // the way of the next.
-            if (TryTakeOver(request, directory, Guid.NewGuid().ToString("N")) is { } opened)
+            if (TryTakeOver(request, mirror?.Directory ?? directory, Guid.NewGuid().ToString("N"), ref mirror) is { } opened)
             {
                 LogOpened(
                     _logger, request.Shard, request.Term, opened.HeadLsn, opened.Manifest.Segments.Count,
@@ -128,7 +136,8 @@ public sealed partial class AzureBlobShardStorage : IShardStorage
     /// the manifest. The order is the fence: read the manifest, seal what it names, read what is
     /// sealed, and replace the manifest only if it is still the one read.
     /// </summary>
-    private AzureBlobShardStore.Opened? TryTakeOver(ShardStoreRequest request, string directory, string owner)
+    private AzureBlobShardStore.Opened? TryTakeOver(
+        ShardStoreRequest request, string directory, string owner, ref AzureBlobShardMirror? mirror)
     {
         var root = ShardRoot(request.Shard);
         var manifestName = root + ManifestName;
@@ -165,18 +174,37 @@ public sealed partial class AzureBlobShardStorage : IShardStorage
             _blobs.TrySeal(appended.Name);
         TakeoverStep?.Invoke("sealed");
 
-        PrepareWorkingCopy(directory);
-        var logDirectory = Path.Combine(directory, "log");
-        Directory.CreateDirectory(logDirectory);
-        foreach (var (file, content) in current.Files)
-            WriteLocal(directory, file, Convert.FromBase64String(content));
-        if (current.Snapshot is { } snapshot && !_blobs.TryDownload(snapshot.Name, Path.Combine(logDirectory, "melange.snapshot")))
-            return null;
-
         var segments = new List<ShardManifest.Segment>(current.Segments.Count + 1);
         ulong head;
-        using (var materializer = new ShardLogMaterializer(logDirectory, request.Term, current.BaseLsn))
+        if (mirror?.Promote(current, request.Term) is { } kept)
         {
+            if (!kept.Complete)
+                return null; // Something it needed went while it fetched it: read the manifest again.
+            PrepareWorkingRoot(request.Options.Cluster.ShardDataPath, request.Shard, directory);
+            segments.AddRange(kept.Segments);
+            head = kept.HeadLsn;
+        }
+        else
+        {
+            // No copy, or one that cannot be carried on from: fetch the shard whole. The copy
+            // stays as it is: its follower may still be read before the caller disposes it.
+            if (mirror is not null)
+            {
+                mirror = null;
+                directory = Path.Combine(WorkingRoot(request.Options.Cluster.ShardDataPath, request.Shard), owner);
+            }
+
+            PrepareWorkingRoot(request.Options.Cluster.ShardDataPath, request.Shard, directory, request.Mirror?.Directory);
+            if (Directory.Exists(directory))
+                Directory.Delete(directory, recursive: true); // An earlier attempt's.
+            var logDirectory = Path.Combine(directory, "log");
+            Directory.CreateDirectory(logDirectory);
+            foreach (var (file, content) in current.Files)
+                WriteLocal(directory, file, Convert.FromBase64String(content));
+            if (current.Snapshot is { } snapshot && !_blobs.TryDownload(snapshot.Name, Path.Combine(logDirectory, "melange.snapshot")))
+                return null;
+
+            using var materializer = new ShardLogMaterializer(logDirectory, request.Term, current.BaseLsn);
             var temp = Path.Combine(logDirectory, "segment.download");
             foreach (var segment in current.Segments)
             {
@@ -407,6 +435,9 @@ public sealed partial class AzureBlobShardStorage : IShardStorage
         Changed,
     }
 
+    /// <summary>Makes the container on first use.</summary>
+    internal void Prepare() => EnsureContainer();
+
     /// <summary>Test hook: runs after each step of a read, named.</summary>
     internal Action<string>? ReadStep { get; set; }
 
@@ -560,38 +591,73 @@ public sealed partial class AzureBlobShardStorage : IShardStorage
         _containerReady = true;
     }
 
+    /// <summary>The shard's local folder: the marker, and one directory for each open or copy of it.</summary>
+    internal static string WorkingRoot(string shardDataPath, ulong shard) =>
+        Path.Combine(shardDataPath, $"shard-{shard.ToString(CultureInfo.InvariantCulture)}");
+
     /// <summary>
-    /// Empties the shard's local directory for materializing: nothing local is trusted. Only a
-    /// directory this driver made is emptied, so that pointing <c>Cluster:ShardDataPath</c> at a
-    /// filesystem cluster's shards refuses rather than deletes them.
+    /// Makes the shard's local folder ready and removes what earlier opens left there: nothing local
+    /// is trusted. Only a folder this driver made is touched, so that pointing
+    /// <c>Cluster:ShardDataPath</c> at a filesystem cluster's shards refuses rather than deletes them.
+    /// <para>
+    /// What is still in use stays where the operating system says so, and is left to be removed by a
+    /// later open. Where it does not (Linux removes open files), whoever held it keeps writing to
+    /// paths under its own directory, which no later open reads.
+    /// </para>
     /// </summary>
-    private static void PrepareWorkingCopy(string directory)
+    internal static void PrepareWorkingRoot(string shardDataPath, ulong shard, params string?[] keep)
     {
-        var marker = Path.Combine(directory, WorkingCopyMarker);
-        if (Directory.Exists(directory))
+        var root = WorkingRoot(shardDataPath, shard);
+        var marker = Path.Combine(root, WorkingCopyMarker);
+        if (Directory.Exists(root))
         {
-            if (!File.Exists(marker) && Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories).Any())
+            if (!File.Exists(marker) && Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).Any())
             {
                 throw new InvalidOperationException(
-                    $"'{directory}' holds files and is not a working copy of Azure Blob shard storage (it has no " +
+                    $"'{root}' holds files and is not a working copy of Azure Blob shard storage (it has no " +
                     $"{WorkingCopyMarker}). It looks like a filesystem shard directory, and opening it would delete it. " +
                     "Point Cluster:ShardDataPath at a node-local directory of its own.");
             }
-
-            foreach (var child in Directory.EnumerateDirectories(directory))
-                Directory.Delete(child, recursive: true);
-            foreach (var file in Directory.EnumerateFiles(directory))
-            {
-                if (Path.GetFileName(file) != WorkingCopyMarker)
-                    File.Delete(file);
-            }
         }
 
-        Directory.CreateDirectory(directory);
-        File.WriteAllText(marker, "Azure Blob shard storage's working copy. It is emptied and rebuilt every time the shard is opened.\n");
+        Directory.CreateDirectory(root);
+        File.WriteAllText(marker, "Azure Blob shard storage's working copies. Each open of the shard makes one of its own, from the account.\n");
+        var kept = keep.OfType<string>().Select(Path.GetFullPath).ToList();
+        foreach (var child in Directory.EnumerateDirectories(root))
+        {
+            if (!kept.Contains(Path.GetFullPath(child), StringComparer.OrdinalIgnoreCase))
+                TryRemove(child);
+        }
+
+        foreach (var file in Directory.EnumerateFiles(root))
+        {
+            if (Path.GetFileName(file) != WorkingCopyMarker)
+                File.Delete(file);
+        }
     }
 
-    private static void WriteLocal(string directory, string relativePath, byte[] content)
+    internal static void TryRemove(string directory)
+    {
+        try
+        {
+            if (Directory.Exists(directory))
+                Directory.Delete(directory, recursive: true);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // Still open by a former owner on this node; a later open removes it.
+        }
+    }
+
+    public IShardMirror? Follow(ulong shard, string shardDataPath)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(shardDataPath);
+        var directory = Path.Combine(WorkingRoot(shardDataPath, shard), "replica-" + Guid.NewGuid().ToString("N"));
+        PrepareWorkingRoot(shardDataPath, shard, directory);
+        return new AzureBlobShardMirror(this, _blobs, shard, ShardRoot(shard) + ManifestName, directory);
+    }
+
+    internal static void WriteLocal(string directory, string relativePath, byte[] content)
     {
         var path = Path.GetFullPath(Path.Combine(directory, relativePath));
         if (!path.StartsWith(Path.GetFullPath(directory) + Path.DirectorySeparatorChar, StringComparison.Ordinal))

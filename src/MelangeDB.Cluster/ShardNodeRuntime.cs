@@ -224,6 +224,40 @@ internal sealed partial class ShardNodeRuntime : IDisposable
     private readonly Dictionary<ulong, LogFollower> _followers = [];
     private Thread? _followerThread;
 
+    // The followers of shards whose storage is not their directory, with the copy each follows.
+    // Under _followersLock; each entry's own state under its follower's lock.
+    private readonly Dictionary<LogFollower, MirroredReplica> _mirrors = [];
+
+    /// <summary>A replica's local copy of a shard in storage elsewhere, and the refresh in flight.</summary>
+    private sealed class MirroredReplica(IShardMirror mirror)
+    {
+        public IShardMirror Mirror { get; } = mirror;
+
+        public Task? Refreshing { get; set; }
+
+        public long Started { get; set; }
+
+        /// <summary>Whether the last refresh that finished left a copy to follow.</summary>
+        public bool Ready { get; set; }
+
+        public bool Failing { get; set; }
+    }
+
+    /// <summary>
+    /// The shortest time between two reads of the storage for one replica. A replica fetches only
+    /// when the owner's stored LSN, relayed by the hub, is past its copy.
+    /// </summary>
+    internal TimeSpan ReplicaRefreshInterval { get; set; } = TimeSpan.FromMilliseconds(500);
+
+    /// <summary>Test hook: the copy <paramref name="shard"/>'s replica follows, when the storage needs one.</summary>
+    internal IShardMirror? TryGetMirror(ShardKey shard)
+    {
+        lock (_followersLock)
+        {
+            return _followers.TryGetValue(shard.Value, out var follower) ? _mirrors.GetValueOrDefault(follower)?.Mirror : null;
+        }
+    }
+
     /// <summary>Test hook: the follower keeping this node's replica of <paramref name="shard"/>, if any.</summary>
     internal LogFollower? TryGetFollower(ShardKey shard)
     {
@@ -266,13 +300,8 @@ internal sealed partial class ShardNodeRuntime : IDisposable
             promoting = [.. _assigned.Keys.Where(shard => !_shards.ContainsKey(shard))];
         }
 
-        // A follower tails a shard directory the owner writes. With storage elsewhere there is none
-        // on this node, only a stale working copy from when it owned the shard, which must never
-        // be followed (road-to-0.6 phase 39 step 3 follows the storage instead).
-        var wanted = _shardStorage is { Kind: ShardStorageKind.FileSystem }
-            ? replicas.Where(r => !owned.Contains(new ShardKey(r.Shard))).ToDictionary(static r => r.Shard)
-            : [];
-        List<LogFollower> stopped = [];
+        var wanted = replicas.Where(r => !owned.Contains(new ShardKey(r.Shard))).ToDictionary(static r => r.Shard);
+        List<(LogFollower Follower, MirroredReplica? Mirrored)> stopped = [];
         lock (_followersLock)
         {
             foreach (var (shard, follower) in _followers.ToList())
@@ -280,14 +309,24 @@ internal sealed partial class ShardNodeRuntime : IDisposable
                 if (wanted.ContainsKey(shard) || promoting.Contains(new ShardKey(shard)))
                     continue;
                 _followers.Remove(shard);
-                stopped.Add(follower);
+                _mirrors.Remove(follower, out var mirrored);
+                stopped.Add((follower, mirrored));
             }
 
             foreach (var replica in wanted.Values)
             {
                 if (!_followers.TryGetValue(replica.Shard, out var follower))
                 {
-                    follower = CreateFollower(replica);
+                    try
+                    {
+                        follower = CreateFollower(replica);
+                    }
+                    catch (Exception exception)
+                    {
+                        LogReplicaFollowFailed(_logger, replica.Shard, exception.Message);
+                        continue;
+                    }
+
                     _followers[replica.Shard] = follower;
                 }
 
@@ -301,26 +340,125 @@ internal sealed partial class ShardNodeRuntime : IDisposable
             }
         }
 
-        foreach (var follower in stopped)
-        {
-            lock (follower)
-                follower.Dispose();
-        }
+        foreach (var (follower, mirrored) in stopped)
+            StopReplica(follower, mirrored);
     }
 
+    private static void StopReplica(LogFollower follower, MirroredReplica? mirrored)
+    {
+        Task? refreshing;
+        lock (follower)
+        {
+            follower.Dispose();
+            refreshing = mirrored?.Refreshing;
+        }
+
+        if (mirrored is null)
+            return;
+
+        // The copy goes once nothing is writing it; the caller does not wait for a download.
+        if (refreshing is { IsCompleted: false })
+            _ = refreshing.ContinueWith(_ => mirrored.Mirror.Dispose(), TaskScheduler.Default);
+        else
+            mirrored.Mirror.Dispose();
+    }
+
+    /// <summary>
+    /// A follower of the shard's log: the owner's own directory where the storage is the directory,
+    /// and otherwise a copy of the shard on this node, kept up from the storage. Caller holds
+    /// <see cref="_followersLock"/>.
+    /// </summary>
     private LogFollower CreateFollower(ReplicaDto replica)
     {
         var options = MelangeOptionsClone.DeepClone(_options.CurrentValue);
-        options.CommitLog.Path = Path.Combine(Cluster.ShardDataPath, $"shard-{replica.Shard}", "log");
+        var mirror = ShardStorage.Follow(replica.Shard, Cluster.ShardDataPath);
+        options.CommitLog.Path = Path.Combine(
+            mirror?.Directory ?? Path.Combine(Cluster.ShardDataPath, $"shard-{replica.Shard}"), "log");
         options.HotStore.Path = Path.Combine(LocalScratch, $"replica-{replica.Shard}");
         var schema = _services.GetRequiredService<SchemaRegistry>();
         ApplyReplicaResidency(options, schema, Cluster.ReplicaResidency);
-        return new LogFollower(
+        var follower = new LogFollower(
             options,
             schema,
             replica.Originator,
             _loggerFactory,
             _services.GetService<IHotStoreProvider>());
+        if (mirror is not null)
+            _mirrors[follower] = new MirroredReplica(mirror);
+        return follower;
+    }
+
+    /// <summary>
+    /// Brings a mirrored replica's copy on: starts a refresh when the owner's stored LSN is past it,
+    /// on a task of its own, so one replica's download does not hold up the others. True when the
+    /// copy can be read now. Caller holds the follower's lock.
+    /// </summary>
+    private bool AdvanceMirror(ulong shard, LogFollower follower, MirroredReplica mirrored)
+    {
+        if (mirrored.Refreshing is { } running)
+        {
+            if (!running.IsCompleted)
+                return false; // Its files are changing.
+            mirrored.Refreshing = null;
+            if (running.Exception is { } failure)
+            {
+                mirrored.Ready = false;
+                if (!mirrored.Failing)
+                    LogReplicaFollowFailed(_logger, shard, failure.GetBaseException().Message);
+                mirrored.Failing = true;
+            }
+            else
+            {
+                mirrored.Failing = false;
+            }
+        }
+
+        if ((!mirrored.Ready || follower.Ceiling > mirrored.Mirror.HeadLsn)
+            && (mirrored.Started == 0 || _time.GetElapsedTime(mirrored.Started) >= ReplicaRefreshInterval))
+        {
+            mirrored.Started = _time.GetTimestamp();
+            mirrored.Refreshing = Task.Run(() =>
+            {
+                mirrored.Ready = mirrored.Mirror.Refresh();
+            });
+            return false;
+        }
+
+        return mirrored.Ready;
+    }
+
+    /// <summary>
+    /// Takes this node's replica of a shard about to be opened, when it follows a copy: the copy goes
+    /// to the storage's open, which may keep it, so it must stop changing first. A replica of a
+    /// directory is taken later, by <see cref="TakeReplica"/>, once the open has fenced the owner.
+    /// </summary>
+    private (LogFollower? Follower, IShardMirror? Mirror) TakeMirroredReplica(ShardKey shard)
+    {
+        LogFollower? follower;
+        MirroredReplica? mirrored;
+        lock (_followersLock)
+        {
+            if (!_followers.TryGetValue(shard.Value, out follower) || !_mirrors.Remove(follower, out mirrored))
+                return (null, null);
+            _followers.Remove(shard.Value);
+        }
+
+        Task? refreshing;
+        lock (follower)
+        {
+            refreshing = mirrored.Refreshing;
+        }
+
+        try
+        {
+            refreshing?.Wait();
+        }
+        catch (AggregateException exception)
+        {
+            LogReplicaFollowFailed(_logger, shard.Value, exception.GetBaseException().Message);
+        }
+
+        return (follower, mirrored.Mirror);
     }
 
     /// <summary>
@@ -338,6 +476,11 @@ internal sealed partial class ShardNodeRuntime : IDisposable
                 return null;
         }
 
+        return ReleaseReplica(shard, follower);
+    }
+
+    private WarmStart? ReleaseReplica(ShardKey shard, LogFollower follower)
+    {
         // The poll loop may hold it mid-poll; the lock waits that out, and the loop skips a
         // disposed follower afterwards.
         lock (follower)
@@ -374,16 +517,29 @@ internal sealed partial class ShardNodeRuntime : IDisposable
     {
         while (!_stopped.IsCancellationRequested)
         {
-            List<(ulong Shard, LogFollower Follower)> followers;
+            List<(ulong Shard, LogFollower Follower, MirroredReplica? Mirrored)> followers;
             lock (_followersLock)
             {
-                followers = [.. _followers.Select(static pair => (pair.Key, pair.Value))];
+                followers = [.. _followers.Select(pair => (pair.Key, pair.Value, _mirrors.GetValueOrDefault(pair.Value)))];
             }
 
-            foreach (var (shard, follower) in followers)
+            foreach (var (shard, follower, mirrored) in followers)
             {
                 lock (follower)
                 {
+                    // Taken or stopped since the list was read: its copy is someone else's now.
+                    if (mirrored is not null)
+                    {
+                        lock (_followersLock)
+                        {
+                            if (!_mirrors.ContainsKey(follower))
+                                continue;
+                        }
+
+                        if (!AdvanceMirror(shard, follower, mirrored))
+                            continue;
+                    }
+
                     try
                     {
                         follower.Poll();
@@ -977,6 +1133,8 @@ internal sealed partial class ShardNodeRuntime : IDisposable
     {
         ShardRuntime? runtime = null;
         IShardStore? unowned = null;
+        LogFollower? replica = null;
+        IShardMirror? mirror = null;
         try
         {
             ShardAssignment assignment;
@@ -989,6 +1147,9 @@ internal sealed partial class ShardNodeRuntime : IDisposable
             BeforeOpen?.Invoke(shard);
             var started = _time.GetTimestamp();
 
+            // A replica that follows a copy hands the copy to the open (phase 39).
+            (replica, mirror) = TakeMirroredReplica(shard);
+
             // The storage fences previous owners and hands over the shard's directory.
             var store = ShardStorage.Open(new ShardStoreRequest
             {
@@ -996,6 +1157,7 @@ internal sealed partial class ShardNodeRuntime : IDisposable
                 Term = assignment.FencingToken,
                 Options = _options.CurrentValue,
                 LoggerFactory = _loggerFactory,
+                Mirror = mirror,
             });
             unowned = store;
 
@@ -1019,7 +1181,7 @@ internal sealed partial class ShardNodeRuntime : IDisposable
                 _time,
                 _authenticator,
                 _sessions,
-                () => TakeReplica(shard));
+                () => replica is { } taken ? ReleaseReplica(shard, taken) : TakeReplica(shard));
             CatchUpReplicated(shard, runtime);
             var openMs = _time.GetElapsedTime(started).TotalMilliseconds;
 
@@ -1073,6 +1235,8 @@ internal sealed partial class ShardNodeRuntime : IDisposable
         {
             runtime?.Dispose();
             unowned?.Dispose();
+            replica?.Dispose(); // Nothing to do once its projection has been handed over.
+            mirror?.Dispose(); // Keeps what the store took.
             lock (_shardsLock)
             {
                 _opening.Remove(shard);
@@ -1521,15 +1685,15 @@ internal sealed partial class ShardNodeRuntime : IDisposable
 
             // The path is derived, not remembered, so a node that restarted between the two halves
             // still finishes the job rather than reporting success over a directory it left behind.
+            directory = Path.Combine(Cluster.ShardDataPath, $"shard-{shard.Value}");
             if (_reaping.TryGetValue(shard, out var pending))
             {
-                directory = pending.Directory;
+                // A filesystem shard's directory as it was open; any other storage's working copies
+                // are all in the shard's folder.
+                if (ShardStorage.Kind == ShardStorageKind.FileSystem)
+                    directory = pending.Directory;
                 if (term == 0)
                     term = pending.Term;
-            }
-            else
-            {
-                directory = Path.Combine(Cluster.ShardDataPath, $"shard-{shard.Value}");
             }
 
             // Re-marked with a fresh timestamp: the delete runs outside the lock, and an assignment
@@ -1566,7 +1730,7 @@ internal sealed partial class ShardNodeRuntime : IDisposable
                         false, $"{shard} has been opened under a term above {term} since it was reaped; nothing was removed.");
                 }
 
-                // The working copy is a copy of what has just gone. Only one the storage made.
+                // The working copies are copies of what has just gone. Only a folder the storage made.
                 if (File.Exists(Path.Combine(directory, ShardStoreRequest.WorkingCopyMarker)))
                     Directory.Delete(directory, recursive: true);
             }
@@ -2152,16 +2316,16 @@ internal sealed partial class ShardNodeRuntime : IDisposable
         // its thread, which then exits.
         _handoffScheduler.Dispose();
         _livenessMeter.Dispose();
+        List<(LogFollower Follower, MirroredReplica? Mirrored)> replicas;
         lock (_followersLock)
         {
-            foreach (var follower in _followers.Values)
-            {
-                lock (follower)
-                    follower.Dispose();
-            }
-
+            replicas = [.. _followers.Values.Select(follower => (follower, _mirrors.GetValueOrDefault(follower)))];
             _followers.Clear();
+            _mirrors.Clear();
         }
+
+        foreach (var (follower, mirrored) in replicas)
+            StopReplica(follower, mirrored);
 
         // An open in flight holds the shard's log and store; let it finish and close itself (it
         // sees the stop and abandons) rather than leave those handles to a node that no longer
