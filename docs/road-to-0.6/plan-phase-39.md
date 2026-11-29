@@ -77,7 +77,7 @@ was in the blob and nothing landed after. What a takeover's parts cost there:
 | Replace the manifest, p50 / p99 ms | 5.9 / 15.3 | 4.4 / 5.1 |
 | Download a sealed 256 MiB segment | 180 MB/s | 296 MB/s |
 
-Append latency is still being measured.
+Append latency, measured the same night, is [below](#measured-2026-11-29-append-latency).
 
 From the documentation: an append blob takes at most **50,000 appends**, of up to 4 MiB each (100
 MiB in preview).
@@ -425,3 +425,30 @@ stored, and AutoInc ids allocated by them are allocated again.
 - Deploying to Azure from Aspire (decision 5).
 - Reusing a restarted node's local copy instead of downloading again. It is worth doing once
   takeover times are measured.
+
+## Measured (2026-11-29): append latency
+
+`tools/MelangeDB.AzureProbe` with `--interval-ms 500`, on a `Standard_D4as_v7` in East US against
+a Standard (GPv2, hot, LRS) and a Premium block blob (LRS) account, both at once. Every writer
+appended once per 500 ms, as `FsyncPolicy = Interval` with that interval would. 320,419 writes,
+**no errors**.
+
+| Cell | Writers | Standard p50 / p99 / max ms | Premium p50 / p99 / max ms |
+| --- | --- | --- | --- |
+| 1 KiB | 1 | 5.4 / 13 / 105 | 6.0 / 7.1 / 110 |
+| 1 KiB | 16 | 5.7 / 18 / 92 | 4.7 / 5.5 / 139 |
+| 16 KiB | 1 | 5.9 / 31 / 88 | 6.0 / 7.8 / 130 |
+| 16 KiB | 16 | 5.8 / 22 / 121 | 4.8 / 5.6 / 81 |
+| 256 KiB | 1 | 14 / 74 / 150 | 24 / 31 / 136 |
+| 256 KiB | 16 | 14 / 54 / 267 | 11 / 26 / 153 |
+| 1 MiB | 1 | 23 / 97 / 132 | 16 / 33 / 138 |
+| 1 MiB | 16 | 22 / 97 / 372 | 15 / 31 / 65 |
+| Soak, one hour, 4 KiB | 16 | 5.8 / 23 / 380 | 4.8 / 5.7 / 142 |
+
+- **Small appends are typically 5 to 6 ms on either tier.** Premium's tail is much tighter.
+- **No append took as long as the interval** (380 ms at worst), so under `Interval = 500` the loss
+  window is the interval plus a few milliseconds, typically.
+- **Under `OnCommit` a commit would wait about this long** at a low commit rate. This run was paced,
+  so it says nothing about appends back to back.
+- The one-writer cells have about 600 samples each, so their tails are a handful of requests.
+
