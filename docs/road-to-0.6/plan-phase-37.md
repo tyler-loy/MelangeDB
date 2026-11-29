@@ -422,6 +422,21 @@ The four settled ones are above. Taken here, within them:
 5. *The buffer's time.* Local arrival time, monotonic: the wire carries LSNs, not commit times, and
    the delay line smooths arrival jitter, which is what the player sees.
 
+## Measured (2026-11-28)
+
+Done: for the conflated position table, rows delivered per viewer fell by about a quarter at the
+same visual result. The full table is in
+[LOAD-TESTING.md](../LOAD-TESTING.md#conflation-phase-37-2026-11-28). In the order A B B A, A
+without `--conflate-positions` and B with it, same build:
+
+- **1,200 players:** 314 and 327 rows per client a second (A) against 239 and 245 (B); 124,900
+  rows a second composed away. Call-to-delta p50 421–476 ms against 268–343 ms; p99 about the
+  same (5.1–5.7 s).
+- **1,600 players:** 367 and 387 against 284 and 291; 221,000–234,000 rows a second composed away.
+  Call-to-delta p50 1.1–1.7 s against 0.37–0.44 s, p99 7.5–8.3 s against 4.1–4.3 s. Rejected
+  calls about 10,000 and 21,000 against 0 and 450.
+- **Cost:** none measurable; B used about a core less and half the GC pause time.
+
 ## Built (2026-11-28)
 
 As designed above, with these specifics:

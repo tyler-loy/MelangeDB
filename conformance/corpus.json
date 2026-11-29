@@ -2111,7 +2111,7 @@
       "descriptorsFrom": null,
       "steps": [
         {
-          "send": "Hello offering protocol versions 2-3 with a bearer token.",
+          "send": "Hello offering protocol versions 3-3 with a bearer token.",
           "receive": [
             {
               "hex": "98020003c4100000000000000000000000000000c0dec410000000000000000000000000000e70c411a8485454502f312e31c4206f5043b83b1d20c3ec91d9fda0c42c744a3507ff849d1bcb26a86c2fd05ae56d",

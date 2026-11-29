@@ -94,6 +94,12 @@ runs all of them against this release.
     Merging happens on the node serving the subscription (the shard node, or the hub), in the
     connection's own queue; the backpressure ledger is credited by what a merge changes, so a slow
     client on a conflated table stays under `Subscriptions:MaxBufferedBytes` far longer.
+  - **Measured** (the game's shape, 16 shards, the position table conflated against the same build
+    without it, interleaved): rows delivered per viewer fell by about a quarter, from 314–327 to
+    239–245 a second at 1,200 players and from 367–387 to 284–291 at 1,600, with about 30% fewer
+    bytes. At 1,600 players call-to-delta p50 fell from 1.1–1.7 s to 0.37–0.44 s and p99 from
+    7.5–8.3 s to 4.1–4.3 s, and rejected calls from about 10,000 and 21,000 to 0 and 450
+    ([LOAD-TESTING.md](docs/LOAD-TESTING.md#conflation-phase-37-2026-11-28)).
   - **The schema says so:** the manifest marks the table `"conflate": true` (omitted otherwise, so
     existing manifests and schema hashes are unchanged), C# table handles expose `Conflated`, and
     TypeScript codecs carry `conflated: true`. `Conflate` on a table no client can subscribe to is
