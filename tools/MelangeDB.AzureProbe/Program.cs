@@ -30,10 +30,11 @@ using var terminate = PosixSignalRegistration.Create(PosixSignal.SIGTERM, contex
 });
 
 var cells = new List<CellPlan>();
+double? paced = options.Interval is { } every ? 1 / every.TotalSeconds : null;
 if (options.Command is "all" or "latency")
-    cells.AddRange(LatencyCells(options.CellDuration));
+    cells.AddRange(LatencyCells(options.CellDuration, paced));
 if (options.Command is "all" or "soak")
-    cells.Add(new CellPlan("soak", options.SoakShards, 4 * 1024, options.SoakRate, options.SoakDuration));
+    cells.Add(new CellPlan("soak", options.SoakShards, 4 * 1024, paced ?? options.SoakRate, options.SoakDuration));
 
 if (cells.Count == 0)
 {
@@ -56,7 +57,14 @@ var report = new Report(Path.Combine(options.OutputDirectory, DateTime.UtcNow.To
 report.Line("# MelangeDB Azure Blob probe");
 report.Line();
 report.Line(Invariant($"Started {DateTime.UtcNow:yyyy-MM-dd HH:mm} UTC on {await WhereAsync()}, {Environment.ProcessorCount} processors, {RuntimeInformation.OSDescription}."));
-report.Line(Invariant($"Command: {options.Command}; latency cells of {options.CellDuration.TotalMinutes} min; soak of {options.SoakDuration.TotalMinutes} min, {options.SoakShards} writers at {options.SoakRate}/s."));
+report.Line($"Command: {options.Command}.");
+if (cells.Count > 0)
+{
+    report.Line(Invariant($"Latency cells of {options.CellDuration.TotalMinutes} min; soak of {options.SoakDuration.TotalMinutes} min with {options.SoakShards} writers."));
+    report.Line(options.Interval is { } paces
+        ? Invariant($"**Paced: every writer appends once per {paces.TotalMilliseconds} ms**, as `CommitLog:FsyncPolicy = Interval` with that `FsyncIntervalMs` would.")
+        : "Unpaced: one append in flight per writer, up to the cap shown.");
+}
 
 var problems = 0;
 foreach (var spec in options.Accounts)
@@ -148,12 +156,13 @@ report.Line(stop.IsCancellationRequested ? "Run interrupted." : "Run finished.")
 Console.WriteLine($"Report: {report.FilePath}");
 return stop.IsCancellationRequested ? 130 : problems > 0 ? 2 : 0;
 
-// Group commit keeps one append in flight per shard, so each writer does too. The cap bounds the
-// bill, and the biggest size is capped lower so a run does not move hundreds of gigabytes.
-static IEnumerable<CellPlan> LatencyCells(TimeSpan duration) =>
-    from bytes in new[] { 1024, 16 * 1024, 256 * 1024 }
+// Group commit keeps one append in flight per shard, so each writer does too. Unpaced, the cap
+// bounds the bill, and the biggest size is capped lower so a run does not move hundreds of
+// gigabytes. Paced, every writer keeps the interval, and a 1 MiB batch is worth timing too.
+static IEnumerable<CellPlan> LatencyCells(TimeSpan duration, double? paced) =>
+    from bytes in paced is null ? [1024, 16 * 1024, 256 * 1024] : new[] { 1024, 16 * 1024, 256 * 1024, 1024 * 1024 }
     from writers in new[] { 1, 16 }
-    select new CellPlan($"{bytes / 1024}k-x{writers}", writers, bytes, bytes >= 256 * 1024 ? 20 : 200, duration);
+    select new CellPlan($"{bytes / 1024}k-x{writers}", writers, bytes, paced ?? (bytes >= 256 * 1024 ? 20 : 200), duration);
 
 static string Invariant(FormattableString text) => FormattableString.Invariant(text);
 

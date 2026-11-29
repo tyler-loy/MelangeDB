@@ -11,6 +11,7 @@ internal sealed record Options(
     TimeSpan SoakDuration,
     int SoakShards,
     int SoakRate,
+    TimeSpan? Interval,
     long MaxWrites,
     string OutputDirectory)
 {
@@ -26,6 +27,9 @@ internal sealed record Options(
           --soak-minutes <n>   length of the soak (default 60)
           --shards <n>         writers in the soak (default 16)
           --rate <n>           appends per second per soak writer (default 20)
+          --interval-ms <n>    every writer, in every cell and the soak, appends once per <n> ms, as
+                               CommitLog:FsyncPolicy = Interval would; adds 1 MiB cells, for the
+                               bigger batches that builds up. Overrides --rate.
           --max-writes <n>     stop an account's measurements after this many writes (default 5000000)
           --price <label>=<n>  US dollars per 10,000 writes, for the cost lines
                                (default 0.0175 for a label containing "premium", else 0.05)
@@ -48,6 +52,7 @@ internal sealed record Options(
         var soak = 60.0;
         var shards = 16;
         var rate = 20;
+        TimeSpan? interval = null;
         var maxWrites = 5_000_000L;
         var output = "probe-results";
 
@@ -78,6 +83,9 @@ internal sealed record Options(
                 case "--rate":
                     rate = Whole(flag, value);
                     break;
+                case "--interval-ms":
+                    interval = TimeSpan.FromMilliseconds(Whole(flag, value));
+                    break;
                 case "--max-writes":
                     maxWrites = Whole(flag, value);
                     break;
@@ -100,7 +108,7 @@ internal sealed record Options(
             prices.TryGetValue(a.Label, out var p)
                 ? p
                 : a.Label.Contains("premium", StringComparison.OrdinalIgnoreCase) ? 0.0175m : 0.05m)).ToList();
-        return new Options(command, specs, TimeSpan.FromMinutes(cell), TimeSpan.FromMinutes(soak), shards, rate, maxWrites, output);
+        return new Options(command, specs, TimeSpan.FromMinutes(cell), TimeSpan.FromMinutes(soak), shards, rate, interval, maxWrites, output);
     }
 
     private static (string, string) Pair(string flag, string value)

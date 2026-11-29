@@ -23,6 +23,9 @@ Premium** at East US LRS list prices (2026-11-28). It prints the estimate before
 stops an account at `--max-writes` (5,000,000). Add a few hours of VM time; a `Standard_D4as_v5`
 was $0.172 an hour. One account takes about 1.5 hours.
 
+To measure what `CommitLog:FsyncPolicy = Interval` would cost instead, add `--interval-ms 500`:
+every writer then appends once per 500 ms, a 1 MiB cell is added, and an account costs about $1.
+
 ## Set up
 
 In Windows PowerShell, signed in with `az login`. Storage account names are global, lowercase

@@ -7,7 +7,7 @@ using Azure.Storage.Blobs.Specialized;
 namespace MelangeDB.AzureProbe;
 
 /// <summary>One measurement: this many writers, appending this many bytes, at most this often, for this long.</summary>
-internal sealed record CellPlan(string Name, int Writers, int Bytes, int RatePerWriter, TimeSpan Duration)
+internal sealed record CellPlan(string Name, int Writers, int Bytes, double RatePerWriter, TimeSpan Duration)
 {
     public long PlannedWrites => (long)(Writers * RatePerWriter * Duration.TotalSeconds);
 }
@@ -123,7 +123,8 @@ internal static class Cell
         public async Task RunAsync(CancellationToken cancellationToken)
         {
             var interval = TimeSpan.FromSeconds(1.0 / plan.RatePerWriter);
-            var next = clock.Elapsed;
+            // Shards' timers are not in step, so the writers' first appends are spread over one interval.
+            var next = clock.Elapsed + (interval * index / plan.Writers);
             try
             {
                 while (clock.Elapsed < plan.Duration && !account.BudgetSpent && !cancellationToken.IsCancellationRequested)
