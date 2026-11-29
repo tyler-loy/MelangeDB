@@ -297,8 +297,11 @@ called production-ready until step 0's numbers are in.**
 
 ## Decisions
 
-1. *Where this goes.* Taken: 0.7. 0.6 is built and waiting to be released, and step 1 refactors
-   the commit log's flush path.
+1. *Where this goes.* Ships in 0.6, marked beta (owner, 2026-11-28). First taken as 0.7, since 0.6
+   was built and waiting to be released and step 1 refactors the commit log's flush path; so step 1
+   has to be behaviour-neutral and cheap on the filesystem path, which every 0.6 user gets. Beta
+   means the package and docs say so, `IShardStorage` is documented as unstable, and a node logs one
+   warning at startup when `AzureBlob` is selected. No `[Experimental]` attribute.
 2. *Real-account measurement.* Taken: build against Azurite, and ship marked experimental if
    step 0 hasn't run. Without it there are no latency claims at all.
 3. *Package and visibility.* Taken: `MelangeDB.Storage.AzureBlob`, with `IShardStorage` public

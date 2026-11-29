@@ -1,6 +1,6 @@
 # Azure Blob probe
 
-Step 0 of [phase 39](../../docs/road-to-0.7/plan-phase-39.md): what append blobs do on a real
+Step 0 of [phase 39](../../docs/road-to-0.6/plan-phase-39.md): what append blobs do on a real
 storage account. It is a tool to run by hand, never part of CI, and it does not use MelangeDB.
 
 For each account it:

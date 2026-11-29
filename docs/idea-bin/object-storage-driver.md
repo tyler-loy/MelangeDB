@@ -1,7 +1,7 @@
 # Shard storage on S3 or Azure Blob
 
 **Update (2026-11-28):** the Azure half is planned as
-[phase 39](../road-to-0.7/plan-phase-39.md), which supersedes the shape below for Azure: append
+[phase 39](../road-to-0.6/plan-phase-39.md), which supersedes the shape below for Azure: append
 blobs and sealing rather than one object per flush. Phase 30 did not build the storage interface
 this entry refers to; phase 39 designs it. **S3 is still undecided** and the shape below is its.
 

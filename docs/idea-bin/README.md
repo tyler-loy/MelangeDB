@@ -52,7 +52,7 @@ links the entry, and neither restates the other's argument.
 | [dev-host-hot-migration.md](dev-host-hot-migration.md) | `dotnet watch` migrates in place instead of dropping clients | The reconnect loop costs more than the fix |
 | [engine-sagas.md](engine-sagas.md) | Declared cross-node sagas: engine-owned outbox, retry, receipts, parking | Every listed consumer flow fits with less code than today |
 | [identity-sharded-hub.md](identity-sharded-hub.md) | Hub `Global` tables partitioned by identity into fixed buckets | Load test or telemetry projects hub saturation before the target population |
-| [object-storage-driver.md](object-storage-driver.md) | Shard logs as write-once chunk objects on S3 or Azure Blob, with conditional writes as the fence | Azure half planned as [phase 39](../road-to-0.7/plan-phase-39.md). S3: a deployment without shared filesystem storage, plus a measured PUT latency and request bill |
+| [object-storage-driver.md](object-storage-driver.md) | Shard logs as write-once chunk objects on S3 or Azure Blob, with conditional writes as the fence | Azure half planned as [phase 39](../road-to-0.6/plan-phase-39.md). S3: a deployment without shared filesystem storage, plus a measured PUT latency and request bill |
 | [distributed-reducers.md](distributed-reducers.md) | A reducer spanning declared participants, optimistic body, short prepare, presumed abort | A named flow a saga cannot make correct, after engine sagas ship |
 | [gateway-scale-out.md](gateway-scale-out.md) | The gateway in processes of its own, several behind a load balancer, reaching the hub over the network | A two-machine measurement where the gateway process, not the shard nodes, is saturated |
 
