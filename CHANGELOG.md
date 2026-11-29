@@ -215,6 +215,13 @@ runs all of them against this release.
 
 ### Fixed
 
+- **`AddMelangeDbInstrumentation()` now exists.** The `MelangeDB.OpenTelemetry` package, its
+  description and [OBSERVABILITY.md](docs/OBSERVABILITY.md) all named the method, but every release
+  up to 0.5.3 published the package with no code in it, so following the docs failed to compile. It
+  now adds `AddMelangeDbInstrumentation()` on `TracerProviderBuilder` and `MeterProviderBuilder`, in
+  OpenTelemetry's own `OpenTelemetry.Trace` and `OpenTelemetry.Metrics` namespaces. Each subscribes
+  the provider to the `MelangeDB` source or meter and nothing else; exporters stay the host's
+  choice. `AddSource("MelangeDB")` and `AddMeter("MelangeDB")`, the workaround, keep working.
 - **A subscription parameter outside its column's range no longer leaves the subscribe unanswered.**
   An integer of the right shape but out of the kind's range (300 for a `UInt8` column, 2^40 for an
   `Int32`) escaped the subscribe path as an exception, so the client waited for a reply that never
