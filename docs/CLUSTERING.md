@@ -359,6 +359,18 @@ error:
   the events, and they would go with the directory.
 - **Not mid-drain.** A drain and a reap both decide where the shard ends up, so they cannot overlap.
 
+**With `Cluster:ShardStorage = AzureBlob`** (beta) the third step deletes the shard from the account
+rather than a directory, and the account refuses late owners, which a filesystem cannot. The shard's
+manifest is not removed but replaced by a tombstone carrying a term above the one the shard was reaped
+under; every owner of that term or earlier is refused, whether it has the shard open, is opening it,
+or was only ever assigned it. Everything those owners wrote is then deleted. A shard that someone has
+opened under a later term is left alone, and the hub abandons a reap if the shard was reassigned while
+the owner was deciding. One small blob per reaped shard remains. A shard key visited again starts at
+the first term, is refused once by the tombstone, and opens on the next heartbeat after the hub raises
+its term, as for any term a log refused ([#314](https://github.com/tyler-loy/MelangeDB/issues/314)).
+If the delete fails (the account was unreachable), the hub logs it (EventId 1752) and the shard's data
+stays: a later visit to the key takes it over again, data and originator.
+
 **The shard key is not reserved.** Arriving there again simply creates a new shard — with a new
 fencing term and a **new originator**, because originators are allocated from a high-water mark and
 a reaped shard's prefix retires with it. Ids minted under it may still be alive in a neighbour, and

@@ -29,7 +29,7 @@ namespace MelangeDB.Storage.AzureBlob;
 public sealed partial class AzureBlobShardStorage : IShardStorage
 {
     /// <summary>Marks a directory as this driver's working copy, the only kind it will empty.</summary>
-    internal const string WorkingCopyMarker = "melange.workingcopy";
+    internal const string WorkingCopyMarker = ShardStoreRequest.WorkingCopyMarker;
 
     private const string ManifestName = "manifest.json";
     private readonly ShardBlobs _blobs;
@@ -85,6 +85,9 @@ public sealed partial class AzureBlobShardStorage : IShardStorage
     /// <summary>Test hook: runs after each step of a takeover, named.</summary>
     internal Action<string>? TakeoverStep { get; set; }
 
+    /// <summary>Test hook: runs after each step of a delete, named.</summary>
+    internal Action<string>? DeleteStep { get; set; }
+
     internal BlobContainerClient Container => _blobs.Container;
 
     internal string ShardRoot(ulong shard) => $"{_prefix}shard-{shard.ToString(CultureInfo.InvariantCulture)}/";
@@ -137,12 +140,18 @@ public sealed partial class AzureBlobShardStorage : IShardStorage
         if (current.Term > request.Term)
         {
             throw new StaleTermException(
-                $"Shard {request.Shard} in Azure Blob storage is at ownership term {current.Term}, and this owner holds term " +
-                $"{request.Term}: another node has owned the shard since.",
+                current.Deleted
+                    ? $"Shard {request.Shard} in Azure Blob storage was deleted at ownership term {current.Term}, and this owner " +
+                      $"holds term {request.Term}. A shard key that is visited again starts once its term is above that."
+                    : $"Shard {request.Shard} in Azure Blob storage is at ownership term {current.Term}, and this owner holds " +
+                      $"term {request.Term}: another node has owned the shard since.",
                 current.Term,
                 request.Term);
         }
 
+        // A deleted shard's manifest names nothing: from here this is a new shard.
+        if (current.Deleted)
+            current = new ShardManifest { Term = request.Term, Owner = "" };
         TakeoverStep?.Invoke("read");
 
         // From here no append to anything listed is accepted, and each length is final.
@@ -272,7 +281,13 @@ public sealed partial class AzureBlobShardStorage : IShardStorage
     public IReadOnlyList<ulong> ListShards()
     {
         EnsureContainer();
-        return [.. ListShardPrefixes().Where(shard => _blobs.TryRead(ShardRoot(shard) + ManifestName) is not null)];
+        return [.. ListShardPrefixes().Where(shard => TryReadManifest(shard) is { Manifest.Deleted: false })];
+    }
+
+    private (ShardManifest Manifest, ETag ETag)? TryReadManifest(ulong shard)
+    {
+        var name = ShardRoot(shard) + ManifestName;
+        return _blobs.TryRead(name) is { } read ? (ShardManifest.Parse(read.Content, name), read.ETag) : null;
     }
 
     /// <summary>Every shard that has a blob under it, in ascending order, whether or not it still has a manifest.</summary>
@@ -358,32 +373,67 @@ public sealed partial class AzureBlobShardStorage : IShardStorage
         }
     }
 
-    public void Delete(ulong shard)
+    public bool Delete(ulong shard, long term)
     {
         EnsureContainer();
         var root = ShardRoot(shard);
         var manifestName = root + ManifestName;
-        while (_blobs.TryRead(manifestName) is { } read)
+        long deletedAt;
+        while (true)
         {
-            // Fence first: a former owner must not append to what is about to go. The manifest,
-            // which holds the originator record (#335), goes next, and with it the shard.
-            var manifest = ShardManifest.Parse(read.Content, manifestName);
-            foreach (var segment in manifest.Segments)
-                _blobs.TrySeal(segment.Name);
-            try
+            var read = TryReadManifest(shard);
+            if (read is { Manifest.Deleted: true } gone)
             {
-                _blobs.Run($"delete '{manifestName}'", ct => _blobs.Container.GetBlobClient(manifestName)
-                    .DeleteIfExists(conditions: new BlobRequestConditions { IfMatch = read.ETag }, cancellationToken: ct).Value);
+                deletedAt = gone.Manifest.Term; // Deleted before: finish removing what was left.
                 break;
             }
-            catch (RequestFailedException failed) when (ShardBlobs.IsConflict(failed))
+
+            if (read is { } live && live.Manifest.Term > term)
+                return false; // A later owner has it, and its data.
+
+            // Fence first: a former owner must not append to what is about to go. Then the manifest
+            // becomes a tombstone, conditionally, so that a takeover which committed meanwhile is
+            // seen, and one that has not committed finds the tombstone. The shard's originator
+            // record goes with it (#335); its reservation stays.
+            if (read is { } current)
             {
-                // Changed meanwhile; seal what it names now.
+                foreach (var segment in current.Manifest.Segments)
+                    _blobs.TrySeal(segment.Name);
+                foreach (var appended in current.Manifest.Appended)
+                    _blobs.TrySeal(appended.Name);
+            }
+
+            DeleteStep?.Invoke("sealed");
+            var tombstone = new ShardManifest { Term = term + 1, Owner = Guid.NewGuid().ToString("N"), Deleted = true };
+            if (_blobs.TryWrite(manifestName, tombstone.Serialize(), read?.ETag) is not null)
+            {
+                deletedAt = tombstone.Term;
+                break;
             }
         }
 
+        DeleteStep?.Invoke("deleted");
+
+        // Only what an owner from before the tombstone wrote: names carry the term, and a shard
+        // created again under this name, which may be happening now, writes under a later one.
         foreach (var name in _blobs.List(root))
-            _blobs.TryDelete(name);
+        {
+            if (TermOf(name.AsSpan(root.Length)) is { } written && written < deletedAt)
+                _blobs.TryDelete(name);
+        }
+
+        return true;
+    }
+
+    /// <summary>The term in a shard blob's name (<c>log/{term}/…</c>, <c>state/{term}-…</c>), or null for a name without one.</summary>
+    internal static long? TermOf(ReadOnlySpan<char> relativeName)
+    {
+        var slash = relativeName.IndexOf('/');
+        return slash > 0
+            && relativeName.Length >= slash + 21
+            && long.TryParse(relativeName.Slice(slash + 1, 20), NumberStyles.None, CultureInfo.InvariantCulture, out var term)
+                ? term
+                : null;
     }
 
     private void EnsureContainer()

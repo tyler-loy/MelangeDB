@@ -20,6 +20,13 @@ internal sealed record ShardManifest
     /// <summary>The incarnation that took the shard last: unique per takeover, so an earlier open of the same term is told apart.</summary>
     public required string Owner { get; init; }
 
+    /// <summary>
+    /// A shard that was deleted: nothing else is named, and <see cref="Term"/> is above every term
+    /// that owned it, so that an owner of one of those cannot create the shard again. The manifest is
+    /// what remains of a deleted shard.
+    /// </summary>
+    public bool Deleted { get; init; }
+
     /// <summary>The highest LSN truncation has removed from the stored log.</summary>
     public ulong BaseLsn { get; init; }
 

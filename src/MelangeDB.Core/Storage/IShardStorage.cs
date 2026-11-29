@@ -52,11 +52,18 @@ public interface IShardStorage
     ulong? ReserveOriginator(ulong shard, ushort originator);
 
     /// <summary>
-    /// Removes everything the storage holds for a shard. The caller makes sure no one should own it
-    /// any more; a former owner that is still running is refused from here on. A shard the storage
-    /// does not hold is not an error.
+    /// Removes what the storage holds for a shard whose last owner held <paramref name="term"/>. The
+    /// caller makes sure no one should own it any more. Returns false, removing nothing, when an
+    /// owner has opened the shard under a later term. A shard the storage does not hold is not an
+    /// error.
+    /// <para>
+    /// Where the storage fences owners, every owner of <paramref name="term"/> or an earlier one is
+    /// refused from here on, whether it has the shard open, is opening it, or has yet to: none of
+    /// them brings the shard back. An <see cref="Open"/> under a later term starts a new, empty
+    /// shard. A storage whose directories are written directly cannot refuse a late owner.
+    /// </para>
     /// </summary>
-    void Delete(ulong shard);
+    bool Delete(ulong shard, long term);
 }
 
 /// <summary>One shard's stored version of a published file. <b>Unstable before 1.0.</b></summary>
@@ -65,6 +72,13 @@ public sealed record StoredShardFile(ulong Shard, byte[] Content);
 /// <summary>What <see cref="IShardStorage.Open"/> needs. <b>Unstable before 1.0.</b></summary>
 public sealed class ShardStoreRequest
 {
+    /// <summary>
+    /// The file by which a store marks <see cref="IShardStore.Directory"/> as a working copy it made:
+    /// what is in such a directory is a copy, and may be removed. A filesystem shard directory never
+    /// holds it.
+    /// </summary>
+    public const string WorkingCopyMarker = "melange.workingcopy";
+
     /// <summary>The shard to open.</summary>
     public required ulong Shard { get; init; }
 

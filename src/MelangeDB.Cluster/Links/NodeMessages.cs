@@ -123,11 +123,13 @@ internal sealed record ShardReap(ulong Shard, long FencingToken);
 
 /// <summary>
 /// The hub telling the owner the membership row is retired and the sealed shard's directory may
-/// go. Carries no fencing token: the shard has no term any more, which is the point. Sent only
-/// after <see cref="ShardReap"/> succeeded, so that an interruption anywhere leaves a shard that
-/// is still openable rather than a retired originator that a stale assignment can re-mint under.
+/// go. Sent only after <see cref="ShardReap"/> succeeded, so that an interruption anywhere leaves a
+/// shard that is still openable rather than a retired originator that a stale assignment can
+/// re-mint under. <see cref="FencingToken"/> is the term the shard was reaped under, which shard
+/// storage other than a filesystem needs to tell the reaped shard from a later one; 0 from a hub
+/// that does not send it.
 /// </summary>
-internal sealed record ShardReapDelete(ulong Shard);
+internal sealed record ShardReapDelete(ulong Shard, long FencingToken = 0);
 
 /// <summary>
 /// What the owner did. <see cref="Refusal"/> is null when the shard was removed, and otherwise

@@ -225,11 +225,11 @@ public abstract class StorageSuite
 
         Assert.Equal([1UL, 2UL, 3UL], a.Storage.ListShards());
 
-        a.Storage.Delete(2);
-        a.Storage.Delete(9); // Not there: nothing to do.
+        Assert.True(a.Storage.Delete(2, 1));
+        Assert.True(a.Storage.Delete(9, 1)); // Not there: not an error.
 
         Assert.Equal([1UL, 3UL], a.Storage.ListShards());
-        using var again = a.Open(2, term: 1);
+        using var again = a.Open(2, term: 3); // A visit again is a new shard, under a later term.
         Assert.Empty(again.Names());
         Assert.Equal(0UL, again.Engine.Log.HeadLsn);
     }
@@ -352,7 +352,7 @@ public sealed class AzureBlobStorageSuiteTests : StorageSuite, IDisposable
 
         // A reaped shard's originator is not given out again: ids minted under it outlive it.
         a.Open(1, term: 1).Dispose();
-        a.Storage.Delete(1);
+        Assert.True(a.Storage.Delete(1, 1));
         Assert.Equal(1UL, b.Storage.ReserveOriginator(3, 5));
     }
 

@@ -68,7 +68,7 @@ internal sealed partial class ShardNodeRuntime : IDisposable
     /// the delete arrives, or by expiry (2 x Cluster:FailureTimeoutMs) — after which the shard
     /// reopens from its untouched directory, which is what "the reap did not happen" has to mean.
     /// </summary>
-    private readonly Dictionary<ShardKey, (DateTimeOffset At, string Directory)> _reaping = [];
+    private readonly Dictionary<ShardKey, (DateTimeOffset At, string Directory, long Term)> _reaping = [];
     private readonly Dictionary<ShardKey, EventForwarder> _forwarders = [];
     private readonly Dictionary<ShardKey, BorderPublisher> _borderPublishers = [];
     private readonly Dictionary<ShardKey, BoundaryMonitor> _boundaryMonitors = [];
@@ -1337,14 +1337,6 @@ internal sealed partial class ShardNodeRuntime : IDisposable
     /// </summary>
     internal ShardReapReply ReapShard(ShardReap reap)
     {
-        // Deleting the local working copy would leave the shard in the storage to come back
-        // (road-to-0.6 phase 39 step 3 deletes it there).
-        if (ShardStorage.Kind != ShardStorageKind.FileSystem)
-        {
-            return new ShardReapReply(
-                false, $"Reaping is not supported with Cluster:ShardStorage = {ShardStorage.Kind} yet; the shard stays.");
-        }
-
         var shard = new ShardKey(reap.Shard);
 
         // A repeat of a reap this node already sealed and closed is answered, not redone: the hub
@@ -1460,7 +1452,7 @@ internal sealed partial class ShardNodeRuntime : IDisposable
 
             // Closed but not destroyed, and marked so this node's own heartbeat cannot reopen it
             // while the hub retires the membership row. Everything up to here is undoable.
-            _reaping[shard] = (_time.GetUtcNow(), directory);
+            _reaping[shard] = (_time.GetUtcNow(), directory, reap.FencingToken);
         }
 
         LogShardSealedForReap(_logger, shard.Value, NodeName, directory);
@@ -1480,6 +1472,17 @@ internal sealed partial class ShardNodeRuntime : IDisposable
     /// </summary>
     private bool ShipEvents(EventForwarder forwarder, ShardRuntime runtime, TimeSpan within)
     {
+        // A shipped log holds what is forwarded to what the storage has, which under
+        // FsyncPolicy = Interval may be a whole interval behind: ship it now.
+        try
+        {
+            runtime.Engine.ShipThrough(runtime.Engine.Log.HeadLsn);
+        }
+        catch (InvalidOperationException)
+        {
+            return false; // The log can ship nothing more.
+        }
+
         forwarder.Kick();
         var deadline = _time.GetUtcNow() + within;
         while (forwarder.Cursor < runtime.Engine.Log.DurableLsn && _time.GetUtcNow() < deadline)
@@ -1505,6 +1508,7 @@ internal sealed partial class ShardNodeRuntime : IDisposable
     {
         var shard = new ShardKey(request.Shard);
         string directory;
+        var term = request.FencingToken;
         lock (_shardsLock)
         {
             if (_shards.ContainsKey(shard))
@@ -1517,13 +1521,20 @@ internal sealed partial class ShardNodeRuntime : IDisposable
 
             // The path is derived, not remembered, so a node that restarted between the two halves
             // still finishes the job rather than reporting success over a directory it left behind.
-            directory = _reaping.TryGetValue(shard, out var pending)
-                ? pending.Directory
-                : Path.Combine(Cluster.ShardDataPath, $"shard-{shard.Value}");
+            if (_reaping.TryGetValue(shard, out var pending))
+            {
+                directory = pending.Directory;
+                if (term == 0)
+                    term = pending.Term;
+            }
+            else
+            {
+                directory = Path.Combine(Cluster.ShardDataPath, $"shard-{shard.Value}");
+            }
 
             // Re-marked with a fresh timestamp: the delete runs outside the lock, and an assignment
             // arriving mid-delete must not open an engine over a directory being emptied.
-            _reaping[shard] = (_time.GetUtcNow(), directory);
+            _reaping[shard] = (_time.GetUtcNow(), directory, term);
         }
 
         try
@@ -1531,12 +1542,33 @@ internal sealed partial class ShardNodeRuntime : IDisposable
             // Outside the lock: a slow delete must not hold every other shard on this node still.
             // The originator record goes first: a delete interrupted after it leaves a directory
             // that can never hand the retired originator back to the hub as a record (#335).
-            if (Directory.Exists(directory))
+            if (ShardStorage.Kind == ShardStorageKind.FileSystem)
             {
-                var record = Path.Combine(directory, "log", OriginatorRecord.FileName);
-                if (File.Exists(record))
-                    File.Delete(record);
-                Directory.Delete(directory, recursive: true);
+                if (Directory.Exists(directory))
+                {
+                    var record = Path.Combine(directory, "log", OriginatorRecord.FileName);
+                    if (File.Exists(record))
+                        File.Delete(record);
+                    Directory.Delete(directory, recursive: true);
+                }
+            }
+            else
+            {
+                if (term == 0)
+                {
+                    return new ShardReapReply(
+                        false, $"'{NodeName}' does not know the term {shard} was reaped under, so it deletes nothing.");
+                }
+
+                if (!ShardStorage.Delete(shard.Value, term))
+                {
+                    return new ShardReapReply(
+                        false, $"{shard} has been opened under a term above {term} since it was reaped; nothing was removed.");
+                }
+
+                // The working copy is a copy of what has just gone. Only one the storage made.
+                if (File.Exists(Path.Combine(directory, ShardStoreRequest.WorkingCopyMarker)))
+                    Directory.Delete(directory, recursive: true);
             }
         }
         finally

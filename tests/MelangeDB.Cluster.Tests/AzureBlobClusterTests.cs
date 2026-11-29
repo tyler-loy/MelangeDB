@@ -155,16 +155,85 @@ public sealed class AzureBlobClusterTests : IAsyncLifetime
         Assert.Equal(100, destination.Engine.CommittedView.Find<PlayerState>(player)!.Value.Gold);
     }
 
-    [Fact]
-    public async Task Reaping_is_refused_rather_than_deleting_only_the_working_copy()
+    [Theory]
+    [InlineData("OnCommit")]
+    [InlineData("Interval")]
+    public async Task Reaping_removes_the_shard_from_the_storage_and_a_visit_again_is_a_new_shard(string policy)
     {
-        await using var cluster = await StartAsync([]);
-        await cluster.EnsureShardOwnedAsync(23); // Empty, so a filesystem cluster would reap it.
+        // Under Interval nothing appends for a minute unless the reap asks for it.
+        var ct = TestContext.Current.CancellationToken;
+        var container = NewContainer();
+        await using var cluster = await StartAsync(
+            new()
+            {
+                ["MelangeDb:CommitLog:FsyncPolicy"] = policy,
+                ["MelangeDb:CommitLog:FsyncIntervalMs"] = "60000",
+            },
+            container: container);
+        var storage = Storage(container);
+        var owner = await cluster.EnsureShardOwnedAsync(23);
+        var shard = owner.Runtime.TryGetShard(new ShardKey(23))!;
+        var directory = shard.Directory;
+        var originator = Recorded(cluster, 23);
 
-        Assert.False(await cluster.Hub.ReapShardAsync(new ShardKey(23), TestContext.Current.CancellationToken));
+        // History that leaves no row behind.
+        shard.ReducerHost.Call("PutDrifter", ClusterFixture.Caller, 23u, 1L, 1);
+        shard.ReducerHost.Call("DeleteDrifter", ClusterFixture.Caller, 1L);
+        Assert.Equal([23UL], storage.ListShards());
 
-        Assert.NotNull(cluster.Hub.Membership.GetAssignment(new ShardKey(23)));
-        Assert.Equal(0, cluster.ShardOf(23).Engine.CommittedView.Count<Mob>());
+        Assert.True(await cluster.Hub.ReapShardAsync(new ShardKey(23), ct));
+
+        Assert.Null(cluster.Hub.Membership.GetAssignment(new ShardKey(23)));
+        Assert.Empty(storage.ListShards());
+        Assert.Empty(ShardOriginators.Inventory(storage));
+        await ClusterFixture.WaitUntilAsync(() => !Directory.Exists(directory), "the working copy went away");
+
+        // The new shard's first term is below the reaped one's: its first open is refused, reported,
+        // and the hub raises it, as for any term a log refused (#314).
+        await cluster.EnsureShardOwnedAsync(23);
+        Assert.NotEqual(originator, Recorded(cluster, 23));
+        Assert.Equal(0, cluster.ShardOf(23).Engine.CommittedView.Count<Drifter>());
+        cluster.ShardOf(23).ReducerHost.Call("PutDrifter", ClusterFixture.Caller, 23u, 2L, 1);
+        Assert.Equal([23UL], storage.ListShards());
+    }
+
+    [Fact]
+    public async Task A_reap_is_abandoned_when_the_shard_moves_while_the_owner_is_deciding()
+    {
+        // The new owner may already be serving the shard, and the delete would remove it.
+        var ct = TestContext.Current.CancellationToken;
+        var container = NewContainer();
+        await using var cluster = await StartAsync([], container: container);
+        var owner = await cluster.EnsureShardOwnedAsync(25);
+        var other = cluster.Nodes.Single(n => n != owner).Name;
+        cluster.Hub.BeforeReapRetireHook = () =>
+        {
+            cluster.Hub.Membership.Reassign(new ShardKey(25), other, DateTimeOffset.UtcNow);
+            return Task.CompletedTask;
+        };
+
+        Assert.False(await cluster.Hub.ReapShardAsync(new ShardKey(25), ct));
+
+        Assert.Equal(other, cluster.Hub.Membership.GetAssignment(new ShardKey(25))!.NodeName);
+        Assert.Equal([25UL], Storage(container).ListShards());
+        await ClusterFixture.WaitUntilAsync(
+            () => cluster.Node(other).Runtime.TryGetShard(new ShardKey(25)) is not null, "the new owner serves the shard");
+    }
+
+    [Fact]
+    public async Task A_shard_that_still_owns_rows_is_refused_a_reap_and_stays_in_the_storage()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var container = NewContainer();
+        await using var cluster = await StartAsync([], container: container);
+        var owner = await cluster.EnsureShardOwnedAsync(24);
+        owner.Runtime.TryGetShard(new ShardKey(24))!.ReducerHost.Call("SpawnMob", ClusterFixture.Caller, 24u, 1);
+
+        Assert.False(await cluster.Hub.ReapShardAsync(new ShardKey(24), ct));
+
+        Assert.NotNull(cluster.Hub.Membership.GetAssignment(new ShardKey(24)));
+        Assert.Equal([24UL], Storage(container).ListShards());
+        Assert.Equal(1, cluster.ShardOf(24).Engine.CommittedView.Count<Mob>());
     }
 
     [Fact]

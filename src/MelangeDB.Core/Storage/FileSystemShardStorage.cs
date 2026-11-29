@@ -79,11 +79,12 @@ public sealed class FileSystemShardStorage : IShardStorage
     /// </summary>
     public ulong? ReserveOriginator(ulong shard, ushort originator) => null;
 
-    public void Delete(ulong shard)
+    /// <summary>The term is not consulted: the directory is the shard, and nothing in it fences a deletion.</summary>
+    public bool Delete(ulong shard, long term)
     {
         var directory = ShardDirectory(shard);
         if (!Directory.Exists(directory))
-            return;
+            return true;
 
         // The originator record first: a delete interrupted after it leaves a directory that can
         // never hand the retired originator back to the hub as a record (#335).
@@ -91,6 +92,7 @@ public sealed class FileSystemShardStorage : IShardStorage
         if (File.Exists(record))
             File.Delete(record);
         Directory.Delete(directory, recursive: true);
+        return true;
     }
 
     private string ShardDirectory(ulong shard) => Path.Combine(_root, $"{DirectoryPrefix}{shard}");

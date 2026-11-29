@@ -246,6 +246,9 @@ internal sealed partial class HubRuntime : IDisposable
     /// <summary>Test hook: awaited before each named drain step ("reassign", "apply").</summary>
     internal Func<string, Task>? DrainStepHook { get; set; }
 
+    /// <summary>Test hook: runs once the owner has sealed a shard for a reap, before its membership row is removed.</summary>
+    internal Func<Task>? BeforeReapRetireHook { get; set; }
+
     /// <summary>Whether a node provisioner is registered — the capacity seam's on/off fact.</summary>
     internal bool HasProvisioner => _provisioner is not null;
 
@@ -864,9 +867,31 @@ internal sealed partial class HubRuntime : IDisposable
                 return false;
             }
 
+            if (BeforeReapRetireHook is { } beforeRetire)
+                await beforeRetire().ConfigureAwait(false);
+
             // The shard is sealed and closed but still on disk. Retiring the row here is what makes
-            // the originator unreachable before anything is destroyed.
-            _membership.RemoveShard(shard);
+            // the originator unreachable before anything is destroyed. With shard storage elsewhere,
+            // not if the shard moved while the owner was deciding: its new owner may be serving it,
+            // and the delete below removes everything up to the term the reap was decided under.
+            // Under the death lock, which is what moves a shard without being asked.
+            if (Cluster.ShardStorage == ShardStorageKind.FileSystem)
+            {
+                _membership.RemoveShard(shard);
+            }
+            else
+            {
+                lock (_deathLock)
+                {
+                    if (_membership.GetAssignment(shard)?.FencingToken != assignment.FencingToken)
+                    {
+                        LogShardReapRefused(_logger, shard.Value, owner, "the shard was reassigned while the reap was being decided");
+                        return false;
+                    }
+
+                    _membership.RemoveShard(shard);
+                }
+            }
 
             // A reaped shard never reports again, and freshness only ages a sample out of the
             // holding-nothing list — Snapshot() and the observable gauges would go on publishing a
@@ -879,7 +904,7 @@ internal sealed partial class HubRuntime : IDisposable
             try
             {
                 var deleted = await link.RequestAsync(
-                    "shard-reap-delete", new ShardReapDelete(shard.Value), ct, stepTimeoutMs).ConfigureAwait(false);
+                    "shard-reap-delete", new ShardReapDelete(shard.Value, assignment.FencingToken), ct, stepTimeoutMs).ConfigureAwait(false);
                 if (deleted?.Read<ShardReapReply>() is { Reaped: false } refusal)
                     LogShardReapDeleteFailed(_logger, shard.Value, owner, refusal.Refusal ?? "no reason given");
             }
@@ -2580,7 +2605,8 @@ internal sealed partial class HubRuntime : IDisposable
     [LoggerMessage(EventId = 1752, EventName = "ShardReapDeleteFailed", Level = LogLevel.Error,
         Message = "Shard {Shard} was reaped — its membership row is gone and its originator is retired — but node '{Owner}' did not confirm the " +
             "delete of its directory ({Reason}). The shard is out of the cluster and no ids can collide; what is left is an orphaned directory on " +
-            "that node, to be removed by hand. Visiting the key again creates a new shard under a new originator.")]
+            "that node, or the shard's data in the shard storage, to be removed by hand. Visiting the key again creates a new shard under a " +
+            "new originator.")]
     private static partial void LogShardReapDeleteFailed(ILogger logger, ulong shard, string owner, string reason);
 
     [LoggerMessage(EventId = 1749, EventName = "ShardReapRefused", Level = LogLevel.Information,
