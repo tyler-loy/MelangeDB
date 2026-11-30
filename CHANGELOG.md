@@ -157,9 +157,9 @@ runs all of them against this release.
   disk, as with `AzureBlob`, and every cluster behaviour of the blob storage carries over: replicas,
   failover, the hand-back of a shard whose storage is out of reach, originators, reaping, the hub's
   backup, and `melange shards push|pull`.
-  - **It is beta, and has not run against a real account.** Azure Files has no emulator. The driver
-    was built and tested against an in-memory share that does what a provisioned v2 SSD share was
-    measured to do (2026-11-29). The same suites run against a real share when
+  - **It is beta.** Azure Files has no emulator. The driver was built and tested against an in-memory
+    share that does what a provisioned v2 SSD share was measured to do (2026-11-29), and its suites
+    passed once against a real share. The same suites run against a real share when
     `MELANGE_TEST_AZURE_FILES_URI` or `_CONNECTION` is set ([RELEASING.md](docs/RELEASING.md)). A
     shard node logs EventId 1776 at startup.
   - **The fence is the file lease.** A takeover takes the manifest's lease, reads the manifest again,
@@ -174,10 +174,14 @@ runs all of them against this release.
     SMB: the driver never creates one, and refuses a missing or NFS share. An identity needs **Storage
     File Data Privileged Contributor**, because the REST API takes an identity only with the backup
     intent, which the driver sends. New settings: `Cluster:AzureFiles:ServiceUri`, `ConnectionString`,
-    `Share` (default `melange-shards`), `Prefix`, and `MinAppendIntervalMs` (default 20, which keeps a
-    busy shard to 50 writes a second of the share's IOPS budget).
-  - **Capacity:** each log segment counts against the share's used capacity at its full 64 MiB,
-    written or not.
+    `Share` (default `melange-shards`), `Prefix`, `MinAppendIntervalMs` (default 20, which keeps a busy
+    shard to 50 writes a second of the share's IOPS budget) and `SegmentBytes` (default 16 MiB).
+  - **Capacity:** a share counts every file at its full size, written or not, so each open shard
+    takes its live and next log segments (`Cluster:AzureFiles:SegmentBytes`, 16 MiB each by default)
+    and a 2 MiB manifest before it holds any data ([the arithmetic](docs/CLUSTERING.md#shards-on-azure-files-beta)).
+    A full share is named in the refusal: *the share '…' is full; raise its provisioned size*.
+  - **Refusals say why**, with either driver: a refusal's message carries the service's status and
+    error code, such as `(403 AuthorizationFailure)`, so a node's log shows the cause.
   - **CLI:** `melange shards push|pull --azure-files <endpoint | env:NAME> [--share <name>] [--prefix <prefix>]`.
   - **Also:** `ShardLogMaterializer.AddSegment(term, stream, zeroTail: true)` reads a segment stored in
     a file of a fixed size; the existing overload is unchanged. The blob driver and the filesystem

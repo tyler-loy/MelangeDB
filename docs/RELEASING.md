@@ -440,8 +440,11 @@ by default: Azure Files has no emulator, so they need no Docker, and CI runs the
 because the driver uses the REST API's backup intent) or `MELANGE_TEST_AZURE_FILES_CONNECTION=<connection
 string>` runs them against a real share instead, named by `MELANGE_TEST_AZURE_FILES_SHARE` (default
 `melange-tests`). The share must exist and use SMB; the tests never create one. Each test works under
-a directory of its own in the share and leaves it, so use a share kept for testing and empty it
-afterwards. On a real share the tests that tear a write part way skip (only the in-memory share can),
+a directory of its own in the share, with 1 MiB log segments, and removes the directory when it is done
+(a cluster test, once no second cluster will start over the same place); a removal that fails leaves
+litter and does not fail the test, so look for `t…`, `c…` and `probe-…` directories after an interrupted
+run. Size the share for the largest test running at once, not the whole run: about 32 GiB filled up
+before the cleanup existed, and 128 GiB passed. On a real share the tests that tear a write part way skip (only the in-memory share can),
 and the checks the in-memory share makes of every call (no create over a file, no change to a leased
 file without its lease) are made from the requests alone. A run by hand, from a VM in the account's
 region:

@@ -769,6 +769,13 @@ that the hub moved the shard on. A stream of them means two nodes keep taking th
 hub has already passed, which the hub's own log explains. `1902 ShardStorageFenced` there means a write was
 refused for its lease (412) because another owner took it.
 
+With either driver, **a refusal's message carries what the service said**: `(403 AuthorizationFailure)`,
+`(503 ServerBusy)` after the deadline, and so on, in the opening, identity, write and replica messages
+that `1753 ShardOpenFailed`, `1777 ShardStorageUnreachable` and the replica's failure log. A full Azure
+Files share is named outright: `the share '…' is full; raise its provisioned size (403
+ShareSizeLimitReached)`. It is handed back like any refusal, every node finds the same, and the hub then
+leaves the shard unserved (`1779`) until the share is raised.
+
 **A shard whose storage stays out** past the deadline logs `1018 ShardLogShipFailed` and refuses writes.
 Its node closes it and reports it with its next heartbeat (`1777 ShardStorageUnreachable`, Warning, also
 when the account or this node's credential refused an open or an append), and the hub gives it to another

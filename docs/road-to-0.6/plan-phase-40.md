@@ -1,7 +1,7 @@
 # Phase 40: shard storage on Azure Files
 
-**Status:** built (2026-11-29), beta, against an in-memory share; **not run against a real account**.
-See [Built](#built). The [decisions](#decisions) are the owner's to change.
+**Status:** built (2026-11-29), beta. Its suites passed against a real provisioned v2 share once,
+after which three things were fixed ([below](#run-against-a-real-share-2026-11-29)). See [Built](#built). The [decisions](#decisions) are the owner's to change.
 
 ## Why
 
@@ -148,8 +148,8 @@ apart, and handing back is the path the cluster already has and tests.
 
 ### The end of a segment
 
-A file's size is set when it is created, so a segment is a file of a fixed size (64 MiB, or a batch's
-size if larger), written at increasing offsets, one write range (at most 4 MiB) at a time.
+A file's size is set when it is created, so a segment is a file of a fixed size
+(`Cluster:AzureFiles:SegmentBytes`, 16 MiB by default, or a batch's size if larger), written at increasing offsets, one write range (at most 4 MiB) at a time.
 
 - **The data ends at the first frame header that is all zeros**, or at the end of the file on a frame
   boundary. A frame's length is at least 10, so a real header is never zero.
@@ -171,7 +171,7 @@ size if larger), written at increasing offsets, one write range (at most 4 MiB) 
 
 One range write of a fixed-size manifest would be enough only if the service never showed a reader
 part of a range being written, and never applied part of one when a request fails. Neither is
-documented, and neither was measured. So **the manifest file holds two slots of 4 MiB**, each a whole
+documented, and neither was measured. So **the manifest file holds two slots of 1 MiB**, each a whole
 version: magic, version, sequence, length, and the first 8 bytes of a SHA-256 over the sequence,
 length and content. The owner writes the slot not holding the newest version, in one write range,
 under its lease, and retries the same bytes after a lost reply. A reader takes the valid slot with
@@ -182,7 +182,7 @@ the higher sequence:
   step 1) reads again, up to five times. A reader holding the lease is never torn, and a manifest
   with no whole slot is damage to it.
 - A read costs two requests of 64 KiB (more only for a manifest larger than that), and a manifest is
-  limited to 4 MiB.
+  limited to 1 MiB. The file is 2 MiB, which the share counts for every shard, reaped ones included.
 
 Tested with writes torn at every boundary of the header, a torn write over an older version of the
 same slot, a read that meets two writes, and a driver-level test where every manifest write is cut
@@ -214,6 +214,7 @@ off part way and the next owner opens the version before.
 | `Cluster:AzureFiles:Share` | `melange-shards` | The share. **Must exist and use SMB**: never created, and an NFS share is refused |
 | `Cluster:AzureFiles:Prefix` | `""` | A directory in the share, so clusters can share one |
 | `Cluster:AzureFiles:MinAppendIntervalMs` | `20` | Under `OnCommit`, the shortest time between two log writes of a shard |
+| `Cluster:AzureFiles:SegmentBytes` | 16 MiB | Each log segment file's size; 1 MiB to 1 GiB |
 
 **`MinAppendIntervalMs = 20`, and why.** A provisioned v2 share bills no request, so the blob
 driver's reason for 50 ms (the request bill) does not apply. Every share has an IOPS budget instead,
@@ -247,9 +248,20 @@ IOPS are a deployment's choice.
 3. **Saved files as a new file per version**, not one file rewritten in place, for the same reason: a
    reader must never see half a cursor. Each save costs four requests (create, write, rename, delete
    the old version) instead of one. At one save per file per 5 s that is small.
-4. **Segments of 64 MiB**, half the blob driver's 128, because a share counts each file's whole size
-   against its capacity, written or not. A takeover reads only to the data's end, so the size costs
-   no download.
+4. **Segments of 16 MiB by default, a setting** (`Cluster:AzureFiles:SegmentBytes`, 1 MiB to 1 GiB).
+   First built at 64 MiB, a constant. A share counts each file's whole size against its capacity,
+   written or not, and each open shard holds its live segment and the one prepared next, so 64 MiB
+   took 128 MiB of the share per shard before any data (plus an 8 MiB manifest, now 2 MiB). The real
+   run filled a 32 GiB share that way. Nothing argues for larger:
+   - a roll is four or five requests (create, rename, lease, a manifest write), so at 16 MiB a shard
+     that writes 400 KB a second (8 KiB commits at the 20 ms interval) rolls every 40 s;
+   - the 4 MiB write limit does not bind, since a batch larger than a segment gets a file of its own;
+   - a takeover leases only the unsealed segments and reads only to the data's end, so more segments
+     cost it nothing;
+   - truncation removes whole segments, so smaller ones give back space sooner;
+   - the manifest names a few more segments (16 for 256 MiB of log), far inside its 1 MiB.
+   Below 1 MiB, rolls would come every few hundred commits; above 1 GiB, one segment pair would take
+   more than a small share holds.
 5. **Package: in `MelangeDB.Storage.AzureBlob`, as a second storage kind.** The code is cleaner shared:
    the retry engine, metrics, manifest record, working copies, source reading and summaries are one
    copy. A second package would have had to make those public or duplicate them. The cost is the
@@ -263,6 +275,17 @@ IOPS are a deployment's choice.
    does, so a node registers one shard storage: the one its setting names. Registering both is not
    supported. `GetServices` would construct both, and the one not selected would refuse its empty
    settings.
+8. **A full share is handed back, as any refusal is**, with a message that names it. The
+   question was whether 403 `ShareSizeLimitReached` should stay classed as storage this node cannot
+   use, which makes the hub move the shard to another node, where the same share is just as full. It
+   stays. The hub already bounds that: each node is tried at most once per window (six failure
+   timeouts), and once every node has said so the shard stays where it is, unserved (EventId 1779),
+   with `melange-log` unhealthy, which is the alarm wanted. A class of its own would need a new
+   heartbeat report and a hub path to save at most one wasted takeover attempt per node. A running
+   shard is not stopped by a full share at once: its writes go into segments it already has, so it
+   stops only when it needs a new one, and an open (which creates its first segment) fails first.
+   The fix is the share's provisioned size, and the message says so: *the share '…' is full; raise
+   its provisioned size (403 ShareSizeLimitReached)*.
 
 ## Built
 
@@ -323,6 +346,7 @@ asserts no call broke either.
 | `FilesReadTests`, `FilesDeleteTests` | 8 and 15: backup reads under a writing owner, at each read step, with no gap; tombstones, late takeovers at each step, a takeover under a later term or claim, a delete finished twice |
 | `FilesPolicyAndSettingsTests`, `ManifestSlotsTests` | 18 and 9: pacing, `Interval`, lost commits, saved files held to the log, upload intervals, truncation by whole segments, oversized batches, prefixes, durability settings, working copies, settings refused, NFS and missing shares, the checks themselves; the two slots under torn writes and reads |
 | `ZeroTailMaterializerTests` | 11 |
+| `FilesRefusalTests` | 4: a full share named in an open's refusal; an owner that commits until its next segment does not fit, then stops saying so and loses nothing; status and error code in every refusal; segments at the configured size, and a size out of range refused |
 | `FilesTransferTests` | 11: push and pull, as the blob transfer suite |
 
 In `tests/MelangeDB.Cluster.Tests`:
@@ -359,11 +383,57 @@ cover it run:
 | An NFS share refused | 1 |
 | The hand-back: an owner whose manifest lease was broken writes no more | `A_stale_takeover…` |
 
+### Run against a real share (2026-11-29)
+
+The owner ran both suites from a VM in the account's region, with a managed identity, against a
+provisioned v2 SSD SMB share:
+
+- **The driver's suite:** 190 passed and 1 skipped (the torn manifest write, which needs the
+  in-memory share). That includes `FakeShareTests`, so the in-memory share matched the real one row
+  for row.
+- **The cluster suite's Azure Files classes:** 62 of 103 failed at first. The cause was a full share,
+  not the driver's logic. Every open shard took 128 MiB of a 32 GiB share before any data, and the
+  tests left their directories behind, so the share filled, and creates got 403
+  `ShareSizeLimitReached`. On a fresh 128 GiB share the same tree passed 103 of 103 in 5.8 minutes, and
+  left 19.5 GB behind.
+
+That run found three problems, fixed the same day:
+
+1. **A refusal's message hid its cause.** The node logged only "Azure Files refused this node while it
+   opened shard 72", because the node logs an exception's message and not its inner ones. Now every
+   `ShardStorageUnavailableException` that wraps a refusal says what the service said:
+   - it carries the status and error code, such as `(403 AuthorizationFailure)`, and the deadline
+     message the last one, such as `(503 ServerBusy)`;
+   - a full share is named outright: *the share '…' is full; raise its provisioned size (403
+     ShareSizeLimitReached)*;
+   - in Files, that covers the open, the identity, every store write (log, manifest, a new segment,
+     snapshot, saved file, dead letter) and a replica's refresh; refused creates of a new segment and
+     refused snapshots, saved files and dead letters used to surface as the raw `RequestFailedException`;
+   - the blob driver's three such messages carry the status and code too, and otherwise behave as
+     before.
+
+   Tested with the in-memory share given a capacity: an open on a full share, an owner that commits
+   until its next segment does not fit and then stops with the message while losing nothing it was
+   told had committed, and refusals of writes, identity reads, opens and refreshes. The blob fault
+   tests now check the status in the message.
+2. **Capacity per shard:** `Cluster:AzureFiles:SegmentBytes`, 16 MiB by default (decision 4), and the
+   manifest's slots cut from 4 MiB to 1 MiB. A new shard now takes about 34 MiB of the share before
+   any data, against 136 MiB. [CLUSTERING.md](../CLUSTERING.md#shards-on-azure-files-beta) has the
+   arithmetic.
+3. **Tests left their directories on a real share.**
+   - The driver's tests now remove their directory when they finish, on a real share only.
+   - A cluster test's directory goes when the fixture that owns its data root deletes the root: a
+     `Cleanup` hook on `IClusterStorage`, skipped when the fixture keeps its data for a second cluster
+     over the same root.
+   - The tests that name places of their own remove them when the test class is done, after both lives
+     of a cluster over a place.
+   - On a real share the tests use 1 MiB segments.
+   - A cleanup that fails leaves litter and never fails a test.
+
 ### What is still open
 
-- **Not run against a real account.** Everything above ran on the in-memory share. The first run on
-  a real share should check:
-  - `FakeShareTests` there (the fake is only as good as the table);
+- **Run once against a real share**, before the three fixes above, which have run only on the
+  in-memory share; the owner reruns them. Still to look at on a real share:
   - the two unmeasured behaviours named under the table;
   - commit latency and the share's IOPS at `MinAppendIntervalMs = 20`;
   - a takeover's time by shard size;

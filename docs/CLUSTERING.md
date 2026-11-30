@@ -322,7 +322,7 @@ container. **The share is reached through the Files REST API only; nothing mount
 needs only local disk, as with `AzureBlob`. **It is beta** (road-to-0.6
 [phase 40](road-to-0.6/plan-phase-40.md)). Azure Files has no emulator, so the driver was built and
 tested against an in-memory share that behaves as a provisioned v2 SSD share was measured to
-(2026-11-29). It has not run against a real account. The `IShardStorage` interface behind it is
+(2026-11-29). Its suites have passed against a real provisioned v2 share once. The `IShardStorage` interface behind it is
 unstable before 1.0.
 
 Everything in [the Azure Blob section](#shards-on-azure-blob-storage-beta) holds for Files too:
@@ -376,12 +376,34 @@ lease:
 - **No file is created over another.** Creating over a file empties it, so every file is created under
   a temporary name and renamed without replacing.
 
-**Segments have a fixed size** (64 MiB), set when they are created. Records are written at increasing
-offsets, and the data ends at the first frame header that is all zeros. A batch larger than a segment
-gets one of its own size. A record larger than one write (4 MiB) is written last piece first, so a
-writer that dies part way leaves a header of zeros. **The share's used capacity counts every
-segment's full size**, written or not: allow about 128 MiB a shard for the live segment and the one
-prepared next, more when truncation lags.
+**Segments have a fixed size** (`Cluster:AzureFiles:SegmentBytes`, 16 MiB by default), set when they
+are created. Records are written at increasing offsets, and the data ends at the first frame header
+that is all zeros. A batch larger than a segment gets one of its own size. A record larger than one
+write (4 MiB) is written last piece first, so a writer that dies part way leaves a header of zeros.
+
+**Size the share for every file's whole size.** A share counts each file at the size it was created
+with, written or not. What one shard holds:
+
+| Part | Size |
+| --- | --- |
+| The manifest | 2 MiB (two 1 MiB slots) |
+| The live segment and the one prepared next | 2 × `SegmentBytes` (the next is made when the live one is three quarters full, or after a snapshot) |
+| Retained segments | the log since the last truncation, rounded up to whole segments at full size. Truncation follows a snapshot, so up to about `Snapshots:IntervalBytes` (256 MiB) |
+| The snapshot | its size, twice while a new one is written and the old not yet deleted |
+| Saved files and dead letters | small: cursors, sidecars, event checkpoints |
+
+With the defaults a new shard takes about 34 MiB before it holds any data. A busy one with a 100 MiB
+snapshot peaks near 2 + 32 + 256 + 200 ≈ 490 MiB. A reaped shard leaves its 2 MiB manifest as a
+tombstone. Replicas take nothing from the share.
+
+**A full share** answers creates and resizes with 403 `ShareSizeLimitReached`. Writes into a segment
+need no more space, so a running shard keeps committing until it needs a new segment; an open needs
+one at once. The owner then stops, and the message says *the share '…' is full; raise its provisioned
+size (403 ShareSizeLimitReached)*. The node hands the shard back as for storage it cannot reach
+(EventId 1777), and every node finds the same, so the hub soon leaves the shard where it is, unserved
+(EventId 1779), and `melange-log` reports it unhealthy. **Raising the share's provisioned size is the
+fix**; the shards are served again on their own. Every refusal a node logs carries the service's status
+and error code, such as `(403 AuthorizationFailure)` or `(503 ServerBusy)`.
 
 **A takeover that loses a race to a later one stands down.** If a takeover breaks the lease of an
 owner that has since taken the shard under a later term, it finds the later term when it reads the
