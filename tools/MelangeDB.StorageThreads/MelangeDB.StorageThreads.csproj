@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <EmitCompilerGeneratedFiles>true</EmitCompilerGeneratedFiles>
+    <!-- Server GC, as a host gets from the Web SDK and the load tool runs. -->
+    <ServerGarbageCollection>true</ServerGarbageCollection>
+    <Description>Road-to-0.6 phase 40: reproduces, without Azure, the thread-pool starvation measured on a real account on 2026-11-30. Many shards on the Azure Files driver (an in-memory share with injected latency) or the Azure Blob driver (Azurite with injected latency), commits from pool threads as a shard node makes them, saved files and warm replicas. Each run is its own process, because the thread pool's settings are the process's. Never part of CI. See docs/road-to-0.6/plan-phase-40.md, "Measured (2026-11-30)".</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\MelangeDB.Core\MelangeDB.Core.csproj" />
+    <ProjectReference Include="..\..\src\MelangeDB.Storage.Azure\MelangeDB.Storage.Azure.csproj" />
+    <ProjectReference Include="..\..\src\MelangeDB.CodeGen\MelangeDB.CodeGen.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The in-memory share the driver's tests run on, the same file. -->
+    <Compile Include="..\..\tests\MelangeDB.Storage.Azure.Tests\Files\FakeShare.cs" Link="FakeShare.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Azurite in a container, for the blob driver's run. -->
+    <PackageReference Include="Testcontainers.Azurite" Version="4.14.0" />
+  </ItemGroup>
+
+</Project>

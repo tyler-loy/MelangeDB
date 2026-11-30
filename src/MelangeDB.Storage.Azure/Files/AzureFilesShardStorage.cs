@@ -64,7 +64,8 @@ public sealed partial class AzureFilesShardStorage : IShardStorage
         Tuning.MaxSegmentBytes = settings.SegmentBytes;
         _loggers = loggerFactory ?? NullLoggerFactory.Instance;
         _logger = _loggers.CreateLogger<AzureFilesShardStorage>();
-        _share = new ShardShare(share, TimeSpan.FromMilliseconds(Math.Max(1, cluster.FailureTimeoutMs)), _logger);
+        _share = new ShardShare(
+            share, TimeSpan.FromMilliseconds(Math.Max(1, cluster.FailureTimeoutMs)), _logger, new StorageWorkers("Azure Files", settings.IoThreads));
         var prefix = settings.Prefix.Trim('/');
         _prefix = prefix.Length == 0 ? "" : prefix + "/";
         _minAppendInterval = TimeSpan.FromMilliseconds(settings.MinAppendIntervalMs);
@@ -77,6 +78,12 @@ public sealed partial class AzureFilesShardStorage : IShardStorage
     {
         if (settings.MinAppendIntervalMs < 0)
             throw new InvalidOperationException("Cluster:AzureFiles:MinAppendIntervalMs is negative.");
+        if (settings.IoThreads is < 0 or > StorageWorkers.MaxConfigurableThreads)
+        {
+            throw new InvalidOperationException(
+                $"Cluster:AzureFiles:IoThreads is {settings.IoThreads}; it must be from 0 (automatic) to {StorageWorkers.MaxConfigurableThreads}.");
+        }
+
         if (settings.SegmentBytes is < MinSegmentBytes or > MaxSegmentBytes)
         {
             throw new InvalidOperationException(
@@ -135,6 +142,9 @@ public sealed partial class AzureFilesShardStorage : IShardStorage
     internal int DamagedReads => Volatile.Read(ref _damagedReads);
 
     internal ShardShare Share => _share;
+
+    /// <summary>The storage's own threads, shared by every store and mirror it opens.</summary>
+    internal StorageWorkers Workers => _share.Workers;
 
     internal string Prefix => _prefix;
 
@@ -561,7 +571,7 @@ public sealed partial class AzureFilesShardStorage : IShardStorage
         var contents = new byte[]?[shards.Count];
         try
         {
-            Parallel.For(0, shards.Count, new ParallelOptions { MaxDegreeOfParallelism = ManifestReaders }, i =>
+            _share.Workers.ForEach(shards.Count, ManifestReaders, i =>
             {
                 if (TryReadManifest(shards[i]) is { } read && read.Manifest.Files.TryGetValue(relativePath, out var content))
                     contents[i] = Convert.FromBase64String(content);

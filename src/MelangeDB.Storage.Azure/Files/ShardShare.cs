@@ -50,14 +50,22 @@ internal sealed partial class ShardShare
     private readonly ConcurrentDictionary<string, bool> _directories = new(StringComparer.Ordinal);
     private readonly ILogger _logger;
 
-    public ShardShare(IShareFiles files, TimeSpan deadline, ILogger logger)
+    /// <param name="workers">The storage's threads, for ranged reads' helpers; a set of its own when null.</param>
+    public ShardShare(IShareFiles files, TimeSpan deadline, ILogger logger, StorageWorkers? workers = null)
     {
         Files = files;
         _logger = logger;
         Requests = new StorageRequests("Azure Files", deadline, logger);
+        Workers = workers ?? new StorageWorkers("Azure Files");
     }
 
     public IShareFiles Files { get; }
+
+    /// <summary>The storage's own threads, which every store and mirror on this share does its background work on.</summary>
+    public StorageWorkers Workers { get; }
+
+    /// <summary>The size of each ranged read: <see cref="RangeBytes"/>; tests shrink it, so that a small file is read in many ranges.</summary>
+    internal int ReadRangeBytes { get; set; } = RangeBytes;
 
     public StorageRequests Requests { get; }
 
@@ -343,7 +351,7 @@ internal sealed partial class ShardShare
 
     /// <summary>
     /// Writes bytes <c>[from, to)</c> of a file to a new local file, fetching up to
-    /// <see cref="Concurrency"/> ranges at once. False when the file does not exist.
+    /// <see cref="Concurrency"/> ranges at once (<see cref="Fetch"/>). False when the file does not exist.
     /// </summary>
     public bool TryDownload(string path, long from, long to, string localPath)
     {
@@ -430,13 +438,18 @@ internal sealed partial class ShardShare
         }
     }
 
-    /// <summary>Bytes <c>[from, to)</c> of the file into <paramref name="file"/> at their offset from <paramref name="origin"/>, ranges side by side.</summary>
+    /// <summary>
+    /// Bytes <c>[from, to)</c> of the file into <paramref name="file"/> at their offset from
+    /// <paramref name="origin"/>, ranges side by side: on the calling thread and the storage's own,
+    /// never the thread pool's.
+    /// </summary>
     private void Fetch(string path, long origin, long from, long to, SafeFileHandle file, CancellationToken ct)
     {
         var length = to - from;
         if (length <= 0)
             return;
-        var ranges = (int)((length + RangeBytes - 1) / RangeBytes);
+        var rangeBytes = ReadRangeBytes;
+        var ranges = (int)((length + rangeBytes - 1) / rangeBytes);
         if (ranges == 1)
         {
             RandomAccess.Write(file, Files.Read(path, from, (int)length, ct), from - origin);
@@ -445,10 +458,11 @@ internal sealed partial class ShardShare
 
         try
         {
-            Parallel.For(0, ranges, new ParallelOptions { MaxDegreeOfParallelism = Concurrency, CancellationToken = ct }, index =>
+            Workers.ForEach(ranges, Concurrency, index =>
             {
-                var offset = from + ((long)index * RangeBytes);
-                var count = (int)Math.Min(RangeBytes, to - offset);
+                ct.ThrowIfCancellationRequested();
+                var offset = from + ((long)index * rangeBytes);
+                var count = (int)Math.Min(rangeBytes, to - offset);
                 RandomAccess.Write(file, Files.Read(path, offset, count, ct), offset - origin);
             });
         }

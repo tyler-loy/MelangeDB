@@ -89,8 +89,8 @@ internal sealed partial class AzureFilesShardStore : IShardStore, IShardLogShipp
     private long _sequence;
     private int _slot;
 
-    // The live segment, written by the log's one shipping thread, and the next one, prepared on a
-    // task so that a roll does not stall commits.
+    // The live segment, written by the log's one shipping thread, and the next one, prepared on one
+    // of the storage's threads so that a roll does not stall commits.
     private volatile WritableFile _current;
     private volatile WritableFile? _next;
     private readonly Lock _prepareLock = new();
@@ -121,8 +121,11 @@ internal sealed partial class AzureFilesShardStore : IShardStore, IShardLogShipp
     private readonly Dictionary<string, long> _uploadedAt = new(StringComparer.Ordinal);
     private readonly Dictionary<string, WritableFile> _appendFiles = new(StringComparer.Ordinal);
     private int _appendFileCount;
-    private readonly Timer _uploadTimer;
+    private readonly StorageWorkers.Periodic _uploads;
     private int _uploadActive;
+
+    /// <summary>The longest a close waits for an upload or a preparation in flight.</summary>
+    internal static readonly TimeSpan CloseBound = TimeSpan.FromSeconds(30);
 
     public AzureFilesShardStore(Opened opened)
     {
@@ -147,8 +150,9 @@ internal sealed partial class AzureFilesShardStore : IShardStore, IShardLogShipp
             _versions[file] = 1;
         _stored = new(opened.StoredFiles, StringComparer.Ordinal);
         Directory = opened.Directory;
-        var tick = _tuning.FileUploadInterval / 5;
-        _uploadTimer = new Timer(static state => ((AzureFilesShardStore)state!).UploadTick(), this, tick, tick);
+        // Ticks well inside the interval, which the per-file check holds each file to, on the
+        // storage's threads: never the thread pool's.
+        _uploads = _share.Workers.Every(_tuning.FileUploadInterval / 5, UploadTick);
     }
 
     /// <summary>What a takeover leaves the store to start from.</summary>
@@ -196,8 +200,8 @@ internal sealed partial class AzureFilesShardStore : IShardStore, IShardLogShipp
     /// <summary>The lease this incarnation writes under.</summary>
     internal string LeaseId => _leaseId;
 
-    /// <summary>Waits for a segment preparation in flight, whatever it came to.</summary>
-    internal void AwaitPreparation()
+    /// <summary>Waits for a segment preparation in flight, whatever it came to, up to <paramref name="bound"/>; true when none is left running.</summary>
+    internal bool AwaitPreparation(TimeSpan? bound = null)
     {
         Task? preparing;
         lock (_prepareLock)
@@ -205,7 +209,7 @@ internal sealed partial class AzureFilesShardStore : IShardStore, IShardLogShipp
             preparing = _preparing;
         }
 
-        ((IAsyncResult?)preparing)?.AsyncWaitHandle.WaitOne();
+        return preparing is null || ((IAsyncResult)preparing).AsyncWaitHandle.WaitOne(bound ?? Timeout.InfiniteTimeSpan);
     }
 
     internal bool Fenced => _fenced;
@@ -397,16 +401,19 @@ internal sealed partial class AzureFilesShardStore : IShardStore, IShardLogShipp
         _ = StartPreparation().ContinueWith(
             task => LogRollFailed(_logger, _shard, task.Exception!.GetBaseException().Message),
             CancellationToken.None,
-            TaskContinuationOptions.OnlyOnFaulted,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
             TaskScheduler.Default);
     }
 
-    /// <summary>The preparation in flight, or a new one. One at a time, so segments are named in the order they are used.</summary>
+    /// <summary>
+    /// The preparation in flight, or a new one, on the storage's threads in the lane a commit may
+    /// wait for. One at a time, so segments are named in the order they are used.
+    /// </summary>
     private Task StartPreparation()
     {
         lock (_prepareLock)
         {
-            return _preparing is { IsCompleted: false } ? _preparing : _preparing = Task.Run(Prepare);
+            return _preparing is { IsCompleted: false } ? _preparing : _preparing = _share.Workers.Run(Prepare, _share.Workers.Urgent);
         }
     }
 
@@ -533,8 +540,8 @@ internal sealed partial class AzureFilesShardStore : IShardStore, IShardLogShipp
 
     /// <summary>
     /// A snapshot file of this incarnation's own: created at its size, leased, and written range by
-    /// range, side by side. Found already there, it is an earlier attempt of this same publish, which
-    /// is written again whole.
+    /// range, side by side, on the calling thread and the storage's own. Found already there, it is an
+    /// earlier attempt of this same publish, which is written again whole.
     /// </summary>
     private void UploadSnapshot(string name, string local)
     {
@@ -546,7 +553,7 @@ internal sealed partial class AzureFilesShardStore : IShardStore, IShardLogShipp
             if (_share.TakeLease(name, _leaseId) != LeaseTaken.Taken)
                 throw new IOException($"'{name}' could not be leased.");
             var ranges = (int)((size + _tuning.MaxWriteBytes - 1) / _tuning.MaxWriteBytes);
-            Parallel.For(0, ranges, new ParallelOptions { MaxDegreeOfParallelism = ShardShare.Concurrency }, index =>
+            _share.Workers.ForEach(ranges, ShardShare.Concurrency, index =>
             {
                 var offset = (long)index * _tuning.MaxWriteBytes;
                 var count = (int)Math.Min(_tuning.MaxWriteBytes, size - offset);
@@ -935,23 +942,19 @@ internal sealed partial class AzureFilesShardStore : IShardStore, IShardLogShipp
     {
         if (_disposed)
             return;
-        if (_unreachable)
-        {
-            _uploadTimer.Dispose();
-        }
-        else
-        {
-            using var stopped = new ManualResetEvent(false);
-            if (_uploadTimer.Dispose(stopped))
-                stopped.WaitOne(TimeSpan.FromSeconds(30));
-        }
+
+        // No tick starts from here; one that is running is waited for, unless the storage stopped
+        // answering, when it may be waiting out the deadline. Each wait is bounded: a close never
+        // waits on storage work without end.
+        _uploads.Stop(_unreachable ? TimeSpan.Zero : CloseBound);
 
         try
         {
             if (!_fenced && !_handedBack && !_unreachable)
             {
                 Upload(force: true);
-                AwaitPreparation();
+                if (!AwaitPreparation(CloseBound))
+                    LogCloseGaveUp(_logger, _shard, CloseBound.TotalSeconds);
             }
         }
         catch (Exception exception) when (exception is RequestFailedException or IOException or InvalidOperationException or AggregateException)
@@ -966,7 +969,7 @@ internal sealed partial class AzureFilesShardStore : IShardStore, IShardLogShipp
     internal void Abandon()
     {
         _disposed = true;
-        _uploadTimer.Dispose();
+        _uploads.Stop(TimeSpan.Zero);
     }
 
     private sealed record PendingFile(byte[] Content, ulong RequiredLsn);
@@ -986,6 +989,11 @@ internal sealed partial class AzureFilesShardStore : IShardStore, IShardLogShipp
     [LoggerMessage(EventId = 1907, EventName = "ShardStorageRollFailed", Level = LogLevel.Warning,
         Message = "Shard {Shard} could not prepare or seal a log segment; it is tried again: {Reason}")]
     private static partial void LogRollFailed(ILogger logger, ulong shard, string reason);
+
+    [LoggerMessage(EventId = 1909, EventName = "ShardStorageCloseGaveUp", Level = LogLevel.Warning,
+        Message = "Shard {Shard} closed without waiting further for a log segment being prepared, after {Seconds:F0}s. " +
+            "It finishes or fails on its own; a later owner takes the shard from the manifest either way.")]
+    private static partial void LogCloseGaveUp(ILogger logger, ulong shard, double seconds);
 
     [LoggerMessage(EventId = 1908, EventName = "ShardStorageLeaseBroken", Level = LogLevel.Warning,
         Message = "Shard {Shard} (term {Term}): the lease on its manifest in Azure Files was broken, and no other owner has the shard. " +

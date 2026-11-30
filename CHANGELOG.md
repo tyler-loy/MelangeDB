@@ -191,6 +191,17 @@ runs all of them against this release.
   - **Also:** `ShardLogMaterializer.AddSegment(term, stream, zeroTail: true)` reads a segment stored in
     a file of a fixed size; the existing overload is unchanged. The blob driver and the filesystem
     storage behave as before; the retry loop and working-copy helpers they share moved, unchanged.
+  - **Both Azure drivers keep their blocking requests off the .NET thread pool**, which starved under
+    load on a real account (2026-11-30, [measured](docs/road-to-0.6/plan-phase-40.md#measured-2026-11-30-the-thread-pool-starved)).
+    Saved files' uploads, segment preparations and seals, replicas' refreshes and ranged reads' helpers
+    run on threads of the storage's own, bounded by the new `Cluster:AzureBlob:IoThreads` and
+    `Cluster:AzureFiles:IoThreads` (0, the default: twice the logical processors, from 16 to 64).
+    `IShardMirror.RefreshAsync()` is new, and the shard node calls it. A shard's close waits at most
+    30 s for the storage (EventId 1909). A commit's own append still runs on the committing caller's
+    thread: a busy node on Azure storage still needs the pool's minimum raised
+    ([CLUSTERING.md](docs/CLUSTERING.md#shards-on-azure-blob-storage-beta)).
+  - **A reproduction without Azure:** `tools/MelangeDB.StorageThreads` runs many shards on either driver
+    with the account's latency, commits from pool threads, saved files and replicas, one process per run.
 
 - **An Aspire integration, `MelangeDB.Aspire.Hosting`** (road-to-0.6 phase 38,
   [plan](docs/road-to-0.6/plan-phase-38.md), [docs](docs/ASPIRE.md)). A new package for an Aspire

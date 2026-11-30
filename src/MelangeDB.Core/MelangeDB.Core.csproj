@@ -41,6 +41,9 @@
     <!-- The load tool's A/B switch for conflation (road-to-0.6 phase 37) marks a table conflated
          without its attribute, so one build measures both arms. -->
     <InternalsVisibleTo Include="MelangeDB.LoadTest" />
+    <!-- The storage-threads reproduction (road-to-0.6 phase 40) opens engines over a shard store and
+         announces saved files, as a shard node does, without a cluster around them. -->
+    <InternalsVisibleTo Include="MelangeDB.StorageThreads" />
   </ItemGroup>
 
   <ItemGroup>

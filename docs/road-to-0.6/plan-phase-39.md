@@ -880,3 +880,24 @@ appended once per 500 ms, as `FsyncPolicy = Interval` with that interval would. 
   so it says nothing about appends back to back.
 - The one-writer cells have about 600 samples each, so their tails are a handful of requests.
 
+## Measured (2026-11-30): the thread pool starved
+
+The blob driver made its requests on .NET thread-pool threads as the Files driver did, and starved
+the pool the same way under load: on the real account the load tool's blob run lost its client to a
+3.75 s upstream handshake timeout. The measurements, the cause and the fix are in
+[phase 40's plan](plan-phase-40.md#measured-2026-11-30-the-thread-pool-starved), for both drivers. For
+this one:
+
+- **Saved files' uploads, segment preparations, seals, replicas' refreshes, the ranged downloads'
+  helpers and `ReadPublishedFiles`** run on the storage's own threads (`StorageWorkers`, at most
+  `Cluster:AzureBlob:IoThreads`), never on the pool. They used a `Timer`, `Task.Run` and
+  `Parallel.For`.
+- **The append of a commit stays on the committing caller's thread**, which waits for it anyway.
+- **A close waits at most 30 s** for a running upload or a preparation, where it waited for a
+  preparation without bound (EventId 1909).
+- `StorageThreadsTests` drives the driver against Azurite from a thread of its own and checks that
+  no request runs on a pool thread, and that uploads, preparations, seals and refreshes run on the
+  storage's.
+- **Not fixed by this:** a reducer call holds a pool thread while its commit waits for the account,
+  and the SDK makes new connections on the pool. Until that changes, a node on Azure storage needs the
+  pool's minimum raised to cover its commits in flight.

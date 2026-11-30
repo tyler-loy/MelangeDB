@@ -463,10 +463,15 @@ internal sealed partial class ShardNodeRuntime : IShardLogHealth, IDisposable
             && (mirrored.Started == 0 || _time.GetElapsedTime(mirrored.Started) >= ReplicaRefreshInterval))
         {
             mirrored.Started = _time.GetTimestamp();
-            mirrored.Refreshing = Task.Run(() =>
-            {
-                mirrored.Ready = mirrored.Mirror.Refresh();
-            });
+
+            // Off this thread, on the storage's own threads where it has them (the Azure drivers):
+            // a refresh waits on the network, and many on the thread pool starve it (phase 40).
+            mirrored.Refreshing = mirrored.Mirror.RefreshAsync().ContinueWith(
+                static (refresh, state) => ((MirroredReplica)state!).Ready = refresh.GetAwaiter().GetResult(),
+                mirrored,
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
             return false;
         }
 

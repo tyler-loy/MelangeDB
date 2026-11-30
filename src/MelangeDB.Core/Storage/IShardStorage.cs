@@ -119,6 +119,15 @@ public interface IShardMirror : IDisposable
     /// Returns false when there is nothing to copy yet: no such shard, or one that never opened.
     /// </summary>
     bool Refresh();
+
+    /// <summary>
+    /// <see cref="Refresh"/>, off the calling thread: what a shard node calls, so that a replica's
+    /// refresh does not hold a thread while it waits on the storage. By default on the .NET thread
+    /// pool; a driver whose requests block, as the Azure drivers' do, runs it on threads of its own,
+    /// so that many replicas refreshing never starve the pool (road-to-0.6 phase 40). The same rules
+    /// as <see cref="Refresh"/>: one at a time, and nothing reads the directory until it completes.
+    /// </summary>
+    Task<bool> RefreshAsync() => Task.Run(Refresh);
 }
 
 /// <summary>A shard read by <see cref="IShardStorage.Read"/>. <b>Unstable before 1.0.</b></summary>

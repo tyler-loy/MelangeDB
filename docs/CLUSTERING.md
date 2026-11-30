@@ -240,6 +240,27 @@ hub to give it to another node; the hub prefers the replica, and will not hand i
 every node says so, the account is down: each shard stays where it is, unserved, and is retried until
 it returns. An idle shard writes nothing and is not noticed until something writes to it.
 
+**The storage's own threads, and the thread pool.** The driver's requests block, so they do not run
+on the .NET thread pool, which a node under load starves (measured on a real account,
+[phase 40](road-to-0.6/plan-phase-40.md#measured-2026-11-30-the-thread-pool-starved)). Saved files'
+uploads, log segments' preparations and seals, replicas' refreshes, and the helpers of ranged reads
+run on a bounded set of threads of the storage's own, shared by every shard on the node: at most
+`Cluster:AzureBlob:IoThreads` (`Cluster:AzureFiles:IoThreads`), by default twice the logical
+processors from 16 to 64, started as work arrives and ended when idle. A segment's preparation, which
+a commit may wait for, always has one. Closing a shard waits at most 30 s for an upload or a
+preparation in flight (EventId 1909 when it gives up on a preparation).
+
+- **A commit's own append runs on the thread that committed**, which waits for it anyway. On a shard
+  node that is the reducer call's thread, a pool thread, and it is held for the round trip to the
+  storage. The Azure SDK also makes each new connection on the pool, so a request that needs one
+  waits for a pool thread, whichever thread made it.
+- **So a busy node still needs a larger thread pool than one on a filesystem:** about its call rate
+  times the commit latency, with room. At 3,000 calls a second, a 4-vCPU VM failed with the default
+  pool and passed with `DOTNET_ThreadPool_ForceMinWorkerThreads=256`. Raise the minimum with that
+  variable, `System.Threading.ThreadPool.MinThreads` in `runtimeconfig.json`, or
+  `ThreadPool.SetMinThreads` at startup, until a reducer call no longer holds a pool thread while it
+  waits for the storage.
+
 **AutoInc originators** are checked against every shard in the account, not only those a node has
 opened, and a new one is reserved with a create-if-absent blob
 ([below](#what-holds-regardless-of-strategy)). **Reaping** deletes the shard from the account and
@@ -334,7 +355,8 @@ Everything in [the Azure Blob section](#shards-on-azure-blob-storage-beta) holds
 - `OnCommit` and `Interval`, and what each loses;
 - cold and warm failover;
 - a node that cannot reach the storage handing its shards back;
-- originators, reaping and the hub's backup.
+- originators, reaping and the hub's backup;
+- the storage's own threads, and the thread pool.
 
 What differs is below.
 
