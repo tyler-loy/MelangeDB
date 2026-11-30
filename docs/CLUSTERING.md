@@ -179,7 +179,7 @@ downloads the shard's snapshot and log there before it opens. From a VM in the a
 Premium SSD, whose 25 MB/s limit was the bottleneck. Warm replicas (`Cluster:ShardReplicas`) avoid
 the download on failover.
 
-**Setting it up.** Reference `MelangeDB.Storage.AzureBlob`, register it on every shard node and on the
+**Setting it up.** Reference `MelangeDB.Storage.Azure`, register it on every shard node and on the
 hub, and set the same storage on every node:
 
 ```csharp
@@ -336,7 +336,7 @@ Everything in [the Azure Blob section](#shards-on-azure-blob-storage-beta) holds
 
 What differs is below.
 
-**Setting it up.** Reference `MelangeDB.Storage.AzureBlob` (the package holds both drivers), call
+**Setting it up.** Reference `MelangeDB.Storage.Azure` (the package holds both drivers), call
 `UseAzureFilesShardStorage()` on every shard node and on the hub, and give every node the same settings:
 
 ```json

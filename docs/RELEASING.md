@@ -8,15 +8,13 @@ Every library under `src/` is a NuGet package, fifteen of them:
 
 `MelangeDB.Abstractions`, `MelangeDB.Core`, `MelangeDB.Protocol`, `MelangeDB.Client`,
 `MelangeDB.Server`, `MelangeDB.CodeGen`, `MelangeDB.Storage.Paged`, `MelangeDB.Storage.Postgres`,
-`MelangeDB.Storage.AzureBlob`, `MelangeDB.Cluster`, `MelangeDB.OpenTelemetry`,
+`MelangeDB.Storage.Azure`, `MelangeDB.Cluster`, `MelangeDB.OpenTelemetry`,
 `MelangeDB.Aspire.Hosting`, `MelangeDB.Cli`, `MelangeDB.Mcp`, `MelangeDB.Testing`.
 
-**`MelangeDB.Storage.AzureBlob` is beta in 0.6** (road-to-0.6 phases 39 and 40): cluster shard
+**`MelangeDB.Storage.Azure` is beta in 0.6** (road-to-0.6 phases 39 and 40): cluster shard
 storage on Azure Blob and on Azure Files (through the Files REST API), with its `IShardStorage`
 interface documented as unstable before 1.0. It is the only package that brings the Azure SDK
-(`Azure.Storage.Blobs`, `Azure.Storage.Files.Shares`, `Azure.Identity`). Its id names only blobs; it
-is unpublished, so it can still be renamed (to `MelangeDB.Storage.Azure`, say) before 0.6.0 ships,
-which [phase 40](road-to-0.6/plan-phase-40.md#decisions) recommends.
+(`Azure.Storage.Blobs`, `Azure.Storage.Files.Shares`, `Azure.Identity`).
 
 At 0.6 only, a sixteenth project packs beside them: **`MelangeDB.Storage.Faster`**, the paged
 store's package id before 0.6, as a forwarder. It is not a library. It carries no assembly (only an
@@ -453,7 +451,7 @@ region:
 export MELANGE_TEST_AZURE_FILES_URI=https://<account>.file.core.windows.net
 export MELANGE_TEST_AZURE_FILES_SHARE=melange-tests
 export MELANGE_TEST_TIME_SCALE=4
-dotnet test tests/MelangeDB.Storage.AzureBlob.Tests -c Release --filter "FullyQualifiedName~.Files|FullyQualifiedName~AzureFiles|FullyQualifiedName~FakeShare"
+dotnet test tests/MelangeDB.Storage.Azure.Tests -c Release --filter "FullyQualifiedName~.Files|FullyQualifiedName~AzureFiles|FullyQualifiedName~FakeShare"
 dotnet test tests/MelangeDB.Cluster.Tests -c Release --filter "FullyQualifiedName~AzureFiles"
 ```
 
