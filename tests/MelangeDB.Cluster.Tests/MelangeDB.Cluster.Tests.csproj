@@ -23,6 +23,12 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The in-memory Azure Files share, held to the measured probe table in the storage tests. -->
+    <Compile Include="..\MelangeDB.Storage.AzureBlob.Tests\Files\FakeShare.cs" Link="Files\FakeShare.cs" />
+    <Compile Include="..\MelangeDB.Storage.AzureBlob.Tests\Files\ShareCleanup.cs" Link="Files\ShareCleanup.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
     <!-- Azurite for the Azure Blob shard storage cluster tests; they self-skip without Docker. -->
     <PackageReference Include="Testcontainers.Azurite" Version="4.14.0" />

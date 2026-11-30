@@ -22,6 +22,13 @@ public enum ShardStorageKind
     /// directory that must not be shared.
     /// </summary>
     AzureBlob,
+
+    /// <summary>
+    /// Beta. Azure Files, through its REST API (no mounted share), from the
+    /// <c>MelangeDB.Storage.AzureBlob</c> package (<c>UseAzureFilesShardStorage()</c>);
+    /// <c>Cluster:ShardDataPath</c> is then a node-local working directory that must not be shared.
+    /// </summary>
+    AzureFiles,
 }
 
 /// <summary>
@@ -51,6 +58,46 @@ public sealed class AzureBlobShardStorageOptions
     /// appends on one shard: it bounds the request bill, and adds up to this long to a commit.
     /// </summary>
     public int MinAppendIntervalMs { get; set; } = 50;
+}
+
+/// <summary>
+/// The Azure Files shard storage's settings (<c>Cluster:AzureFiles:*</c>), read when
+/// <see cref="ClusterOptions.ShardStorage"/> is <see cref="ShardStorageKind.AzureFiles"/>. The share is
+/// reached through the Files REST API only; it is never mounted.
+/// </summary>
+public sealed class AzureFilesShardStorageOptions
+{
+    /// <summary>
+    /// The storage account's file endpoint, such as <c>https://{account}.file.core.windows.net</c>,
+    /// authenticated with <c>DefaultAzureCredential</c> (a managed identity in Azure), which needs a
+    /// role such as Storage File Data Privileged Contributor on the share. Set this or
+    /// <see cref="ConnectionString"/>, not both.
+    /// </summary>
+    public string ServiceUri { get; set; } = "";
+
+    /// <summary>A connection string instead of <see cref="ServiceUri"/>, where identity isn't available. A secret.</summary>
+    public string ConnectionString { get; set; } = "";
+
+    /// <summary>The file share, on the SMB protocol. It must exist: the driver never creates or resizes a share.</summary>
+    public string Share { get; set; } = "melange-shards";
+
+    /// <summary>A directory inside the share, so several clusters can share one. Empty for the share's root.</summary>
+    public string Prefix { get; set; } = "";
+
+    /// <summary>
+    /// Under <c>CommitLog:FsyncPolicy = OnCommit</c>, the shortest time between the start of two
+    /// appends on one shard: it bounds how much of the share's IOPS a busy shard takes, and adds up
+    /// to this long to a commit.
+    /// </summary>
+    public int MinAppendIntervalMs { get; set; } = 20;
+
+    /// <summary>
+    /// The size of each log segment file, set when it is created: a share counts every file's whole
+    /// size against its provisioned capacity, written or not, and each open shard holds its live
+    /// segment and the one prepared next. 1 MiB to 1 GiB; a batch larger than this gets a segment of
+    /// its own size.
+    /// </summary>
+    public long SegmentBytes { get; set; } = 16L * 1024 * 1024;
 }
 
 /// <summary>The role a node plays in a cluster (<c>Cluster:Role</c>).</summary>
@@ -223,6 +270,9 @@ public sealed class ClusterOptions
 
     /// <summary>The Azure Blob shard storage's settings (<c>Cluster:AzureBlob:*</c>).</summary>
     public AzureBlobShardStorageOptions AzureBlob { get; set; } = new();
+
+    /// <summary>The Azure Files shard storage's settings (<c>Cluster:AzureFiles:*</c>).</summary>
+    public AzureFilesShardStorageOptions AzureFiles { get; set; } = new();
 
     /// <summary>
     /// Warm replicas per shard (road-to-0.4 phase 30): a second node keeps each shard's hot store

@@ -79,7 +79,7 @@ internal static class MelangeBackupEndpoint
                 await MelangeHttpEndpoints.WriteErrorAsync(
                     context, StatusCodes.Status403Forbidden, MelangeErrorCodes.BackupDisabled,
                     $"Cluster:ShardStorage is {elsewhere.ShardStorage}, and the hub has no shard storage for it registered, " +
-                    "so a backup would leave every shard out. Register it on the hub too (UseAzureBlobShardStorage()).").ConfigureAwait(false);
+                    $"so a backup would leave every shard out. Register it on the hub too ({(elsewhere.ShardStorage == ShardStorageKind.AzureFiles ? "UseAzureFilesShardStorage()" : "UseAzureBlobShardStorage()")}).").ConfigureAwait(false);
                 return;
             }
         }

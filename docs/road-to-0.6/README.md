@@ -50,6 +50,7 @@ Each phase gets its own `plan-phase-NN.md` when it starts; until then this secti
 | [37](plan-phase-37.md) | Smooth motion: conflation for position-like tables, and a client interpolation buffer | **Built** 2026-11-28: a quarter fewer rows per viewer for a conflated position table; at 1,600 players p50 1.1–1.7 s to 0.37–0.44 s |
 | [38](plan-phase-38.md) | An Aspire integration: a hub, shard nodes and Postgres from one AppHost, MelangeDB's telemetry in the dashboard | **Built** 2026-11-28: `MelangeDB.Aspire.Hosting` on Aspire 13.6.5, run mode only; a sample AppHost whose end-to-end test runs nightly and before publish |
 | [39](plan-phase-39.md) | Shard storage on Azure Blob (beta): a cluster with no shared filesystem | Building: steps 1 to 3 built (2026-11-29); CLI pull and push, Aspire and the rest of the docs remain |
+| [40](plan-phase-40.md) | Shard storage on Azure Files (beta), through the REST API, fenced by file leases | **Built** 2026-11-29 against an in-memory share that does what a real one was measured to; its suites passed once against a real share |
 
 ### 32. MelangeLog holds any key the codec can encode
 

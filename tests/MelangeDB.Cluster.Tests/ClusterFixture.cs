@@ -535,6 +535,16 @@ internal sealed class ClusterFixture : IAsyncDisposable
         await HubApp.DisposeAsync();
         if (KeepData)
             return;
+
+        // A root kept for a second cluster is cleaned up by that cluster's fixture, which deletes it.
+        try
+        {
+            Storage?.Cleanup(_root);
+        }
+        catch (Exception)
+        {
+        }
+
         try
         {
             Directory.Delete(_root, recursive: true);

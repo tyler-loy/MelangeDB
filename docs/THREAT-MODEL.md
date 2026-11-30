@@ -399,6 +399,32 @@ MelangeDB's. Soft delete keeps deleted blobs for its retention period, and trunc
 segments as a matter of course, so it is billed for those as well. The hub's cluster backup is
 an independent copy that holds the whole world in one file.
 
+## Shard storage on Azure Files (phase 40)
+
+With `Cluster:ShardStorage = AzureFiles` ([CLUSTERING.md](CLUSTERING.md#shards-on-azure-files-beta)) a
+shard lives in an Azure Files share, reached through the Files REST API. **The share is the boundary,
+as the container is for blobs: whoever can write it controls the data**, and everything in
+[the Azure Blob section](#shard-storage-on-azure-blob-phase-39) holds for it: what write and read
+access allow, every node holding a credential that writes every shard, the identity file
+authenticating nothing, and what the account's own settings, not MelangeDB's, protect. What differs:
+
+- **The fence is the file lease, and a lease is not access control.** Anyone who can write the share
+  can break a lease, take it, and write under it; the lease stops a stale owner of the cluster's own,
+  as sealing does for blobs.
+- **The share can be mounted, whatever the driver does.** The driver never mounts it, but a share on
+  SMB can be mounted by anyone with the account key or an SMB data role, and what they write through
+  the mount is written to a shard. Grant no mount access to the share, and keep it for the cluster
+  alone.
+- **The role the driver needs is broad within its scope.** The Files REST API takes an identity only
+  with the backup intent, so the identity needs a role such as Storage File Data Privileged
+  Contributor, which reads and writes every file in its scope regardless of the files' own
+  permissions. Scope it to the share, not the account. `Cluster:AzureFiles:ConnectionString` is a
+  secret on the same terms as the blob one, and an account key also mounts the share.
+- **Share snapshots and soft delete** are the share's settings. Truncation deletes log segments as a
+  matter of course, so soft delete keeps, and bills, those too.
+- `melange shards push|pull --azure-files` refuse a connection string or a SAS on the command line, as
+  the blob flags do; whoever runs `push` holds the same write power as a node.
+
 ## Explicitly not defended against
 
 Stating these plainly is part of the design, not an omission:
