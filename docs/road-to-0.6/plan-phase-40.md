@@ -463,11 +463,19 @@ That run found three problems, fixed the same day:
   - commit latency and the share's IOPS at `MinAppendIntervalMs = 20`;
   - a takeover's time by shard size;
   - throttling past `Cluster:FailureTimeoutMs`.
+
+  The load tool can now take the last three: `--azure-files` in `all` and `failover`, with the
+  storage's write latency, retries and give-ups in the run's summary. The command lines are in
+  [LOAD-TESTING.md](../LOAD-TESTING.md#shards-on-azure-files). They have not been run yet.
 - ~~No CLI test of a whole move on Files.~~ **Closed:** `AzureFilesCommandTests` runs whole moves
   through the command, over the in-memory share through an internal seam, and over a real share when
   one is configured (see [Tests](#tests)).
 - **Not measured:** how long a push, a pull or a takeover takes.
 - **Litter:** temporaries from creates whose reply was lost, and old versions or segments whose delete
   failed, stay until a delete of the shard. Their names carry the term, so a reap removes them.
-- **The load tool's `failover`** has no Azure Files option. Aspire (`WithShardStorage`) is phase 39's
-  step 5 and covers neither driver yet.
+- ~~The load tool's `failover` has no Azure Files option.~~ **Closed:** `--azure-files`,
+  `--azure-share` and `--azure-files-segment-bytes` work wherever `--azure-blob` does (`failover`,
+  and now `serve` and `all` for both), each run in a directory of the share of its own, removed at
+  the end. Option parsing, refusals and what a node's settings become are tested
+  (`ShardStorageOptionsTests`); nothing in the suite reaches a share, since Files has no emulator.
+- Aspire (`WithShardStorage`) is phase 39's step 5 and covers neither driver yet.

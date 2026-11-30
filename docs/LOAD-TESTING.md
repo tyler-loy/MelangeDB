@@ -116,8 +116,12 @@ noted.
 | `--row-bytes` | 256 | `failover`, and serve/all with `--ballast-rows`: payload bytes per ballast row (minimum 8; 16 under churn). |
 | `--tail` | 10000 | `failover`: records committed after the pre-kill snapshot, which recovery replays. |
 | `--replicas` | 1 | `failover`: `Cluster:ShardReplicas`. With 1 the survivor promotes its warm replica, and the run reports how many kills promoted and how far behind the replica was; 0 measures the cold reopen. A list such as `0,1` times each size both ways. |
-| `--azure-blob` | — | `failover`: keeps the shards in Azure Blob storage (`Cluster:ShardStorage = AzureBlob`, beta). `env:NAME` reads a connection string from that environment variable; anything else is an account's blob endpoint, used with `DefaultAzureCredential`. See [on Azure Blob storage](#the-window-with-shards-on-azure-blob-storage). |
-| `--azure-min-append-ms` | the library's 50 | `failover` with `--azure-blob`: `Cluster:AzureBlob:MinAppendIntervalMs`. |
+| `--azure-blob` | — | `failover`, `serve` and `all`: keeps the shards in Azure Blob storage (`Cluster:ShardStorage = AzureBlob`, beta), each node a working directory of its own. `env:NAME` reads a connection string from that environment variable; anything else is an account's blob endpoint, used with `DefaultAzureCredential`. See [on Azure Blob storage](#the-window-with-shards-on-azure-blob-storage). |
+| `--azure-files` | — | The same on an Azure Files share (`Cluster:ShardStorage = AzureFiles`, beta). `env:NAME` reads a connection string; anything else is an account's file endpoint (`https://<account>.file.core.windows.net`), used with `DefaultAzureCredential` and the backup intent (`ShareTokenIntent.Backup`), exactly as `UseAzureFilesShardStorage()` does, so the identity needs Storage File Data Privileged Contributor on the share. Refused together with `--azure-blob`. See [on Azure Files](#shards-on-azure-files). |
+| `--azure-share` | the library's `melange-shards` | With `--azure-files`: `Cluster:AzureFiles:Share`, an SMB share that exists. The tool never creates one. |
+| `--azure-files-segment-bytes` | the library's 16777216 | With `--azure-files`: `Cluster:AzureFiles:SegmentBytes`, 1048576 (1 MiB) to 1073741824 (1 GiB), refused otherwise. |
+| `--azure-min-append-ms` | the library's (50 blob, 20 Files) | With `--azure-blob` or `--azure-files`: `Cluster:AzureBlob:MinAppendIntervalMs` or `Cluster:AzureFiles:MinAppendIntervalMs`, whichever storage is named. It paces log writes only under `--fsync commit` (`OnCommit`). |
+| `--azure-container` / `--azure-prefix` | a new one per run | `serve` and `all`: the blob container, or the directory in the share (`Cluster:AzureFiles:Prefix`), the run works in. Left out, each run makes one of its own (`melange-loadtest-<guid>`) and removes it with everything in it at the end, leased files included; one named is kept. `all` names one and passes it to the serve process it starts, since that process is killed rather than stopped. `failover` always makes its own per size and `--replicas` value (`melange-failover-<guid>`), and removes it. A run that is killed itself leaves its place behind. |
 | `--repeat` | 3 | `failover`: kills per sweep entry. `link-bench`: rounds of every shape. |
 | `--clients` | 20 | `failover`: gateway clients on the measured shard, each calling Move at `--tick-hz`. |
 
@@ -156,10 +160,19 @@ noted.
   Whole-run counters (`ClusterMetrics`, see OBSERVABILITY.md). A drive run kills nothing, so any
   death or lapse is a false one. Run at a long `--failure-timeout-ms`, the gap counts say how many
   false deaths each shorter timeout would have caused, from one run.
+- **Shard storage** — with `--azure-blob` or `--azure-files`, the `Shard storage:` line, and
+  `shard_storage=` with `storage_*` in the result line: every write to a shard's stored log over the
+  measured window, timed from its first try until the storage accepted it (the driver's
+  `melange.storage.append.duration`, retries included): writes a second, p50 and p99 (read from
+  buckets 10% wide, so within 10%), and the longest of the whole run; then requests retried
+  (`melange.storage.retries`) and **requests given up at `Cluster:FailureTimeoutMs`**
+  (`melange.storage.unavailable`), which is how a commit that stalls past the failure timeout fails.
+  All nodes summed. `shard_storage=filesystem` and no `storage_*` keys on the shared directory.
 - **`LOADTEST RESULT=PASS|FAIL ...`** — one machine-parseable line of key=value pairs. FAIL means:
   zero acked calls, any client disconnect, any resync error, or seam walkers configured on a
-  multi-shard world with zero completed handoffs, or any node declared dead or lease lapsed (these
-  two only checked when the stats endpoint is reachable). Latency and throughput are **reported, never asserted** — thresholds belong to your
+  multi-shard world with zero completed handoffs, or any node declared dead or lease lapsed, or any
+  shard storage request given up at the failure timeout (these three only checked when the stats
+  endpoint is reachable). Latency and throughput are **reported, never asserted** — thresholds belong to your
   hardware, per the repo's measurement discipline (`HotspotMeasurementTests`).
 
 ## Methodology and caveats
@@ -964,6 +977,74 @@ memory in interleaved runs on both accounts. Detection is unaffected by the stor
 (`Cluster:FailureTimeoutMs`); everything the storage adds is in reopen, takeover and recovery. With the
 storage, the node's failure timeout is also how long a request is retried, so raising one raises the
 other.
+
+#### Shards on Azure Files
+
+`--azure-files` runs `failover`, `serve` and `all` with the shards on an Azure Files share (phase 40,
+beta), as `--azure-blob` does in an account: each node a working directory of its own, each run a
+directory of the share of its own (`melange-loadtest-<guid>`, or `melange-failover-<guid>` per size
+and `--replicas` value), removed at the end with every file in it, leased ones included. `--azure-blob`
+works the same way in `serve` and `all` now, with a container per run. The share must exist, on SMB,
+and be big enough: each open shard takes two log segments (`--azure-files-segment-bytes`, 16 MiB by
+default) and a 2 MiB manifest before any data ([the arithmetic](CLUSTERING.md#shards-on-azure-files-beta)).
+`stored_mib` in `failover` is the size of every file the share holds for the shard, which is what the
+share counts against its capacity: a segment counts at its full size from its creation.
+
+Azure Files has no emulator, so these run only against a real share. Run them **from a VM in the
+share's region**, signed in so that `DefaultAzureCredential` finds an identity with Storage File Data
+Privileged Contributor on the share, or with a connection string in a variable (`env:NAME`). In the
+commands below `$FILES` is `https://<account>.file.core.windows.net` and `$SHARE` the share's name.
+
+**(a) Commit latency.** `--fsync commit` (`OnCommit`) makes each commit wait for the share; under the
+default `interval` a commit is acknowledged before the share has it and the share's latency is not in
+the numbers. The default interval, then none; and the shared directory beside them:
+
+```
+dotnet run -c Release --project tools/MelangeDB.LoadTest -- \
+  all --azure-files $FILES --azure-share $SHARE --fsync commit --azure-min-append-ms 20 --duration-seconds 120
+dotnet run -c Release --project tools/MelangeDB.LoadTest -- \
+  all --azure-files $FILES --azure-share $SHARE --fsync commit --azure-min-append-ms 0 --duration-seconds 120
+dotnet run -c Release --project tools/MelangeDB.LoadTest -- all --fsync commit --duration-seconds 120
+```
+
+`call_to_delta_ms_p50` and `p99` are a commit as a player sees it, the share's write and the pacing
+included; `storage_write_ms_p50` and `p99` are the share's writes alone, and `storage_writes_per_s`
+times the number of shards' writes is the run's share of the IOPS budget (the share's metrics in the
+portal show the rest: replicas' reads, rolls, saved files).
+
+**(b) Takeover by shard size**, cold and warm, as for blobs:
+
+```
+dotnet run -c Release --project tools/MelangeDB.LoadTest -- \
+  failover --azure-files $FILES --azure-share $SHARE --rows 10000,100000,1000000 --replicas 0,1 \
+  --tail 2000 --azure-min-append-ms 0
+```
+
+Each `FAILOVER` line has `shard_storage=azure-files`, `stored_mib`, `takeover_isolated_ms`
+(a takeover into an empty directory: lease, read the manifest and segments, write the new manifest),
+`open_isolated_ms`, and `reopen_ms` for the kills themselves.
+
+**(c) Throttling past the failure timeout.** Many shards writing as fast as the share answers: no
+pacing, one shard per block, every player staying in its block so each commit is a write, and enough
+commits that every shard always has a write in flight. With a write taking a few milliseconds, 64
+shards ask for some 10,000 writes a second, past the IOPS of a small provisioned share; raise
+`--world-blocks` (and `--players` with it) for a larger one:
+
+```
+dotnet run -c Release --project tools/MelangeDB.LoadTest -- \
+  all --azure-files $FILES --azure-share $SHARE --fsync commit --azure-min-append-ms 0 \
+  --world-blocks 8x8 --block-chunks 4x4 --nodes 4 --players 640 --tick-hz 20 --stay-in-block \
+  --failure-timeout-ms 10000 --duration-seconds 300
+```
+
+A throttled share answers 503, which the driver retries until `Cluster:FailureTimeoutMs`:
+`storage_retries` counts them and `storage_write_ms_max` shows how long the worst write took. A write
+still refused at the timeout is given up (`storage_unavailable`, which fails the run), its commit
+fails, and the node hands the shard back (EventId 1777 in the serve console); the summary's rejected
+calls and `nodes_declared_dead` show the rest. `--failure-timeout-ms` sets the timeout, which is also
+how long a node waits for a heartbeat. The existing flags were enough for this: one shard per block
+(`--world-blocks`), how many players and how often each commits (`--players`, `--tick-hz`), and
+`--stay-in-block`, so no new flag was added.
 
 ### The node link's framing — JSON against binary, 2026-11-24
 
