@@ -23,7 +23,7 @@
     <ProjectReference Include="..\MelangeDB.Core\MelangeDB.Core.csproj" />
     <!-- `shards push` and `pull` call the Azure Blob driver, which owns that storage's format. Library
          users never install the tool, so only the tool carries the Azure SDK for it. -->
-    <ProjectReference Include="..\MelangeDB.Storage.AzureBlob\MelangeDB.Storage.AzureBlob.csproj" />
+    <ProjectReference Include="..\MelangeDB.Storage.Azure\MelangeDB.Storage.Azure.csproj" />
     <!-- `generate` runs the generator's own manifest parser and emitters as a library, so its C#
          output is the analyzer's byte for byte. The C# emitter asks Roslyn which names are
          keywords, so Roslyn ships with the tool. -->

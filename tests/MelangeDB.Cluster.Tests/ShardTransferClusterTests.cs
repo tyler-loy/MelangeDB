@@ -1,6 +1,6 @@
 using MelangeDB.Cli;
 using MelangeDB.Core;
-using MelangeDB.Storage.AzureBlob;
+using MelangeDB.Storage.Azure;
 using Xunit;
 
 namespace MelangeDB.Cluster.Tests;

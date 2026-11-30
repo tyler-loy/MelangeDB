@@ -41,7 +41,7 @@ jobs:
       # Postgres and three node processes: excluded here, run nightly and before a release
       # publishes by compat.yml's `aspire` job.
       CI_TEST_PROJECTS: >-
-        Core CodeGen Transport Host Storage.Paged Storage.Postgres Storage.AzureBlob Testing Conformance
+        Core CodeGen Transport Host Storage.Paged Storage.Postgres Storage.Azure Testing Conformance
         Aspire.Hosting
     steps:
       - uses: actions/checkout@v7
@@ -254,7 +254,7 @@ jobs:
       # depending on Storage.Paged. It ships with 0.6 only; drop it from both lists after 0.6.x.
       PACKABLE: >-
         Abstractions Core Protocol Client Server CodeGen
-        Storage.Paged Storage.Faster Storage.Postgres Storage.AzureBlob Cluster OpenTelemetry Aspire.Hosting
+        Storage.Paged Storage.Faster Storage.Postgres Storage.Azure Cluster OpenTelemetry Aspire.Hosting
         Cli Mcp Testing
     steps:
       - uses: actions/checkout@v7
@@ -327,7 +327,7 @@ jobs:
       # depending on Storage.Paged. It ships with 0.6 only; drop it from both lists after 0.6.x.
       PACKABLE: >-
         Abstractions Core Protocol Client Server CodeGen
-        Storage.Paged Storage.Faster Storage.Postgres Storage.AzureBlob Cluster OpenTelemetry Aspire.Hosting
+        Storage.Paged Storage.Faster Storage.Postgres Storage.Azure Cluster OpenTelemetry Aspire.Hosting
         Cli Mcp Testing
     steps:
       - uses: actions/checkout@v7

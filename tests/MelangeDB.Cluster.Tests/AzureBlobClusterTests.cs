@@ -2,7 +2,7 @@ using Azure.Core;
 using Azure.Core.Pipeline;
 using MelangeDB.Client;
 using MelangeDB.Core;
-using MelangeDB.Storage.AzureBlob;
+using MelangeDB.Storage.Azure;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Hosting;
