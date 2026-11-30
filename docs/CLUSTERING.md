@@ -198,7 +198,9 @@ builder.Services.AddMelangeDb(melange => melange
 
 `ShardDataPath` is then the node's own working directory and must not be shared. The identity needs
 Storage Blob Data Contributor, and **whoever can write the container controls the data**. The settings
-are in [CONFIGURATION.md](CONFIGURATION.md).
+are in [CONFIGURATION.md](CONFIGURATION.md). From an Aspire AppHost, `WithAzureBlobShardStorage` sets
+them on every node, Azurite included ([ASPIRE.md](ASPIRE.md#shards-in-azure-storage)); the node
+project still registers the driver.
 
 **The cluster holds every node to it.** A node states its `Cluster:ShardStorage` as it registers; a hub
 with another refuses it before it is registered or assigned anything, both sides log why, and the hub
@@ -252,7 +254,7 @@ says what follows for credentials and the account's settings.
 **What it costs.** Every append is a billed write: at most 20 a second per busy shard with the default
 interval, none when idle. Replicas and backups read, and a replica in another region pays egress.
 
-**Not supported yet:** the Aspire integration, other object stores (Azure Files is
+**Not supported yet:** other object stores (Azure Files is
 [below](#shards-on-azure-files-beta)), a mixed cluster, and moving a cluster while it runs. The hub's own log stays on its local disk.
 
 ### Moving a cluster between a filesystem and Azure Blob storage
@@ -357,7 +359,8 @@ What differs is below.
   Data SMB Share Contributor, do not grant it.
 - **Whoever can write the share controls the data**, as with a container
   ([THREAT-MODEL.md](THREAT-MODEL.md#shard-storage-on-azure-files-phase-40)).
-- The settings are in [CONFIGURATION.md](CONFIGURATION.md).
+- The settings are in [CONFIGURATION.md](CONFIGURATION.md). From an Aspire AppHost,
+  `WithAzureFilesShardStorage` sets them on every node ([ASPIRE.md](ASPIRE.md#shards-in-azure-storage)).
 
 **How a shard is stored.** The owner still writes its log to local disk first; "durable" means the
 share accepted the bytes. There is no append blob and no seal in Files, so the fence is the file
@@ -934,8 +937,10 @@ cluster.AddShardNodes<Projects.Game>("shard", count: 2);
 
 Each method sets the ordinary `MelangeDb:Cluster:*` keys above as environment variables. It is for
 local development: publishing shard nodes refuses, because the shared `ShardDataPath` needs storage
-every node can reach, which a generated deployment does not provide.
-`samples/MelangeDB.Sample.AppHost` runs one.
+every node can reach, which a generated deployment does not provide. `WithAzureBlobShardStorage` and
+`WithAzureFilesShardStorage` keep the shards in Azure instead, with a directory of its own per node;
+publishing still refuses, since the rest of a deployment is not built.
+`samples/MelangeDB.Sample.AppHost` runs one, and with `Sample:ShardStorage=AzureBlob` keeps its shards on Azurite.
 
 ## Two axes of scale, not one
 

@@ -1,8 +1,8 @@
 # Phase 39: shard storage on Azure Blob
 
 **Status:** building; steps 1 and 2 are [built](#built-steps-1-and-2) (2026-11-28),
-[step 3](#built-step-3-the-cluster) (2026-11-29) and [step 4](#built-step-4-the-clis-push-and-pull)
-(2026-11-29). Steps 5 and 6 remain. The
+[step 3](#built-step-3-the-cluster) (2026-11-29), [step 4](#built-step-4-the-clis-push-and-pull)
+(2026-11-29), and [step 5](#built-step-5-aspire) (2026-11-29). Step 6 remains. The
 [decisions](#decisions) were taken as leaned when the owner asked for the build, and are the owner's
 to change. The owner asked for
 it once phase 38 made a local cluster one command, so an emulated storage account is one more line
@@ -259,7 +259,9 @@ var blobs = builder.AddAzureStorage("storage").RunAsEmulator().AddBlobs("shards"
 var cluster = builder.AddMelangeCluster("world").WithShardStorage(blobs);
 ```
 
-Each node then gets its own working directory instead of the shared one.
+Each node then gets its own working directory instead of the shared one. As built, the method is
+`WithAzureBlobShardStorage(blobs)`, with `WithAzureFilesShardStorage` beside it:
+[step 5](#built-step-5-aspire).
 
 ## Test plan
 
@@ -294,6 +296,7 @@ Each node then gets its own working directory instead of the shared one.
    by shard size.
 4. **CLI pull and push.** [Built](#built-step-4-the-clis-push-and-pull).
 5. **Aspire:** `WithShardStorage`, the sample's option, and the nightly test.
+   [Built](#built-step-5-aspire).
 6. **Docs:** CONFIGURATION, CLUSTERING, BACKUP, OBSERVABILITY, THREAT-MODEL, ASPIRE, RELEASING (a
    new package id), GLOSSARY and CHANGELOG.
 
@@ -547,7 +550,8 @@ figures say nothing about Azure and none is recorded; the real-account figures a
   Everything else the list here named is in the measured section below.
 - Tombstones and originator reservations accumulate, one small blob each.
 - Step 6's other documents, THREAT-MODEL and ASPIRE, were written afterwards (2026-11-29): the
-  container is a trust boundary, and Aspire takes the storage by hand until step 5.
+  container is a trust boundary, and Aspire takes the storage by hand until step 5
+  ([built](#built-step-5-aspire) since).
 
 ## Built: step 4, the CLI's push and pull
 
@@ -676,6 +680,132 @@ pull's empty-target check.
   engine.
 - The SAS refusal was not checked by removing it: without it the test would send a request to a real
   host.
+
+## Built: step 5, Aspire
+
+2026-11-29, against Aspire 13.6.5 and its Azurite emulator, on Windows. Built for both drivers, since
+phase 40 had added Azure Files by then. Documented in [ASPIRE.md](../ASPIRE.md#shards-in-azure-storage).
+
+```csharp
+var blobs = builder.AddAzureStorage("storage").RunAsEmulator().AddBlobs("blobs");
+var cluster = builder.AddMelangeCluster("world")
+    .WithAzureBlobShardStorage(blobs, container: "world-shards", prefix: null);
+// or: .WithAzureFilesShardStorage(builder.AddConnectionString("shard-files"), share: "world-shards");
+```
+
+### Shape
+
+- **Choice: two methods, `WithAzureBlobShardStorage(storage, container, prefix)` and
+  `WithAzureFilesShardStorage(storage, share, prefix)`, rather than one `WithShardStorage(storage, kind)`.**
+  - The kind cannot be read from a connection string: an endpoint or an account key says nothing
+    about blobs against files.
+  - Each method pairs with the node's `UseAzureBlobShardStorage()` or `UseAzureFilesShardStorage()`,
+    so the AppHost and node lines read alike.
+  - Each takes its own driver's place, named as its setting is (`container`, `share`). An options type
+    shared by both would need a `Container` that means a share for Files.
+  - No kind is left to be wrong, and no copy of `ShardStorageKind` is needed in a package that
+    references no MelangeDB assembly.
+- **Every node, before and after the call,** as `WithPostgres` does: `Cluster:ShardStorage`, the
+  account, `Container` or `Share`, and `Prefix` when given. Each node also gets a wait for the storage
+  resource, which for an emulator means until it is healthy. Each shard node gets
+  `ShardDataPath = {data}/{node}/shards` instead of the shared `{data}/shards`. The hub gets none: it
+  hosts no shard.
+- **Read when the node starts.** Both the storage keys and the shard node's `ShardDataPath` are
+  environment callbacks added with the node, which read the cluster's state when the node starts. A
+  node added before the call therefore gets the storage too, and a `WithEnvironment` after
+  `AddHub`/`AddShardNode` still wins, whichever side of it the storage call is.
+- **Refused:** a second call, of either kind, and a blank `container` or `share`.
+- **The container and share default to the drivers' own `melange-shards`,** written out so the
+  dashboard shows it. The prefix defaults to none.
+
+### Mapping a connection string onto the settings
+
+Checked by building models against `Aspire.Hosting.Azure.Storage` 13.6.5, not from documentation. The
+emulator's resources write an account-key connection string
+(`DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=…;BlobEndpoint=…`). A
+provisioned account's `AddBlobs` writes its bare endpoint (`{storage.outputs.blobEndpoint}`), meant for
+a managed identity. `AddBlobContainer` appends `;ContainerName={name}` to either form; the
+provisioned endpoint is then written `Endpoint={uri}`. Aspire 13.6.5 has no Azure Files resource (only
+blobs, queues, tables and Data Lake), so Files takes `AddConnectionString`.
+
+- **Choice: decide when the node starts, from the resolved value.** Which of `ServiceUri` and
+  `ConnectionString` a resource's string belongs in depends on whether it is an emulator, which only
+  the value shows: the package has no Azure types to ask. Each of `ServiceUri`, `ConnectionString` and
+  the blob `Container` is therefore a value provider over the storage resource's connection string.
+  - A bare `http(s)` URI, or `Endpoint={uri}` alone, is `ServiceUri`; anything else is
+    `ConnectionString`, without `ContainerName`, which becomes `Container`.
+  - The other of `ServiceUri` and `ConnectionString` is set empty, so a value in the node's own
+    configuration cannot make the driver's "exactly one" check fail.
+  - The cost: the dashboard shows the resolved values, and a misfit is found when the node starts,
+    not when the model is built. Two misfits are refused then, with the reason in the AppHost's log: a
+    container in the string that differs from the `container` argument, and a container given to
+    Files.
+- The alternative was to teach the driver Aspire's forms (a URI in `ConnectionString`, a `ContainerName`
+  key). That would change a documented secret setting's meaning for one caller, so it stays in the
+  integration. `MelangeDB.Storage.Azure` is unchanged.
+
+### Publishing
+
+Decision 5 says deploying from Aspire is not in this phase: a deployed cluster also needs the node-link
+port, the secret and the public addresses worked out on a real target. Shard storage removes only the
+first reason publishing refused, so:
+
+- `AddShardNode` still refuses in publish mode. Its message now says that shard storage in Azure
+  removes the shared-directory need, and what is still missing: the node link between hosts, the
+  gateway's route to each shard node, and the secret as a deployment secret.
+- `WithAzureBlobShardStorage` and `WithAzureFilesShardStorage` refuse in publish mode too, with the same
+  reasons. A hub alone still publishes without them, as before. With them it would need its account
+  setting written into a manifest, and which key that goes in is only known from the resolved value.
+  A published hub with shard storage and no shard nodes serves no purpose.
+
+### The node project, and the sample
+
+The integration cannot register the driver in the node's process. ASPIRE.md says so where it describes
+the setup, with the registration chosen by `MelangeDb:Cluster:ShardStorage`, which the sample cluster
+host now does (it references `MelangeDB.Storage.Azure`). A node asked for a driver it did not register
+fails at startup, as before. The sample AppHost runs the Azurite emulator (`RunAsEmulator`, through
+`Aspire.Hosting.Azure.Storage`) only when `Sample:ShardStorage=AzureBlob`; by default nothing but
+Postgres runs in Docker, as before. Any other value is refused. No configuration key was added:
+`Sample:ShardStorage` is the sample's, like `Sample:DataPath`.
+
+### Tests
+
+`tests/MelangeDB.Aspire.Hosting.Tests`: 45 tests, 24 of them new.
+
+- **`ShardStorageModelTests` (23)**, models built without starting anything:
+  - every node's keys for both kinds, with the storage before and after the nodes (4 cases);
+  - each shard node's own `ShardDataPath`, and none on the hub (2);
+  - no storage keys and the shared path without the call;
+  - the defaults;
+  - the parsing of six connection-string forms (6);
+  - a container named by the connection string, agreeing with the argument or refused, and refused for Files;
+  - the forms Aspire 13.6.5's resources write, pinned so an upgrade that changes one fails here;
+  - an emulated blob service waited for until healthy;
+  - a second call refused;
+  - a later `WithEnvironment` winning;
+  - publish mode refusing both kinds (2);
+  - the sample AppHost with and without `Sample:ShardStorage=AzureBlob`, and refusing another value.
+- **`ClusterModelTests`:** the publish refusal's message also names `WithAzureBlobShardStorage` and
+  decision 5.
+- **End to end (category `EndToEnd`, nightly), the test plan's kill under load.** The sample runs on
+  Azurite. Four players are spread over both shard nodes and step as fast as they are answered,
+  reconnecting after any failure. Then `shard-a`'s process is killed outright, with no shutdown and no
+  handoff. The test waits until every player `shard-a` served is answered again in a call sent after
+  the kill. Then each player's stored `Steps` must be at least its acknowledged steps (nothing
+  acknowledged lost) and at most its attempted ones. First local run: the hub promoted `shard-b`'s warm
+  replicas about 5.5 s after the kill, and the players were answered again about 10 s after it. That
+  includes a call in flight at the kill waiting out its 10 s timeout. The test took 38 s.
+- **Mutation checks** (restored after): dropping the wait for nodes added before the call fails the
+  before/after tests; giving every shard node the shared path fails the own-path tests.
+
+### What is still open
+
+- Deploying from Aspire (decision 5), and with it a manifest for the account settings.
+- No end-to-end test on Azure Files, which has no emulator; its wiring is covered by the model tests
+  only.
+- Not run against a provisioned account from an AppHost: the `ServiceUri` path is tested by parsing
+  the form Aspire writes, not by signing in.
+- Not run on Linux locally; the nightly job runs on Linux.
 
 ## Not built here
 
