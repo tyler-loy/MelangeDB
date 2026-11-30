@@ -262,13 +262,12 @@ IOPS are a deployment's choice.
    - the manifest names a few more segments (16 for 256 MiB of log), far inside its 1 MiB.
    Below 1 MiB, rolls would come every few hundred commits; above 1 GiB, one segment pair would take
    more than a small share holds.
-5. **Package: in `MelangeDB.Storage.AzureBlob`, as a second storage kind.** The code is cleaner shared:
+5. **Package: in `MelangeDB.Storage.Azure`, as a second storage kind.** The code is cleaner shared:
    the retry engine, metrics, manifest record, working copies, source reading and summaries are one
-   copy. A second package would have had to make those public or duplicate them. The cost is the
-   name. **Recommendation: rename the package to `MelangeDB.Storage.Azure` before 0.6.0 publishes it**,
-   while the id is still unpublished. Not done here, as asked. The public types `AzureBlobPushSummary`,
-   `AzureBlobPullSummary` and `AzureBlobShardTransfer` are returned by both drivers' `Push` and `Pull`,
-   and would be renamed with it.
+   copy. A second package would have had to make those public or duplicate them. The package was
+   built as `MelangeDB.Storage.AzureBlob` and renamed before 0.6.0, while its id was still
+   unpublished. The public types both drivers' `Push` and `Pull` return were renamed with it:
+   `AzureShardPushSummary`, `AzureShardPullSummary` and `AzureShardTransfer`.
 6. **Push and pull for Files: built**, because they fell out of the pieces the driver already had:
    `--azure-files <endpoint | env:NAME> [--share <name>] [--prefix <prefix>]`.
 7. **Registration:** `UseAzureFilesShardStorage()` uses `TryAddSingleton`, as the blob registration
@@ -304,7 +303,7 @@ phase 39 step 4 (PR #356).
   - `ShardSources`: reading and locking a filesystem cluster's shard directories for a push.
   - `ShardManifest` gains `Taking` and `Segment.Size`, written only when set, so blob manifests
     serialize byte for byte as before.
-- **The driver** (`src/MelangeDB.Storage.AzureBlob/Files/`):
+- **The driver** (`src/MelangeDB.Storage.Azure/Files/`):
   - `IShareFiles`, the seam: one Files REST call per method, the SDK's exceptions. `ShareFilesClient`
     implements it over `ShareClient`, with the SDK's retries off.
   - `ShardShare`: retries, the two write rules, leases, ranged reads, the zero-tail scan.
@@ -334,7 +333,7 @@ which injects faults (lost reply, busy, dropped, hang, refused) on any kind of c
 rules from the requests. The in-memory share checks them from what only it knows. A test's end
 asserts no call broke either.
 
-`tests/MelangeDB.Storage.AzureBlob.Tests/Files/`:
+`tests/MelangeDB.Storage.Azure.Tests/Files/`:
 
 | Suite | Tests |
 | --- | --- |

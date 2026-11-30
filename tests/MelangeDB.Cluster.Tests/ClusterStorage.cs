@@ -1,7 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using MelangeDB.Core;
-using MelangeDB.Storage.AzureBlob;
+using MelangeDB.Storage.Azure;
 using Testcontainers.Azurite;
 using Xunit;
 

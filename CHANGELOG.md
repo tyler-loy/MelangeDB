@@ -90,7 +90,7 @@ runs all of them against this release.
     `Cluster:ShardDataPath` a disk fast enough for it, and warm replicas avoid it on failover
     ([figures](docs/LOAD-TESTING.md#the-window-with-shards-on-azure-blob-storage)). Throttling and
     the `MinAppendIntervalMs` default under steady load have not been measured.
-  - **To use it:** add the new package `MelangeDB.Storage.AzureBlob`, call
+  - **To use it:** add the new package `MelangeDB.Storage.Azure`, call
     `UseAzureBlobShardStorage()` on every shard node and on the hub (the hub needs it for backups),
     and set `Cluster:ShardStorage = AzureBlob` with `Cluster:AzureBlob:ServiceUri` (managed identity)
     or `Cluster:AzureBlob:ConnectionString`, the same on every node. `Cluster:ShardDataPath` becomes a
@@ -140,7 +140,7 @@ runs all of them against this release.
     leaves deleted shards out. Both take `--azure-blob` with the account's endpoint
     (`DefaultAzureCredential`) or `env:NAME` naming a variable that holds a connection string, which is
     refused on the command line, and `--container` and `--prefix`. The hub's data directory does not
-    move. `MelangeDB.Cli` now depends on `MelangeDB.Storage.AzureBlob`; the commands call the driver's
+    move. `MelangeDB.Cli` now depends on `MelangeDB.Storage.Azure`; the commands call the driver's
     `AzureBlobShardStorage.Push` and `Pull`, which read a shard directory through `ShardDirectoryReader`
     in `MelangeDB.Core`, unstable before 1.0 like `IShardStorage`.
   - **Not supported yet:** the Aspire integration, other object stores, moving a running cluster, and
@@ -168,7 +168,7 @@ runs all of them against this release.
     are created only under temporary names and renamed without replacing. Segments are files of a
     fixed size whose data ends at a zero frame header, and the manifest is two checksummed slots, so
     neither a torn write nor a torn read loses the version before it.
-  - **To use it:** call `UseAzureFilesShardStorage()` (in `MelangeDB.Storage.AzureBlob`) on every shard
+  - **To use it:** call `UseAzureFilesShardStorage()` (in `MelangeDB.Storage.Azure`) on every shard
     node and on the hub, and set `Cluster:ShardStorage = AzureFiles` with `Cluster:AzureFiles:ServiceUri`
     or `ConnectionString`, `Share`, and `Prefix`, the same on every node. The share must exist and use
     SMB: the driver never creates one, and refuses a missing or NFS share. An identity needs **Storage
