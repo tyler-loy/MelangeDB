@@ -439,6 +439,12 @@ That run found three problems, fixed the same day:
 
 ### What is still open
 
+- **Handed back, where fenced would be exact.** A takeover breaks the manifest's lease before it can
+  write its claim. A former owner whose manifest write is refused in that window finds itself still
+  named with no claim, and takes itself for handed back (EventId 1908) instead of fenced. It stops
+  writing either way, so nothing is lost or written stale; its node then reports the shard's storage
+  unreachable for a shard the hub has already given to the taker. Found by CI, where a fence test's
+  background roll landed in the window; the test now waits for that roll before the takeover.
 - **Still to look at on a real share:**
   - the two unmeasured behaviours named under the table;
   - commit latency and the share's IOPS at `MinAppendIntervalMs = 20`;

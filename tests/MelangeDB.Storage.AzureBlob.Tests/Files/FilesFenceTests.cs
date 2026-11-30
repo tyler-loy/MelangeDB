@@ -31,6 +31,9 @@ public sealed class FilesFenceTests : IDisposable
         var old = a.Open(Shard, term: 1);
         old.Add("before");
 
+        // Its roll, started by that commit, could otherwise reach the manifest between the takeover's
+        // break of the lease and its claim, and the old owner would take itself for handed back.
+        old.Files.AwaitPreparation();
         var next = b.Open(Shard, term: 2);
         Assert.Equal(["before"], next.Names());
         next.Add("new");
