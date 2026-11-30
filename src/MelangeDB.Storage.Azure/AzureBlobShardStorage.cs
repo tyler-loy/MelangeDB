@@ -59,6 +59,11 @@ public sealed partial class AzureBlobShardStorage : IShardStorage
             throw new InvalidOperationException("Cluster:AzureBlob:Container is empty.");
         if (settings.MinAppendIntervalMs < 0)
             throw new InvalidOperationException("Cluster:AzureBlob:MinAppendIntervalMs is negative.");
+        if (settings.IoThreads is < 0 or > StorageWorkers.MaxConfigurableThreads)
+        {
+            throw new InvalidOperationException(
+                $"Cluster:AzureBlob:IoThreads is {settings.IoThreads}; it must be from 0 (automatic) to {StorageWorkers.MaxConfigurableThreads}.");
+        }
 
         var options = new BlobClientOptions();
         options.Retry.MaxRetries = 0;
@@ -72,7 +77,8 @@ public sealed partial class AzureBlobShardStorage : IShardStorage
         _blobs = new ShardBlobs(
             service.GetBlobContainerClient(settings.Container),
             TimeSpan.FromMilliseconds(Math.Max(1, cluster.FailureTimeoutMs)),
-            _logger);
+            _logger,
+            new StorageWorkers("Azure Blob", settings.IoThreads));
         var prefix = settings.Prefix.Trim('/');
         _prefix = prefix.Length == 0 ? "" : prefix + "/";
         _minAppendInterval = TimeSpan.FromMilliseconds(settings.MinAppendIntervalMs);
@@ -89,6 +95,12 @@ public sealed partial class AzureBlobShardStorage : IShardStorage
     internal Action<string>? DeleteStep { get; set; }
 
     internal BlobContainerClient Container => _blobs.Container;
+
+    /// <summary>The storage's own threads, shared by every store and mirror it opens.</summary>
+    internal StorageWorkers Workers => _blobs.Workers;
+
+    /// <summary>Test hook: the container as the driver reaches it.</summary>
+    internal ShardBlobs Blobs => _blobs;
 
     internal string ShardRoot(ulong shard) => $"{_prefix}shard-{shard.ToString(CultureInfo.InvariantCulture)}/";
 
@@ -414,7 +426,7 @@ public sealed partial class AzureBlobShardStorage : IShardStorage
         // shard that holds nothing.
         try
         {
-            Parallel.For(0, shards.Count, new ParallelOptions { MaxDegreeOfParallelism = ManifestReaders }, i =>
+            _blobs.Workers.ForEach(shards.Count, ManifestReaders, i =>
             {
                 var name = ShardRoot(shards[i]) + ManifestName;
                 if (_blobs.TryRead(name) is { } read

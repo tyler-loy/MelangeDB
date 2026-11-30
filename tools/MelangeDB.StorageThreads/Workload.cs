@@ -257,8 +257,8 @@ internal sealed class Workload
         }
     }
 
-    /// <summary>How a shard node starts a replica's refresh.</summary>
-    private static Task Refresh(IShardMirror mirror) => Task.Run(() => mirror.Refresh());
+    /// <summary>How a shard node starts a replica's refresh (<c>ShardNodeRuntime.AdvanceMirror</c>).</summary>
+    private static Task Refresh(IShardMirror mirror) => mirror.RefreshAsync();
 
     /// <summary>Stops everything and closes every shard, as a node shutting down does. Returns how long the shards took to close.</summary>
     public async Task<TimeSpan> StopAsync()

@@ -8,7 +8,8 @@ using MelangeDB.StorageThreads;
 using Testcontainers.Azurite;
 
 // Road-to-0.6 phase 40: the thread-pool starvation a real Azure account showed (2026-11-30),
-// reproduced on an in-memory share or Azurite with the account's latency. See README.md.
+// reproduced on an in-memory share or Azurite with the account's latency. See
+// docs/road-to-0.6/plan-phase-40.md, "Measured (2026-11-30): the thread pool starved".
 Settings settings;
 try
 {
