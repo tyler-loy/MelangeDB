@@ -19,8 +19,11 @@ namespace MelangeDB.Storage.AzureBlob;
 /// </summary>
 internal static class ManifestSlots
 {
-    /// <summary>The most one slot holds, header included: the most one write range carries.</summary>
-    public const int SlotBytes = 4 << 20;
+    /// <summary>
+    /// The most one slot holds, header included: within one write range (4 MiB), and small, because a
+    /// share counts the whole file, two slots, against its capacity for every shard.
+    /// </summary>
+    public const int SlotBytes = 1 << 20;
 
     /// <summary>The file's size: two slots.</summary>
     public const long FileBytes = 2L * SlotBytes;

@@ -90,6 +90,14 @@ public sealed class AzureFilesShardStorageOptions
     /// to this long to a commit.
     /// </summary>
     public int MinAppendIntervalMs { get; set; } = 20;
+
+    /// <summary>
+    /// The size of each log segment file, set when it is created: a share counts every file's whole
+    /// size against its provisioned capacity, written or not, and each open shard holds its live
+    /// segment and the one prepared next. 1 MiB to 1 GiB; a batch larger than this gets a segment of
+    /// its own size.
+    /// </summary>
+    public long SegmentBytes { get; set; } = 16L * 1024 * 1024;
 }
 
 /// <summary>The role a node plays in a cluster (<c>Cluster:Role</c>).</summary>

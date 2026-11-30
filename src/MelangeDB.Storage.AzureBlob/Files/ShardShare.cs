@@ -63,6 +63,14 @@ internal sealed partial class ShardShare
 
     public TimeSpan Deadline => Requests.Deadline;
 
+    /// <summary>
+    /// A refusal's message: <paramref name="what"/>, then what the service said. A full share is named
+    /// as such, because what fixes it is the share's provisioned size, not another node.
+    /// </summary>
+    public string Refused(string what, Exception refusal) => StorageRequests.IsShareFull(refusal)
+        ? $"{what}: the share '{Files.ShareName}' is full; raise its provisioned size (403 {StorageRequests.ShareFull})."
+        : $"{what}{StorageRequests.Describe(refusal)}.";
+
     /// <summary>Refused because the lease named is not the file's any more (or never was): someone else took the file.</summary>
     public static bool IsLeaseLost(RequestFailedException failed) => failed.Status == 412;
 

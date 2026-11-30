@@ -60,8 +60,8 @@ public sealed partial class AzureFilesShardStorage : IShardStorage
         ArgumentNullException.ThrowIfNull(cluster);
         ArgumentNullException.ThrowIfNull(share);
         var settings = cluster.AzureFiles;
-        if (settings.MinAppendIntervalMs < 0)
-            throw new InvalidOperationException("Cluster:AzureFiles:MinAppendIntervalMs is negative.");
+        Validate(settings);
+        Tuning.MaxSegmentBytes = settings.SegmentBytes;
         _loggers = loggerFactory ?? NullLoggerFactory.Instance;
         _logger = _loggers.CreateLogger<AzureFilesShardStorage>();
         _share = new ShardShare(share, TimeSpan.FromMilliseconds(Math.Max(1, cluster.FailureTimeoutMs)), _logger);
@@ -70,10 +70,25 @@ public sealed partial class AzureFilesShardStorage : IShardStorage
         _minAppendInterval = TimeSpan.FromMilliseconds(settings.MinAppendIntervalMs);
     }
 
+    /// <summary>The smallest and largest <c>Cluster:AzureFiles:SegmentBytes</c>.</summary>
+    internal const long MinSegmentBytes = 1L << 20, MaxSegmentBytes = 1L << 30;
+
+    private static void Validate(AzureFilesShardStorageOptions settings)
+    {
+        if (settings.MinAppendIntervalMs < 0)
+            throw new InvalidOperationException("Cluster:AzureFiles:MinAppendIntervalMs is negative.");
+        if (settings.SegmentBytes is < MinSegmentBytes or > MaxSegmentBytes)
+        {
+            throw new InvalidOperationException(
+                $"Cluster:AzureFiles:SegmentBytes is {settings.SegmentBytes}; it must be from {MinSegmentBytes} (1 MiB) to {MaxSegmentBytes} (1 GiB).");
+        }
+    }
+
     private static ShareFilesClient CreateShare(ClusterOptions cluster, Action<ShareClientOptions>? configureClient)
     {
         ArgumentNullException.ThrowIfNull(cluster);
         var settings = cluster.AzureFiles;
+        Validate(settings);
         var hasUri = !string.IsNullOrWhiteSpace(settings.ServiceUri);
         if (hasUri == !string.IsNullOrWhiteSpace(settings.ConnectionString))
         {
@@ -147,7 +162,7 @@ public sealed partial class AzureFilesShardStorage : IShardStorage
         }
         catch (Exception exception) when (StorageRequests.IsRefusal(exception))
         {
-            throw new ShardStorageUnavailableException($"Azure Files refused this node while it opened shard {request.Shard}.", exception);
+            throw new ShardStorageUnavailableException(_share.Refused($"Azure Files refused this node while it opened shard {request.Shard}", exception), exception);
         }
     }
 
@@ -494,7 +509,7 @@ public sealed partial class AzureFilesShardStorage : IShardStorage
         }
         catch (Exception exception) when (StorageRequests.IsRefusal(exception))
         {
-            throw new ShardStorageUnavailableException("Azure Files refused this node while it read the storage's identity.", exception);
+            throw new ShardStorageUnavailableException(_share.Refused("Azure Files refused this node while it read the storage's identity", exception), exception);
         }
     }
 

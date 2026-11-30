@@ -24,9 +24,9 @@ internal sealed class AzureFilesTuning
     /// <summary>
     /// A segment's size, set when it is created: a file's size does not grow by writing. A batch
     /// larger than this gets a segment of its own size. The share's used capacity counts the whole
-    /// size of every segment, written or not.
+    /// size of every segment, written or not. Set from <c>Cluster:AzureFiles:SegmentBytes</c>.
     /// </summary>
-    public long MaxSegmentBytes { get; set; } = 64 * 1024 * 1024;
+    public long MaxSegmentBytes { get; set; } = 16 * 1024 * 1024;
 
     /// <summary>The most one write range carries: the service's limit.</summary>
     public int MaxWriteBytes { get; set; } = ShardShare.RangeBytes;
@@ -340,8 +340,7 @@ internal sealed partial class AzureFilesShardStore : IShardStore, IShardLogShipp
         }
         catch (Exception exception) when (StorageRequests.IsRefusal(exception))
         {
-            _unreachable = true;
-            throw new ShardStorageUnavailableException($"Azure Files refused a write to '{target.Name}'.", exception);
+            throw Refusal($"Azure Files refused a write to '{target.Name}'", exception);
         }
 
         AzureBlobMetrics.Appended(_shard, count, Stopwatch.GetElapsedTime(started));
@@ -452,6 +451,22 @@ internal sealed partial class AzureFilesShardStore : IShardStore, IShardLogShipp
             _unreachable = true;
             throw;
         }
+        catch (Exception exception) when (StorageRequests.IsRefusal(exception))
+        {
+            // A full share refuses here first: a segment's writes go into space it already has.
+            throw Refusal($"Azure Files refused to create '{name}'", exception);
+        }
+    }
+
+    /// <summary>
+    /// The storage turning this owner down for a reason retrying will not change: a credential, a
+    /// permission, a full share. As far as the cluster is concerned the same as not reaching it, so
+    /// the node hands the shard back; the message says what the service said.
+    /// </summary>
+    private ShardStorageUnavailableException Refusal(string what, Exception refusal)
+    {
+        _unreachable = true;
+        return new ShardStorageUnavailableException(_share.Refused(what, refusal), refusal);
     }
 
     /// <summary>A segment's file name: unique to one incarnation, so no other ever writes to it.</summary>
@@ -550,9 +565,18 @@ internal sealed partial class AzureFilesShardStore : IShardStore, IShardLogShipp
         }
         catch (AggregateException failed)
         {
-            throw failed.InnerExceptions.FirstOrDefault(static e => e is ShardStorageUnavailableException) ?? failed.InnerExceptions[0];
+            var first = failed.InnerExceptions.FirstOrDefault(static e => e is ShardStorageUnavailableException) ?? failed.InnerExceptions[0];
+            throw StorageRequests.IsRefusal(first) ? Unpublished(name, first) : first;
+        }
+        catch (Exception exception) when (StorageRequests.IsRefusal(exception))
+        {
+            throw Unpublished(name, exception);
         }
     }
+
+    /// <summary>A snapshot the storage refused, saying why. The log is not poisoned: the snapshot is tried again later.</summary>
+    private ShardStorageUnavailableException Unpublished(string name, Exception refusal) =>
+        new(_share.Refused($"Azure Files refused the snapshot '{name}'", refusal), refusal);
 
     public void PublishFile(string relativePath)
     {
@@ -716,6 +740,11 @@ internal sealed partial class AzureFilesShardStore : IShardStore, IShardLogShipp
             _unreachable = true;
             throw;
         }
+        catch (Exception exception) when (StorageRequests.IsRefusal(exception))
+        {
+            // Logged and tried again on a later pass; the message says why.
+            throw new ShardStorageUnavailableException(_share.Refused($"Azure Files refused '{name}'", exception), exception);
+        }
 
         _versions[file] = version;
         if (_storedVersions.TryGetValue(file, out var previous))
@@ -784,6 +813,10 @@ internal sealed partial class AzureFilesShardStore : IShardStore, IShardLogShipp
                 {
                     throw Fence($"'{target.Name}' is leased by another owner");
                 }
+                catch (Exception exception) when (StorageRequests.IsRefusal(exception))
+                {
+                    throw new ShardStorageUnavailableException(_share.Refused($"Azure Files refused to grow '{target.Name}'", exception), exception);
+                }
 
                 Write(target, target.Length, piece, count, $"append to '{target.Name}'");
             }
@@ -840,8 +873,7 @@ internal sealed partial class AzureFilesShardStore : IShardStore, IShardLogShipp
             }
             catch (Exception exception) when (StorageRequests.IsRefusal(exception))
             {
-                _unreachable = true;
-                throw new ShardStorageUnavailableException($"Azure Files refused a write to '{_manifestPath}'.", exception);
+                throw Refusal($"Azure Files refused a write to '{_manifestPath}'", exception);
             }
 
             _manifest = next;

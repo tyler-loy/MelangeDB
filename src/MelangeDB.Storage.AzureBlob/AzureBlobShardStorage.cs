@@ -112,7 +112,7 @@ public sealed partial class AzureBlobShardStorage : IShardStorage
             // A credential or a permission this node lacks, as far as the cluster is concerned the
             // same as not reaching the account: another node may.
             throw new ShardStorageUnavailableException(
-                $"Azure Blob storage refused this node while it opened shard {request.Shard}.", exception);
+                $"Azure Blob storage refused this node while it opened shard {request.Shard}{StorageRequests.Describe(exception)}.", exception);
         }
     }
 
@@ -344,7 +344,8 @@ public sealed partial class AzureBlobShardStorage : IShardStorage
         }
         catch (Exception exception) when (ShardBlobs.IsRefusal(exception))
         {
-            throw new ShardStorageUnavailableException("Azure Blob storage refused this node while it read the storage's identity.", exception);
+            throw new ShardStorageUnavailableException(
+                $"Azure Blob storage refused this node while it read the storage's identity{StorageRequests.Describe(exception)}.", exception);
         }
     }
 

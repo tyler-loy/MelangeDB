@@ -45,6 +45,25 @@ internal sealed class FakeShare : IShareFiles
     public bool Exists { get; set; } = true;
 
     /// <summary>
+    /// The share's provisioned size, or null for no limit. A create or a resize that would take the
+    /// files' sizes past it is refused, 403 <c>ShareSizeLimitReached</c>, as a full share refuses it;
+    /// writes inside a file's size need no more and are not.
+    /// </summary>
+    public long? Capacity { get; set; }
+
+    /// <summary>The files' sizes added up: what the share counts against its provisioned size.</summary>
+    public long Used
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _files.Values.Sum(static f => f.Size);
+            }
+        }
+    }
+
+    /// <summary>
     /// Makes a write apply only its first bytes and then fail, as a request cut off part way might:
     /// returns how many bytes of this write to apply, or null for the whole write.
     /// </summary>
@@ -159,6 +178,8 @@ internal sealed class FakeShare : IShareFiles
                 _violations.Add($"create over an existing file: {path}");
             }
 
+            Fits(size - (existing?.Size ?? 0));
+
             // Over a file with no lease, or a broken one, the create is accepted and empties it.
             _files[path] = new FakeFile(size);
         }
@@ -205,7 +226,9 @@ internal sealed class FakeShare : IShareFiles
     {
         lock (_lock)
         {
-            Writable(path, leaseId, "resize").Resize(size);
+            var file = Writable(path, leaseId, "resize");
+            Fits(size - file.Size);
+            file.Resize(size);
         }
     }
 
@@ -291,6 +314,12 @@ internal sealed class FakeShare : IShareFiles
         {
             return _files.TryGetValue(path, out var file) ? (file.State.ToString(), file.LeaseId) : null;
         }
+    }
+
+    private void Fits(long more)
+    {
+        if (more > 0 && Capacity is { } capacity && _files.Values.Sum(static f => f.Size) + more > capacity)
+            throw Fail(403, "ShareSizeLimitReached", "The specified share is full.");
     }
 
     private FakeFile Writable(string path, string? leaseId, string operation)

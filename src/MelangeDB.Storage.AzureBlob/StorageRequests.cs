@@ -41,6 +41,32 @@ internal sealed partial class StorageRequests
     public static bool IsRefusal(Exception exception) =>
         exception is RequestFailedException or Azure.Identity.AuthenticationFailedException;
 
+    /// <summary>The service's error code for a full share: a create or a resize past the provisioned size.</summary>
+    public const string ShareFull = "ShareSizeLimitReached";
+
+    /// <summary>
+    /// What the service said, for a message: <c> (403 ShareSizeLimitReached)</c>, <c> (503 ServerBusy)</c>,
+    /// or <c> (the credential was refused)</c>; empty for anything else. Nodes log the message of the
+    /// exception they get, not its inner exceptions, so the cause has to be in it.
+    /// </summary>
+    public static string Describe(Exception? exception) => exception switch
+    {
+        RequestFailedException { ErrorCode: { Length: > 0 } code } failed => $" ({failed.Status} {code})",
+        RequestFailedException failed => $" ({failed.Status})",
+        Azure.Identity.AuthenticationFailedException => " (the credential was refused)",
+        AggregateException { InnerExceptions.Count: > 0 } aggregate => Describe(aggregate.InnerExceptions[0]),
+        _ => "",
+    };
+
+    /// <summary>Whether the service refused because the share is at its provisioned size.</summary>
+    public static bool IsShareFull(Exception? exception) => exception switch
+    {
+        RequestFailedException failed => failed.ErrorCode == ShareFull,
+        AggregateException aggregate => aggregate.InnerExceptions.Any(IsShareFull),
+        Core.ShardStorageUnavailableException unavailable => IsShareFull(unavailable.InnerException),
+        _ => false,
+    };
+
     /// <summary>One attempt's time limit: half the deadline, so a request that hangs is retried once at least.</summary>
     public TimeSpan AttemptTimeout(TimeSpan remaining)
     {
@@ -84,7 +110,7 @@ internal sealed partial class StorageRequests
         {
             AzureBlobMetrics.GaveUp(operation);
             throw new Core.ShardStorageUnavailableException(
-                $"{Storage} did not {operation} within {deadline.TotalMilliseconds:F0}ms.", failure);
+                $"{Storage} did not {operation} within {deadline.TotalMilliseconds:F0}ms{Describe(failure)}.", failure);
         }
 
         AzureBlobMetrics.Retried(operation);

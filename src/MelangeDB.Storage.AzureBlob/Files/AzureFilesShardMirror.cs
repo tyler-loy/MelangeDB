@@ -63,6 +63,18 @@ internal sealed class AzureFilesShardMirror : IShardMirror
     public bool Refresh()
     {
         ObjectDisposedException.ThrowIf(_disposed || _adopted, this);
+        try
+        {
+            return RefreshCore();
+        }
+        catch (Exception exception) when (StorageRequests.IsRefusal(exception))
+        {
+            throw new ShardStorageUnavailableException(_share.Refused($"Azure Files refused this node while it followed shard {Shard}", exception), exception);
+        }
+    }
+
+    private bool RefreshCore()
+    {
         Storage.Prepare();
         for (var attempt = 1; attempt <= 20; attempt++)
         {
