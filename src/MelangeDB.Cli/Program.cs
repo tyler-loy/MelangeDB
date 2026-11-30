@@ -14,8 +14,6 @@ using MelangeDB.Core;
 //   melange mcp https://game.example.com --token <jwt>
 //   melange inspect log ./data/log [--from 41000 --to 41200] [--reducer Attack] [--json]
 //   melange inspect record world.mbak --at-lsn 41207
-//   melange shards push ./data/shards --azure-blob https://<account>.blob.core.windows.net --container world
-//   melange shards pull --azure-blob env:MELANGE_BLOBS --container world -o ./data/shards
 //
 // `schema` writes a module's client-visible schema manifest for the client binding generator;
 // its URL form fetches from a running server's schema endpoint. `generate` turns that manifest into
@@ -34,13 +32,6 @@ using MelangeDB.Core;
 // `inspect` reads a data directory or an archive as a record of what happened: who called which
 // reducer when, and what it wrote. It is read-only and takes no lock, so a live engine's
 // directory is fair game, and it needs none of the application's assemblies (docs/INSPECT.md).
-// `shards push` writes a stopped filesystem cluster's shard directories (its Cluster:ShardDataPath,
-// or the shards/ a cluster restore wrote) into Azure Blob shard storage that holds no shard yet:
-// how a cluster moves to Azure, and how a restored backup gets there. `shards pull` writes every
-// shard in such storage into a new directory a filesystem cluster boots from, each read as the hub's
-// backup reads it, so owners may be writing meanwhile (docs/CLUSTERING.md, docs/BACKUP.md). The
-// account is an https:// endpoint signed in with DefaultAzureCredential, or env:NAME naming an
-// environment variable that holds a connection string: never a secret on the command line.
 if (args.Length == 0)
 {
     PrintUsage();
@@ -57,7 +48,6 @@ return args[0] switch
     "clone" => RunClone(args.AsSpan(1).ToArray()),
     "mcp" => await RunMcpAsync(args.AsSpan(1).ToArray()),
     "inspect" => InspectCommand.Run(args.AsSpan(1).ToArray(), Console.Out, Console.Error),
-    "shards" => ShardsCommand.Run(args.AsSpan(1).ToArray(), Console.Out, Console.Error),
     _ => Usage(),
 };
 
@@ -360,6 +350,4 @@ static void PrintUsage()
     Console.Error.WriteLine("       melange clone <archive> -o <data-dir>");
     Console.Error.WriteLine("       melange mcp <http(s)://host[:port][/path]> [--token <jwt>]   (stdio bridge to the host's MCP endpoint)");
     Console.Error.WriteLine("       melange inspect log|record <data-dir | archive> ...   (read-only forensics; melange inspect --help)");
-    Console.Error.WriteLine("       melange shards push <shard-data-path> --azure-blob <endpoint | env:NAME> [--container <name>] [--prefix <prefix>]");
-    Console.Error.WriteLine("       melange shards pull --azure-blob <endpoint | env:NAME> [--container <name>] [--prefix <prefix>] -o <shard-data-path>");
 }

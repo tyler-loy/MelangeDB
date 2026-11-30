@@ -17,9 +17,10 @@ public enum ShardStorageKind
     FileSystem,
 
     /// <summary>
-    /// Beta. Azure Blob Storage, from the <c>MelangeDB.Storage.AzureBlob</c> package
+    /// Azure Blob Storage, from the <c>MelangeDB.Storage.AzureBlob</c> package
     /// (<c>UseAzureBlobShardStorage()</c>); <c>Cluster:ShardDataPath</c> is then a node-local working
-    /// directory that must not be shared.
+    /// directory that must not be shared. Not shipped in 0.6.0: the package is not published, only
+    /// built from source, until the commit path no longer holds a pool thread per call (docs/CLUSTERING.md).
     /// </summary>
     AzureBlob,
 }

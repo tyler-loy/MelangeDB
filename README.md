@@ -233,6 +233,7 @@ The project:
 | `src/MelangeDB.Storage.Paged` | The paged `IHotStore`: MelangeLog, an append-only log that spills to disk, under a native key directory. |
 | `src/MelangeDB.Storage.Faster` | The package's name before 0.6: an empty forwarder to `MelangeDB.Storage.Paged`, shipped with 0.6 only. |
 | `src/MelangeDB.Storage.Postgres` | The relational backplane and the archive tier. |
+| `src/MelangeDB.Storage.AzureBlob` | Cluster shard storage on Azure Blob. Built and tested, **not published in 0.6.0** ([why](docs/CLUSTERING.md#shards-on-azure-blob-storage-not-shipped-in-060)). |
 | `src/MelangeDB.Server` | WebSocket transport, subscription engine, auth, the HTTP endpoints. |
 | `src/MelangeDB.Client` | The C# client. |
 | `src/MelangeDB.Cluster` | Hub and shard roles, placement routing, handoff, HA. |

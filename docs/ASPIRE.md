@@ -178,13 +178,20 @@ publishes, with no local paths written. Deploy shard nodes yourself, on a volume
 
 ### Shards on Azure Blob storage
 
-[Azure Blob shard storage](CLUSTERING.md#shards-on-azure-blob-storage-beta) (beta) removes the
-shared-directory requirement, but the integration does not set it up yet: `WithShardStorage(blobs)`
-is step 5 of [phase 39](road-to-0.6/plan-phase-39.md#aspire) and is not built. Every shard node the
+> **Not shipped in 0.6.0.** The Azure Blob shard storage driver is not published in 0.6.0: under
+> load its commit wait starves the thread pool
+> ([CLUSTERING.md](CLUSTERING.md#shards-on-azure-blob-storage-not-shipped-in-060)).
+> Everything below needs `MelangeDB.Storage.AzureBlob` built from source. The Aspire methods for it
+> are written but frozen, unmerged, until the commit path is fixed.
+
+[Azure Blob shard storage](CLUSTERING.md#shards-on-azure-blob-storage-not-shipped-in-060) removes the
+shared-directory requirement, but the integration does not set it up: `WithShardStorage(blobs)`
+is step 5 of [phase 39](road-to-0.6/plan-phase-39.md#aspire) and is not in 0.6.0. Every shard node the
 integration adds gets the shared `{data}/shards` and the default `FileSystem` storage.
 
-To try Azure storage under an AppHost now, call `UseAzureBlobShardStorage()` in the node project
-(hub and shard nodes alike), and override with `WithEnvironment` on the hub and on every shard node:
+To try Azure storage under an AppHost from source, reference the driver project and call
+`UseAzureBlobShardStorage()` in the node project (hub and shard nodes alike), and override with
+`WithEnvironment` on the hub and on every shard node:
 
 | Key | Value |
 | --- | --- |

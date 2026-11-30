@@ -7,7 +7,7 @@ namespace MelangeDB.Storage.AzureBlob.Tests;
 /// <summary>
 /// Moving shards between a filesystem cluster's directory and the storage (road-to-0.6 phase 39 step
 /// 4): <see cref="AzureBlobShardStorage.Push"/> and <see cref="AzureBlobShardStorage.Pull"/>, which
-/// <c>melange shards push|pull</c> call. A pushed shard must open with every row, the same epoch and
+/// <c>melange shards push|pull</c> called until the command left the 0.6.0 tool. A pushed shard must open with every row, the same epoch and
 /// originator; a push that stops part way must never leave storage a cluster would run on; a pull must
 /// boot.
 /// </summary>
