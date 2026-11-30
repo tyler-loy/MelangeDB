@@ -478,4 +478,7 @@ That run found three problems, fixed the same day:
   and now `serve` and `all` for both), each run in a directory of the share of its own, removed at
   the end. Option parsing, refusals and what a node's settings become are tested
   (`ShardStorageOptionsTests`); nothing in the suite reaches a share, since Files has no emulator.
-- Aspire (`WithShardStorage`) is phase 39's step 5 and covers neither driver yet.
+- ~~Aspire covers neither driver.~~ **Closed:** `WithAzureFilesShardStorage(storage, share, prefix)`
+  beside `WithAzureBlobShardStorage` ([phase 39's step 5](plan-phase-39.md),
+  [ASPIRE.md](../ASPIRE.md)). Files has no emulator, so only the model tests cover it; the nightly
+  end-to-end runs on blob storage in Azurite.
