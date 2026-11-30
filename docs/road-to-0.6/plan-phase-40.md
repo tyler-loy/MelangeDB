@@ -1,7 +1,7 @@
 # Phase 40: shard storage on Azure Files
 
-**Status:** built (2026-11-29), beta. Its suites passed against a real provisioned v2 share once,
-after which three things were fixed ([below](#run-against-a-real-share-2026-11-29)). See [Built](#built). The [decisions](#decisions) are the owner's to change.
+**Status:** built (2026-11-29), beta. Its suites passed against a real provisioned v2 share,
+before and after the three fixes that run found ([below](#run-against-a-real-share-2026-11-29)). See [Built](#built). The [decisions](#decisions) are the owner's to change.
 
 ## Why
 
@@ -430,15 +430,20 @@ That run found three problems, fixed the same day:
    - On a real share the tests use 1 MiB segments.
    - A cleanup that fails leaves litter and never fails a test.
 
+**The rerun with the fixes** (the same VM, Ubuntu, on a fresh 32 GiB share):
+
+- **The driver's suite:** 192 passed and 3 skipped. The skips are the torn manifest write and the two
+  full-share tests, which need the in-memory share's capacity.
+- **The cluster suite's Azure Files classes:** 103 of 103 passed in 6.0 minutes.
+- **The share afterwards held 0 bytes:** every test removed what it wrote.
+
 ### What is still open
 
-- **Run once against a real share**, before the three fixes above, which have run only on the
-  in-memory share; the owner reruns them. Still to look at on a real share:
+- **Still to look at on a real share:**
   - the two unmeasured behaviours named under the table;
   - commit latency and the share's IOPS at `MinAppendIntervalMs = 20`;
   - a takeover's time by shard size;
   - throttling past `Cluster:FailureTimeoutMs`.
-- **Not run on Linux.**
 - **No CLI test of a whole move on Files.** The command constructs the storage from its flags and
   cannot reach the in-memory share; the driver's `Push` and `Pull` are tested directly
   (`FilesTransferTests`). Through the command, only the refusals are tested.
