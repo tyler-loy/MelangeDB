@@ -25,6 +25,7 @@
   <ItemGroup>
     <!-- The in-memory Azure Files share, held to the measured probe table in the storage tests. -->
     <Compile Include="..\MelangeDB.Storage.AzureBlob.Tests\Files\FakeShare.cs" Link="Files\FakeShare.cs" />
+    <Compile Include="..\MelangeDB.Storage.AzureBlob.Tests\Files\ShareCleanup.cs" Link="Files\ShareCleanup.cs" />
   </ItemGroup>
 
   <ItemGroup>

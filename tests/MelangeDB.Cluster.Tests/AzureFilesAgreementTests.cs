@@ -15,6 +15,8 @@ public sealed class AzureFilesAgreementTests : IDisposable
 
     public void Dispose()
     {
+        foreach (var place in _places)
+            FilesForClusters.Cleanup(place);
         try
         {
             Directory.Delete(_root, recursive: true);
@@ -69,13 +71,21 @@ public sealed class AzureFilesAgreementTests : IDisposable
     /// <summary>The place of a node a test adds after the cluster has started.</summary>
     private string? _late;
 
-    private static string NewPlace() => "p" + Guid.NewGuid().ToString("N")[..16];
+    private readonly List<string> _places = [];
+
+    private string NewPlace()
+    {
+        var place = "p" + Guid.NewGuid().ToString("N")[..16];
+        _places.Add(place);
+        return place;
+    }
 
     private static Dictionary<string, string?> Files(string place) => new()
     {
         ["MelangeDb:Cluster:ShardStorage"] = "AzureFiles",
         ["MelangeDb:Cluster:AzureFiles:Share"] = FilesForClusters.ShareName,
         ["MelangeDb:Cluster:AzureFiles:Prefix"] = FilesForClusters.PrefixFor(place),
+        ["MelangeDb:Cluster:AzureFiles:SegmentBytes"] = FilesForClusters.SegmentBytes,
     };
 
     private Task<ClusterFixture> StartAsync(

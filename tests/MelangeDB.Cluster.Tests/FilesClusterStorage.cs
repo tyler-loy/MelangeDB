@@ -39,6 +39,25 @@ internal static class FilesForClusters
     public static bool Real => Endpoint is not null || ConnectionString is not null;
 
     /// <summary>
+    /// <c>Cluster:AzureFiles:SegmentBytes</c> for a test cluster: the smallest on a real share, where every
+    /// open shard takes its segments' whole size from the share's capacity; the default in memory.
+    /// </summary>
+    public static string SegmentBytes => (Real ? AzureFilesShardStorage.MinSegmentBytes : new AzureFilesShardStorageOptions().SegmentBytes)
+        .ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>
+    /// Removes what a place left: its directory on a real share, its in-memory share otherwise. Call
+    /// once no cluster will be started over the place again. Never fails.
+    /// </summary>
+    public static void Cleanup(string place)
+    {
+        if (Real)
+            ShareCleanup.DeleteTree(CreateReal(), PrefixFor(place));
+        else
+            Fakes.TryRemove(place, out _);
+    }
+
+    /// <summary>
     /// The share for a place: one in-memory share per place, so that a second cluster over the same
     /// place finds the first one's shards; on a real share a client of its own each call.
     /// </summary>
@@ -99,10 +118,14 @@ internal sealed class FilesClusterStorage : IClusterStorage
         settings["MelangeDb:Cluster:AzureFiles:Share"] = FilesForClusters.ShareName;
         settings["MelangeDb:Cluster:AzureFiles:Prefix"] = FilesForClusters.PrefixFor(root);
         settings["MelangeDb:Cluster:AzureFiles:MinAppendIntervalMs"] = "0";
+        settings["MelangeDb:Cluster:AzureFiles:SegmentBytes"] = FilesForClusters.SegmentBytes;
         settings["MelangeDb:Cluster:ShardDataPath"] = Path.Combine(root, "work", nodeName);
     }
 
     public void Register(MelangeDbBuilder melange) => FilesForClusters.Register(melange, FilesForClusters.ShareFor(_root));
+
+    /// <summary>The fixture that owns the root is done with it, and no cluster starts over it again.</summary>
+    public void Cleanup(string root) => FilesForClusters.Cleanup(root);
 }
 
 /// <summary>

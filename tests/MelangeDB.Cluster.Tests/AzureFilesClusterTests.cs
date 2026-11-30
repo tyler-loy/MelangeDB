@@ -28,6 +28,9 @@ public sealed class AzureFilesClusterTests : IAsyncLifetime
 
     public ValueTask DisposeAsync()
     {
+        // Every place this test used, once both lives of a cluster over it are done.
+        foreach (var place in _places)
+            FilesForClusters.Cleanup(place);
         try
         {
             Directory.Delete(_root, recursive: true);
@@ -644,7 +647,15 @@ public sealed class AzureFilesClusterTests : IAsyncLifetime
         OriginatorRecord.Read(Path.Combine(cluster.ShardOf(shard).Directory, "log"))!.Value;
 
     /// <summary>A place of its own for a cluster: a share in memory, or a directory of a real one.</summary>
-    private static string NewPlace() => "p" + Guid.NewGuid().ToString("N")[..16];
+    private readonly List<string> _places = [];
+
+    private string NewPlace()
+    {
+        var place = "p" + Guid.NewGuid().ToString("N")[..16];
+        lock (_places)
+            _places.Add(place);
+        return place;
+    }
 
     private static AzureFilesShardStorage Storage(string place) => FilesForClusters.Storage(place);
 
@@ -675,6 +686,7 @@ public sealed class AzureFilesClusterTests : IAsyncLifetime
             ["MelangeDb:Cluster:AzureFiles:Share"] = FilesForClusters.ShareName,
             ["MelangeDb:Cluster:AzureFiles:Prefix"] = FilesForClusters.PrefixFor(chosen),
             ["MelangeDb:Cluster:AzureFiles:MinAppendIntervalMs"] = "0",
+            ["MelangeDb:Cluster:AzureFiles:SegmentBytes"] = FilesForClusters.SegmentBytes,
         };
         return await ClusterFixture.StartAsync(
             shardNodes: 2,

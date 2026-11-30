@@ -96,7 +96,15 @@ internal sealed class FilesCluster : IDisposable
     {
         ShardStorage = ShardStorageKind.AzureFiles,
         FailureTimeoutMs = FailureTimeoutMs * AzureCluster.TimeScale,
-        AzureFiles = { Share = FilesTestShare.ShareName, Prefix = FullPrefix, MinAppendIntervalMs = MinAppendIntervalMs },
+        AzureFiles =
+        {
+            Share = FilesTestShare.ShareName,
+            Prefix = FullPrefix,
+            MinAppendIntervalMs = MinAppendIntervalMs,
+
+            // On a real share every open takes its segments' whole size from the share's capacity.
+            SegmentBytes = FilesTestShare.Real ? AzureFilesShardStorage.MinSegmentBytes : new AzureFilesShardStorageOptions().SegmentBytes,
+        },
     };
 
     public Node Node(string name)
@@ -131,6 +139,10 @@ internal sealed class FilesCluster : IDisposable
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
         }
+
+        // On a real share the test's directory goes with it; the in-memory share needs nothing.
+        if (FilesTestShare.Real)
+            ShareCleanup.DeleteTree(Backing, _isolation);
 
         Assert.Empty(broken);
         Assert.Empty(Fake?.Violations ?? []);
