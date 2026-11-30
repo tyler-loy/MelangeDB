@@ -143,7 +143,7 @@ runs all of them against this release.
     move. `MelangeDB.Cli` now depends on `MelangeDB.Storage.Azure`; the commands call the driver's
     `AzureBlobShardStorage.Push` and `Pull`, which read a shard directory through `ShardDirectoryReader`
     in `MelangeDB.Core`, unstable before 1.0 like `IShardStorage`.
-  - **Not supported yet:** the Aspire integration, other object stores, moving a running cluster, and
+  - **Not supported yet:** other object stores, moving a running cluster, and
     the hub's own log, which stays on its local disk. There is no automatic move between storage kinds
     and no mixed cluster: every node has the same `Cluster:ShardStorage`.
   - **The filesystem storage is the default and behaves as before.**
@@ -203,6 +203,14 @@ runs all of them against this release.
   `/health` check, and a wait for the hub. A later `WithEnvironment` overrides any of them.
   - **Run mode only.** Shard nodes need storage every one of them can reach, which a generated
     deployment does not provide, so publishing with shard nodes refuses with a message saying so.
+  - **Shards in Azure storage (beta):** `WithAzureBlobShardStorage(storage)` and
+    `WithAzureFilesShardStorage(storage)` take any connection-string resource (Azurite's `AddBlobs`, a
+    provisioned account, or `AddConnectionString`) and set `Cluster:ShardStorage`, the account, the
+    container or share and the prefix on every node, and a `ShardDataPath` of its own on each shard
+    node. The node project still calls `UseAzureBlobShardStorage()` or `UseAzureFilesShardStorage()`.
+    Publishing still refuses (phase 39, decision 5). The sample runs Azurite with
+    `Sample:ShardStorage=AzureBlob`, and a nightly test kills a shard node under load there and finds
+    every acknowledged commit.
   - **A sample:** `samples/MelangeDB.Sample.AppHost` runs Postgres, a hub and two shard nodes of
     `samples/MelangeDB.Sample.ClusterHost` (a spatial table, a hub-side table and a Replicated one),
     with MelangeDB's spans and metrics in the dashboard through `AddMelangeDbInstrumentation()`. Its
