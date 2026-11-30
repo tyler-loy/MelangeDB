@@ -91,9 +91,6 @@ internal sealed class StorageWorkers
     /// <summary>Replicas' refreshes.</summary>
     public TaskScheduler Refresh { get; }
 
-    /// <summary>Whether the calling thread is one of these.</summary>
-    public bool IsCurrentThread => t_owner == this;
-
     /// <summary>Tests: the threads alive now.</summary>
     internal int Threads
     {

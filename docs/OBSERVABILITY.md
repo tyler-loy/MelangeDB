@@ -756,7 +756,10 @@ long it took, the part of a failover window that grows with the shard); `1904 Sh
 (Warning: a cursor, sidecar or dead letter could not be stored and is tried again; a new owner would read the
 older version, which means redelivery or a re-subscribe); `1905 ShardStorageCleanupFailed` (Debug: a blob
 nothing names could not be deleted); `1906 ShardStorageSegmentRolled` (Debug); `1907 ShardStorageRollFailed`
-(Warning: the next log segment could not be prepared or the last sealed; tried again).
+(Warning: the next log segment could not be prepared or the last sealed; tried again); `1909
+ShardStorageCloseGaveUp` (Warning: a shard closed without waiting longer than 30 s for its next log segment
+to be prepared; the preparation finishes or fails on its own, and the next owner's lease or condition fences
+it either way).
 
 Azure Files shard storage (the same package, beta, road-to-0.6 phase 40) logs the same events under the same
 EventIds, naming Azure Files and files where the blob driver names Azure Blob storage and blobs, and one
