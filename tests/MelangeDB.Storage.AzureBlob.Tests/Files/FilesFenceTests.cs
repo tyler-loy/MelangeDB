@@ -198,6 +198,7 @@ public sealed class FilesFenceTests : IDisposable
         if (hadDeadLetters)
             old.Engine.NotifyFileAppended(deadLetters, Encoding.UTF8.GetBytes("old-1\n"));
         old.Store.Flush();
+        old.Files.AwaitPreparation(); // A roll the old owner started would otherwise meet the takeover and fence it.
 
         var next = Cluster.Node("b").Open(Shard, term: 2);
         old.Write("replica.cursor", "stale");
@@ -250,6 +251,7 @@ public sealed class FilesFenceTests : IDisposable
     {
         var old = Cluster.Node("a").Open(Shard, term: 1);
         old.Add("row");
+        old.Files.AwaitPreparation(); // Its roll, started by that commit, would otherwise meet the takeover and fence it early.
         var next = Cluster.Node("b").Open(Shard, term: 2);
         var manifest = next.Files.Manifest;
 
