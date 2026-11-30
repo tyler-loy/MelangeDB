@@ -20,7 +20,18 @@ internal static class ShardsCommand
     /// </summary>
     private const int RequestDeadlineMs = 30_000;
 
-    public static int Run(string[] args, TextWriter output, TextWriter error)
+    public static int Run(string[] args, TextWriter output, TextWriter error) =>
+        Run(args, output, error, static cluster => new AzureFilesShardStorage(cluster));
+
+    /// <param name="args">The arguments after <c>shards</c>.</param>
+    /// <param name="output">Where progress and the summary go.</param>
+    /// <param name="error">Where refusals and the usage go.</param>
+    /// <param name="filesStorage">
+    /// Builds the Azure Files storage from the settings the arguments name. The command passes the
+    /// public constructor; a test passes one over an in-memory share, so that a whole move runs
+    /// through the command's parsing, output and exit codes.
+    /// </param>
+    internal static int Run(string[] args, TextWriter output, TextWriter error, Func<ClusterOptions, AzureFilesShardStorage> filesStorage)
     {
         if (args.Length == 0 || args[0] is not ("push" or "pull"))
             return Usage(error);
@@ -64,7 +75,7 @@ internal static class ShardsCommand
         if (directory is null || (account is null) == (files is null) || (files is null && share is not null))
             return Usage(error);
         if (files is not null)
-            return RunFiles(verb, directory, files, share ?? new AzureFilesShardStorageOptions().Share, prefix, output, error);
+            return RunFiles(verb, directory, files, share ?? new AzureFilesShardStorageOptions().Share, prefix, filesStorage, output, error);
 
         var cluster = new ClusterOptions
         {
@@ -92,7 +103,9 @@ internal static class ShardsCommand
     }
 
     /// <summary>The same for Azure Files: <c>--azure-files</c> names the account and <c>--share</c> the share.</summary>
-    private static int RunFiles(string verb, string directory, string account, string share, string prefix, TextWriter output, TextWriter error)
+    private static int RunFiles(
+        string verb, string directory, string account, string share, string prefix,
+        Func<ClusterOptions, AzureFilesShardStorage> filesStorage, TextWriter output, TextWriter error)
     {
         var cluster = new ClusterOptions
         {
@@ -111,7 +124,7 @@ internal static class ShardsCommand
         var where = prefix.Length == 0 ? $"share '{share}'" : $"share '{share}', prefix '{prefix}'";
         try
         {
-            var storage = new AzureFilesShardStorage(cluster);
+            var storage = filesStorage(cluster);
             if (verb == "pull")
                 return Pulled(storage.Pull(directory, line => output.WriteLine($"  {line}")), directory, where, output);
             var summary = storage.Push(directory, line => output.WriteLine($"  {line}"));
