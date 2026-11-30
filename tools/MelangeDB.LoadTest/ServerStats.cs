@@ -74,6 +74,12 @@ public sealed record ServerStats
 
     public double RescopeMsSum { get; init; }
 
+    /// <summary>Where the shards are kept: <c>filesystem</c>, <c>azure-blob</c> or <c>azure-files</c>.</summary>
+    public string ShardStorage { get; init; } = "filesystem";
+
+    /// <summary>The Azure shard storage's appends, retries and give-ups, every node summed (<see cref="StorageListener"/>).</summary>
+    public StorageStat Storage { get; init; } = new();
+
     public Dictionary<string, double> WriteLockBusyMsByShard { get; init; } = [];
 
     // Handoff timing (ClusterMetrics' StepDurations): the hub's saga steps and gateway holds, and the
@@ -186,5 +192,64 @@ public sealed record StepStat
             MaxMs = list.Count == 0 ? 0 : list.Max(static s => s.MaxMs),
             Over = MelangeDB.Cluster.StepDurations.Thresholds.ToDictionary(static t => t, t => list.Sum(s => s.Over.GetValueOrDefault(t))),
         };
+    }
+}
+
+/// <summary>
+/// The Azure shard storage's instruments as served (<see cref="StorageListener"/>): cumulative, so a
+/// window is a difference. Append times are counted in buckets whose upper bounds are
+/// <see cref="BoundsMs"/>, each 10% above the one before, plus one for anything longer; a percentile
+/// read from them is the upper bound of its bucket, so within 10% of the time.
+/// </summary>
+public sealed record StorageStat
+{
+    /// <summary>The buckets' upper bounds, in ms: 0.1 ms, then 10% more each, to past ten minutes.</summary>
+    public static readonly double[] BoundsMs = Bounds();
+
+    /// <summary>Writes to shards' stored logs the storage accepted.</summary>
+    public long Appends { get; init; }
+
+    /// <summary>Appends by duration: one count per bucket of <see cref="BoundsMs"/>, and a last for longer.</summary>
+    public long[] AppendBuckets { get; init; } = [];
+
+    /// <summary>The longest append, over the whole run.</summary>
+    public double AppendMaxMs { get; init; }
+
+    /// <summary>Requests to the storage that failed transiently and were tried again.</summary>
+    public long Retries { get; init; }
+
+    /// <summary>Requests given up on at <c>Cluster:FailureTimeoutMs</c>.</summary>
+    public long Unavailable { get; init; }
+
+    /// <summary>
+    /// The <paramref name="quantile"/> of the appends made after <paramref name="start"/>: the upper
+    /// bound of the bucket it falls in, or the whole run's longest for the last bucket. Zero with none.
+    /// </summary>
+    public double AppendMs(StorageStat? start, double quantile)
+    {
+        long Count(int i) => AppendBuckets[i] - (start is { } s && i < s.AppendBuckets.Length ? s.AppendBuckets[i] : 0);
+        var total = 0L;
+        for (var i = 0; i < AppendBuckets.Length; i++)
+            total += Count(i);
+        if (total == 0)
+            return 0;
+        var rank = Math.Max(1, (long)Math.Ceiling(quantile * total));
+        var seen = 0L;
+        for (var i = 0; i < AppendBuckets.Length; i++)
+        {
+            seen += Count(i);
+            if (seen >= rank)
+                return i < BoundsMs.Length ? Math.Min(BoundsMs[i], AppendMaxMs) : AppendMaxMs;
+        }
+
+        return AppendMaxMs;
+    }
+
+    private static double[] Bounds()
+    {
+        var bounds = new List<double>();
+        for (var bound = 0.1; bound < 700_000; bound *= 1.1)
+            bounds.Add(bound);
+        return [.. bounds];
     }
 }

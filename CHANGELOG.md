@@ -183,6 +183,11 @@ runs all of them against this release.
   - **Refusals say why**, with either driver: a refusal's message carries the service's status and
     error code, such as `(403 AuthorizationFailure)`, so a node's log shows the cause.
   - **CLI:** `melange shards push|pull --azure-files <endpoint | env:NAME> [--share <name>] [--prefix <prefix>]`.
+  - **Load tool:** `--azure-files` (with `--azure-share` and `--azure-files-segment-bytes`) runs
+    `failover`, `serve` and `all` on a share, each run in a directory of its own that it removes;
+    `--azure-blob` now works in `serve` and `all` too. A run with either reports the storage's write
+    latency, retries, and requests given up at the failure timeout
+    ([LOAD-TESTING.md](docs/LOAD-TESTING.md#shards-on-azure-files)).
   - **Also:** `ShardLogMaterializer.AddSegment(term, stream, zeroTail: true)` reads a segment stored in
     a file of a fixed size; the existing overload is unchanged. The blob driver and the filesystem
     storage behave as before; the retry loop and working-copy helpers they share moved, unchanged.

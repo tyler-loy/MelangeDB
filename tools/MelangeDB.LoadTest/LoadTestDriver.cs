@@ -288,7 +288,25 @@ internal static class LoadTestDriver
                   Invariant($"oldest unapplied record durable for p99 {finalStats.ReplicaStalenessP99Ms:F0} / max {finalStats.ReplicaStalenessMaxMs:F0} ms (whole run)"));
         }
 
+        // Shards in Azure storage: each write to a stored log, from its first try until the storage
+        // accepted it, over the measured window; and the requests given up at the failure timeout,
+        // which is how a commit that stalls past it fails.
+        var shardStorage = finalStats?.ShardStorage ?? options.ShardStorage;
+        (long Appends, double P50, double P99, long Retries, long Unavailable)? stored = null;
+        if (shardStorage != "filesystem" && finalStats is not null)
+        {
+            var start = measuredStats?.Storage;
+            var end = finalStats.Storage;
+            stored = (end.Appends - (start?.Appends ?? 0), end.AppendMs(start, 0.50), end.AppendMs(start, 0.99),
+                end.Retries - (start?.Retries ?? 0), end.Unavailable - (start?.Unavailable ?? 0));
+            output.WriteLine(Invariant(
+                $"Shard storage:   {shardStorage}: {stored.Value.Appends / seconds:F0} log writes/s, each p50 {stored.Value.P50:F1} / p99 {stored.Value.P99:F1} ms ") +
+                Invariant($"(max {end.AppendMaxMs:F0} ms, whole run); {stored.Value.Retries} requests retried, {stored.Value.Unavailable} given up at the failure timeout"));
+        }
+
         var failures = new List<string>();
+        if (stored is { Unavailable: > 0 } givenUp)
+            failures.Add($"{givenUp.Unavailable} shard storage request(s) given up at the failure timeout");
         if (metrics.Acked == 0)
             failures.Add("no acked calls");
         if (metrics.Disconnects > 0)
@@ -329,6 +347,11 @@ internal static class LoadTestDriver
             (lockSplit is { } s ? Invariant($" post_commit_share={s.Share:F4} lock_split_transactions={s.Transactions} mean_locked_us={s.MeanLockedMs * 1000:F0}") : string.Empty) +
             (lockUse is { } u
                 ? Invariant($" lock_busy_max_share={u.BusiestShare:F4} lock_busy_mean_share={u.MeanShare:F4} rescopes_server={u.Rescopes} rescope_lock_ms={u.RescopeMs:F0} lock_busy_ms={u.BusyMs:F0}")
+                : string.Empty) +
+            Invariant($" shard_storage={shardStorage}") +
+            (stored is { } s2
+                ? Invariant($" storage_writes_per_s={s2.Appends / seconds:F0} storage_write_ms_p50={s2.P50:F1} storage_write_ms_p99={s2.P99:F1} ") +
+                  Invariant($"storage_write_ms_max={finalStats!.Storage.AppendMaxMs:F0} storage_retries={s2.Retries} storage_unavailable={s2.Unavailable}")
                 : string.Empty) +
             Invariant($" driver_cores={driverCpuSeconds / seconds:F1}") +
             (pass ? string.Empty : $" failures=[{string.Join("; ", failures)}]");

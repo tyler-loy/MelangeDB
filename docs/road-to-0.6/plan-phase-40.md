@@ -354,7 +354,21 @@ In `tests/MelangeDB.Cluster.Tests`:
   on Files storage over one in-memory share per cluster data root.
 - **`AzureFilesClusterTests`:** every test of `AzureBlobClusterTests` (21 with theory rows), the HTTP
   pipeline interceptors replaced by seam decorators.
-- **`AzureFilesAgreementTests`** (3) and **`AzureFilesCommandTests`** (1: the CLI's refusals).
+- **`AzureFilesAgreementTests`** (3).
+- **`AzureFilesCommandTests`** (5), `melange shards push|pull --azure-files` run as the command, with
+  its parsing, output and exit codes. On the in-memory share the command is handed a storage over it,
+  built from the settings its arguments named: the command's one seam, an internal overload of
+  `ShardsCommand.Run` taking the storage's factory, which the tests check got the share, the prefix
+  and the variable's connection string. On a real share the command builds the storage itself.
+  - A filesystem cluster pushed, served by a cluster on the share (which writes), pulled, and booted
+    as a filesystem cluster again, with every row, epoch and originator: the Files equivalent of
+    `ShardTransferClusterTests`' move.
+  - A push and then a pull give back the same term, LSNs, originator, published, saved and appended
+    files byte for byte, snapshot, and log records.
+  - A push stopped part way (shard 12's manifest refused) exits 1 with the cause, a pull is then
+    refused as unfinished, and the push run again exits 0 and finishes it.
+  - A share that holds a shard, a missing directory, and the arguments refused before any share is
+    reached.
 
 **Each guard was removed once to see a test fail.** One removal at a time, rebuilt, and the tests that
 cover it run:
@@ -449,11 +463,19 @@ That run found three problems, fixed the same day:
   - commit latency and the share's IOPS at `MinAppendIntervalMs = 20`;
   - a takeover's time by shard size;
   - throttling past `Cluster:FailureTimeoutMs`.
-- **No CLI test of a whole move on Files.** The command constructs the storage from its flags and
-  cannot reach the in-memory share; the driver's `Push` and `Pull` are tested directly
-  (`FilesTransferTests`). Through the command, only the refusals are tested.
+
+  The load tool can now take the last three: `--azure-files` in `all` and `failover`, with the
+  storage's write latency, retries and give-ups in the run's summary. The command lines are in
+  [LOAD-TESTING.md](../LOAD-TESTING.md#shards-on-azure-files). They have not been run yet.
+- ~~No CLI test of a whole move on Files.~~ **Closed:** `AzureFilesCommandTests` runs whole moves
+  through the command, over the in-memory share through an internal seam, and over a real share when
+  one is configured (see [Tests](#tests)).
 - **Not measured:** how long a push, a pull or a takeover takes.
 - **Litter:** temporaries from creates whose reply was lost, and old versions or segments whose delete
   failed, stay until a delete of the shard. Their names carry the term, so a reap removes them.
-- **The load tool's `failover`** has no Azure Files option. Aspire (`WithShardStorage`) is phase 39's
-  step 5 and covers neither driver yet.
+- ~~The load tool's `failover` has no Azure Files option.~~ **Closed:** `--azure-files`,
+  `--azure-share` and `--azure-files-segment-bytes` work wherever `--azure-blob` does (`failover`,
+  and now `serve` and `all` for both), each run in a directory of the share of its own, removed at
+  the end. Option parsing, refusals and what a node's settings become are tested
+  (`ShardStorageOptionsTests`); nothing in the suite reaches a share, since Files has no emulator.
+- Aspire (`WithShardStorage`) is phase 39's step 5 and covers neither driver yet.
