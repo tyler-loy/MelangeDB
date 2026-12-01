@@ -10,6 +10,17 @@ All packages ship together at one version; there is no per-package versioning. S
 
 ## [Unreleased]
 
+## [0.6.0] — 2026-11-30
+
+0.6 pays down what 0.x left behind, then makes motion feel right. The FASTER engine is gone and the
+paged store is `MelangeDB.Storage.Paged`, holding any primary key the commit log can record. The
+promises 0.4 made are kept: out-of-contract subscription parameters are refused, and client protocol
+version 2 and JSON node links are retired. Rolling upgrades from 0.5.3 are a tested contract.
+Handoffs no longer wait in the shared thread pool, position-like tables can be conflated, both
+clients gain an interpolation buffer, and `MelangeDB.Aspire.Hosting` runs a cluster from an Aspire
+AppHost. Read Upgrading first: the paged store's package and names change, and a 0.5.x cluster
+should upgrade its shard nodes before the hub.
+
 ### Upgrading
 
 The FASTER engine is removed, and the paged store is renamed for what it is: MelangeLog under a
