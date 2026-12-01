@@ -78,78 +78,6 @@ runs all of them against this release.
 
 ### Added
 
-- **Beta: cluster shard storage on Azure Blob** (road-to-0.6 phase 39,
-  [plan](docs/road-to-0.6/plan-phase-39.md), [docs](docs/CLUSTERING.md#shards-on-azure-blob-storage-beta)).
-  A cluster no longer needs a filesystem every shard node reaches: with
-  `Cluster:ShardStorage = AzureBlob` a shard's commit log, snapshot and sidecars live in a storage
-  account, the account refuses a stale owner, and each node needs only local disk.
-  - **It is beta.** It was built against Azurite, the emulator, and its tests passed once against a
-    real Standard and a real Premium account, from a VM in their region with a managed identity. A
-    shard node logs EventId 1776 at startup saying so. Appends took 5 to 6 ms typically; a cold
-    takeover is mostly the download of the shard (about 3 s for 294 MiB), so give
-    `Cluster:ShardDataPath` a disk fast enough for it, and warm replicas avoid it on failover
-    ([figures](docs/LOAD-TESTING.md#the-window-with-shards-on-azure-blob-storage)). Throttling and
-    the `MinAppendIntervalMs` default under steady load have not been measured.
-  - **To use it:** add the new package `MelangeDB.Storage.AzureBlob`, call
-    `UseAzureBlobShardStorage()` on every shard node and on the hub (the hub needs it for backups),
-    and set `Cluster:ShardStorage = AzureBlob` with `Cluster:AzureBlob:ServiceUri` (managed identity)
-    or `Cluster:AzureBlob:ConnectionString`, the same on every node. `Cluster:ShardDataPath` becomes a
-    node-local working directory and **must not** be shared.
-  - **Settings** ([CONFIGURATION.md](docs/CONFIGURATION.md)): `Cluster:ShardStorage`
-    (`FileSystem`, the default, or `AzureBlob`), `Cluster:AzureBlob:ServiceUri`, `ConnectionString`,
-    `Container`, `Prefix` and `MinAppendIntervalMs` (default 50).
-  - **`IShardStorage`** and its companion types in `MelangeDB.Core` are public so that a driver can
-    live in its own package, and are **unstable before 1.0**: they change in any release.
-  - **What durability means there.** Under `CommitLog:FsyncPolicy = OnCommit` a commit waits for the
-    account to accept it. **Under `Interval`, commits not yet appended are lost even on a mere process
-    crash**, which on local disk loses nothing: a restarted node trusts only the account.
-    `OsBuffered` and `CommitLog:GroupCommit = false` are refused at startup.
-  - **The container is a trust boundary** ([THREAT-MODEL.md](docs/THREAT-MODEL.md#shard-storage-on-azure-blob-phase-39)):
-    whoever can write it can forge or roll back any shard's history, and whoever can read it reads
-    the whole world past every policy. Every node holds the same credential. Prefer a managed
-    identity; a connection string with an account key controls the whole account.
-  - **Every node must keep its shards in the same place, and the cluster enforces it.** A node states
-    `Cluster:ShardStorage` as it registers, with `AzureBlob` also an identity the storage keeps in
-    `{Prefix}/cluster.id` (not a secret), and a hub refuses a mismatch before registering the node,
-    saying why on both sides, and refuses its online backup while the node asks. A node or hub from
-    before the setting states none, which means `FileSystem`: **a 0.5 filesystem cluster upgrades as
-    before, in either order**, and no 0.5 node or hub can be part of an `AzureBlob` cluster.
-  - **In a cluster:** failover, warm replicas (a copy on the replica's node, downloaded only when the
-    owner has stored more), reaping, the hub's online cluster backup, AutoInc originators checked
-    against every shard in the account, and a node that cannot reach a shard's storage handing it to
-    one that can.
-  - **What it costs:** every append is a billed write, an idle shard appends nothing, and a busy one at
-    most once per `MinAppendIntervalMs`. Replicas and backups add reads.
-  - **New EventIds:** `1018 ShardLogShipFailed`, `1019 ShardStorageTruncationFailed`,
-    `1776 ShardStorageBeta`, `1777 ShardStorageUnreachable`, `1778 ShardMovedOffStorageFailure`,
-    `1779 NoNodeForUnreachableShard`, `1780 ShardCloseFailed`, `1781 ShardStorageMoveFailed`,
-    `1782 NodeShardStorageRefused`, `1783 HubShardStorageRefused`, `1784 ShardStorageIdentityUnread`,
-    `1785 HubShardStorageUnread`, and from the driver `1901`–`1907`.
-  - **New metrics:** `melange.storage.append.duration`, `melange.storage.append.size`,
-    `melange.storage.retries`, `melange.storage.unavailable`. On a shard node with this storage,
-    `melange-log` also covers the shard engines.
-  - **Moving to it and back: `melange shards push` and `melange shards pull`**
-    ([CLUSTERING.md](docs/CLUSTERING.md#moving-a-cluster-between-a-filesystem-and-azure-blob-storage)).
-    `push <shard-data-path>` writes a stopped filesystem cluster's shards into a container, or prefix,
-    that holds no shard: each opens there with every row, the same epoch and the same AutoInc
-    originator, which the push reserves. It is also how a cluster backup reaches an account: restore it
-    into a directory, then push its `shards/` ([BACKUP.md](docs/BACKUP.md#restoring-into-azure-blob-storage-restore-then-push)).
-    A push that stops part way leaves the account marked unfinished, so no node registers against it,
-    and running it again finishes it. `pull -o <shard-data-path>` writes every shard an account holds
-    into a new directory a filesystem cluster boots from, each read as the hub's backup reads it, and
-    leaves deleted shards out. Both take `--azure-blob` with the account's endpoint
-    (`DefaultAzureCredential`) or `env:NAME` naming a variable that holds a connection string, which is
-    refused on the command line, and `--container` and `--prefix`. The hub's data directory does not
-    move. `MelangeDB.Cli` now depends on `MelangeDB.Storage.AzureBlob`; the commands call the driver's
-    `AzureBlobShardStorage.Push` and `Pull`, which read a shard directory through `ShardDirectoryReader`
-    in `MelangeDB.Core`, unstable before 1.0 like `IShardStorage`.
-  - **Not supported yet:** the Aspire integration, other object stores, moving a running cluster, and
-    the hub's own log, which stays on its local disk. There is no automatic move between storage kinds
-    and no mixed cluster: every node has the same `Cluster:ShardStorage`.
-  - **The filesystem storage is the default and behaves as before.**
-  - **Load tool:** `failover --azure-blob` times failover by shard size, cold and warm
-    ([LOAD-TESTING.md](docs/LOAD-TESTING.md#the-window-with-shards-on-azure-blob-storage)).
-
 - **An Aspire integration, `MelangeDB.Aspire.Hosting`** (road-to-0.6 phase 38,
   [plan](docs/road-to-0.6/plan-phase-38.md), [docs](docs/ASPIRE.md)). A new package for an Aspire
   AppHost: `AddMelangeCluster(name)` adds a cluster with a generated secret parameter and a data
@@ -229,6 +157,19 @@ runs all of them against this release.
     Every 0.5.x node negotiates binary node-link frames, so phase 34 can drop the JSON-only path
     without leaving a node in the window behind
     ([plan](docs/road-to-0.6/plan-phase-35.md#results-against-053)).
+
+### Not in this release
+
+- **Cluster shard storage on Azure Blob** (road-to-0.6 phase 39) exists in source on `main` but is
+  **not published in 0.6.0**, not even as a beta: there is no `MelangeDB.Storage.AzureBlob` package
+  and no `melange shards push` or `pull`. Under the load tool's game load on a real account (16
+  shards, about 3,000 reducer calls/s), each call holds a thread-pool thread until its commit is
+  durable in the account, a network round trip, and the pool starves: the run failed with the default
+  pool (70 storage writes/s, p99 2 s) and passed only with 256 threads forced (465 writes/s, p99
+  19 ms). It needs an asynchronous commit path first
+  ([plan](docs/road-to-0.6/plan-phase-39.md#measured-2026-11-30-thread-pool-starvation-and-not-shipped-in-060)).
+  `Cluster:ShardStorage` (default `FileSystem`, unchanged), `IShardStorage` and `ShardDirectoryReader`
+  ship in `MelangeDB.Core`, unused without a driver and unstable before 1.0.
 
 ### Removed
 

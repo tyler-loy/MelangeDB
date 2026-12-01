@@ -1500,14 +1500,14 @@ internal sealed partial class ShardNodeRuntime : IShardLogHealth, IDisposable
         var storage = _services.GetServices<IShardStorage>().FirstOrDefault(s => s.Kind == cluster.ShardStorage)
             ?? throw new InvalidOperationException(
                 $"Cluster:ShardStorage is {cluster.ShardStorage} but no shard storage for it is registered. Reference " +
-                "the storage package (MelangeDB.Storage.AzureBlob) and register it on the builder " +
-                "(UseAzureBlobShardStorage()), or set Cluster:ShardStorage to FileSystem.");
+                "the storage package (MelangeDB.Storage.AzureBlob, which is not published in 0.6.0: it is built from " +
+                "source) and register it on the builder (UseAzureBlobShardStorage()), or set Cluster:ShardStorage to FileSystem.");
         LogShardStorageBeta(_logger, NodeName, cluster.ShardStorage);
         return storage;
     }
 
     [LoggerMessage(EventId = 1776, EventName = "ShardStorageBeta", Level = LogLevel.Warning,
-        Message = "Node '{NodeName}' keeps its shards in Cluster:ShardStorage = {ShardStorage}, which is a beta feature in this release.")]
+        Message = "Node '{NodeName}' keeps its shards in Cluster:ShardStorage = {ShardStorage}, which is not shipped in this release: its driver is built from source, not published (docs/CLUSTERING.md).")]
     private static partial void LogShardStorageBeta(ILogger logger, string nodeName, ShardStorageKind shardStorage);
 
     /// <summary>
