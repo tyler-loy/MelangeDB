@@ -10,12 +10,12 @@
     <!-- Every release the one in development may share a cluster with, restored from nuget.org: the
          newest patch of its own minor once that has shipped, and of the minor before. The suite runs
          both upgrade orders against each, separated by semicolons. -->
-    <MelangeCompatPrevious>0.5.3</MelangeCompatPrevious>
+    <MelangeCompatPrevious>0.6.0;0.5.3</MelangeCompatPrevious>
 
     <!-- The clients the current server must still serve, from nuget.org (MelangeDB.Client) and npm
          (@melangedb/client): the newest patch of the release in development's own minor once that
          has shipped, and of the two minors before it. -->
-    <MelangeCompatClients>0.5.3;0.4.1</MelangeCompatClients>
+    <MelangeCompatClients>0.6.0;0.5.3;0.4.1</MelangeCompatClients>
   </PropertyGroup>
 
 </Project>
