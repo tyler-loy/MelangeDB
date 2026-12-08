@@ -1,0 +1,151 @@
+using System.Globalization;
+
+namespace MelangeDB.StorageThreads;
+
+/// <summary>A run's settings, from the command line.</summary>
+internal sealed class Settings
+{
+    public string Driver { get; private set; } = "memory";
+
+    public int Shards { get; private set; } = 16;
+
+    public int Nodes { get; private set; } = 4;
+
+    public int Rate { get; private set; } = 3000;
+
+    public int Connections { get; private set; } = 384;
+
+    public int DurationSeconds { get; private set; } = 60;
+
+    public double LatencyMs { get; private set; } = 8;
+
+    public double TailMs { get; private set; } = 250;
+
+    public double TailPercent { get; private set; } = 1;
+
+    public int MinAppendMs { get; private set; }
+
+    public int MinThreads { get; private set; }
+
+    public int Cursors { get; private set; } = 4;
+
+    public int CursorMs { get; private set; } = 50;
+
+    public bool Replicas { get; private set; } = true;
+
+    public int FailureTimeoutMs { get; private set; } = 5000;
+
+    public int WindowSeconds { get; private set; } = 10;
+
+    public bool CallersOnThreads { get; private set; }
+
+    public bool AsyncCommit { get; private set; }
+
+    public string? BlobConnectionString { get; private set; }
+
+    public string? BlobUri { get; private set; }
+
+    public static string Usage =>
+        """
+        melange storage threads: many shards whose logs ship to slow storage, without Azure.
+
+          --driver memory|blob       an in-memory store with the latency below (default), or the
+                                     blob driver on Azurite in Docker (or --blob-connection-string)
+          --async-commit true|false  CommitLog:AsyncCommit, road-to-0.7 phase 41: callers await the
+                                     commit instead of holding their thread through it (false)
+          --blob-connection-string S the blob driver against this account or emulator, not Docker
+          --blob-uri U               the blob driver against this account's blob endpoint, signed
+                                     in with DefaultAzureCredential (a VM's managed identity);
+                                     each run's container is deleted when it ends
+          --shards N                 shards, spread over the nodes (16)
+          --nodes N                  storage instances, one per node, in this process (4)
+          --rate N                   reducer calls a second, all shards together (3000)
+          --connections N            callers, each one call at a time from a pool thread (384)
+          --duration-seconds N       (60)
+          --latency-ms X             each storage request's latency (8)
+          --tail-ms X --tail-percent P
+                                     P% of requests take about X instead (250, 1)
+          --min-append-ms N          Cluster:AzureBlob:MinAppendIntervalMs, or the memory store's own (0)
+          --min-threads N            ThreadPool.SetMinThreads(N, N) first; 0 leaves the default (0)
+          --cursors N --cursor-ms N  saved files per shard, one rewritten every N ms (4, 50)
+          --replicas true|false      a warm replica of each shard on the next node (true for blob;
+                                     the memory driver has none)
+          --failure-timeout-ms N     Cluster:FailureTimeoutMs, the storage deadline (5000)
+          --window-seconds N         the timeline's step (10)
+          --callers pool|threads     where the callers run: pool threads, as a shard node runs
+                                     reducers (default), or a thread each, which leaves the pool to
+                                     the storage alone
+        """;
+
+    public static Settings Parse(string[] args)
+    {
+        var settings = new Settings();
+        bool? replicas = null;
+        for (var i = 0; i < args.Length; i++)
+        {
+            var name = args[i];
+            if (name is "-h" or "--help")
+                throw new ArgumentException(Usage);
+            if (i + 1 >= args.Length)
+                throw new ArgumentException($"{name} needs a value.\n\n{Usage}");
+            var value = args[++i];
+            switch (name)
+            {
+                case "--driver":
+                    settings.Driver = value is "memory" or "blob" ? value : throw new ArgumentException("--driver is memory or blob.");
+                    break;
+                case "--shards": settings.Shards = Int(value); break;
+                case "--nodes": settings.Nodes = Int(value); break;
+                case "--rate": settings.Rate = Int(value); break;
+                case "--connections": settings.Connections = Int(value); break;
+                case "--duration-seconds": settings.DurationSeconds = Int(value); break;
+                case "--latency-ms": settings.LatencyMs = Double(value); break;
+                case "--tail-ms": settings.TailMs = Double(value); break;
+                case "--tail-percent": settings.TailPercent = Double(value); break;
+                case "--min-append-ms": settings.MinAppendMs = Int(value); break;
+                case "--min-threads": settings.MinThreads = Int(value); break;
+                case "--cursors": settings.Cursors = Int(value); break;
+                case "--cursor-ms": settings.CursorMs = Int(value); break;
+                case "--replicas": replicas = bool.Parse(value); break;
+                case "--failure-timeout-ms": settings.FailureTimeoutMs = Int(value); break;
+                case "--window-seconds": settings.WindowSeconds = Int(value); break;
+                case "--async-commit": settings.AsyncCommit = bool.Parse(value); break;
+                case "--blob-connection-string": settings.BlobConnectionString = value; break;
+                case "--blob-uri": settings.BlobUri = value; break;
+                case "--callers":
+                    settings.CallersOnThreads = value switch
+                    {
+                        "pool" => false,
+                        "threads" => true,
+                        _ => throw new ArgumentException("--callers is pool or threads."),
+                    };
+                    break;
+                default:
+                    throw new ArgumentException($"Unknown option {name}.\n\n{Usage}");
+            }
+        }
+
+        if (settings.BlobUri is not null && settings.BlobConnectionString is not null)
+            throw new ArgumentException("--blob-uri or --blob-connection-string, not both.");
+        if (replicas == true && settings.Driver == "memory")
+            throw new ArgumentException("The memory driver keeps nothing for a replica to follow: --replicas false, or --driver blob.");
+        settings.Replicas = replicas ?? settings.Driver == "blob";
+        if (settings.Nodes < 1 || settings.Shards < 1 || settings.Connections < settings.Shards || settings.Rate < 1)
+            throw new ArgumentException("--nodes and --shards must be at least 1, --connections at least --shards, --rate at least 1.");
+        if (settings.Replicas && settings.Nodes < 2)
+            throw new ArgumentException("A replica needs a second node: --nodes 2 or more, or --replicas false.");
+        return settings;
+    }
+
+    private static int Int(string value) => int.Parse(value, CultureInfo.InvariantCulture);
+
+    private static double Double(string value) => double.Parse(value, CultureInfo.InvariantCulture);
+
+    public override string ToString() => string.Create(
+        CultureInfo.InvariantCulture,
+        $"driver {Driver}, {Shards} shards on {Nodes} nodes, {Rate} calls/s from {Connections} callers, {DurationSeconds}s; " +
+        $"callers on {(CallersOnThreads ? "threads of their own" : "pool threads")}; " +
+        $"commit {(AsyncCommit ? "async" : "sync")}; storage latency {LatencyMs} ms ({TailPercent}% at ~{TailMs} ms), min append {MinAppendMs} ms, deadline {FailureTimeoutMs} ms; " +
+        $"{Cursors} saved files/shard every {CursorMs} ms; replicas {(Replicas ? "on" : "off")}; " +
+        $"min threads {(MinThreads > 0 ? MinThreads.ToString(CultureInfo.InvariantCulture) : "default")}");
+}
