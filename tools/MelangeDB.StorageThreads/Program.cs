@@ -107,7 +107,16 @@ try
     }
 
     var opening = Stopwatch.StartNew();
-    workload.Open();
+    try
+    {
+        workload.Open();
+    }
+    catch (ShardStorageUnavailableException refused)
+    {
+        // The storage turned a shard away as it opened (a full share, a missing role): the run measures nothing.
+        Console.WriteLine($"FAIL: the storage refused a shard as it opened: {refused.Message}");
+        return 1;
+    }
     Console.WriteLine($"  opened {settings.Shards} shards in {opening.Elapsed.TotalSeconds:F1}s");
 
     var started = Stopwatch.GetTimestamp();

@@ -356,6 +356,23 @@ socket buffers (`WSAENOBUFS`, as phase 36 saw) before measuring anything; it was
 
 **The real-account run,** 2026-12-08: `probe-vm` (Standard_D4as_v7, 4 vCPUs, East US) against the Standard account, managed identity, `MelangeDB.StorageThreads --driver blob --latency-ms 0 --tail-percent 0` (the account's own latency), default pool, replicas on, 60 s a run, A B B A. Each run deleted its container; the VM was deallocated after. With the switch on, the steady state holds at both sizes. At 64 shards, though, the opening does not: the shards' first appends, uploads and replica copies start together, and the driver's own work still runs on the pool (27–30% of storage requests on pool threads, as the SDK opens its connections there). A request that misses the deadline stops that shard's log for good, which is the designed response. Phase 40's storage-threads branch (#363, the driver's work on threads of its own) is aimed at exactly this, so the 64-shard row is likely B plus #363, step 6's unfreeze. That is unmeasured.
 
+**The real-account rerun with #363 (step 6),** 2026-12-08: the same VM, account and settings, on
+`phase-40/storage-threads` at 39838c3 (#359–#363 with this phase merged in), so the drivers' own work
+runs on their I/O threads. A is `--async-commit false`; B is the default, which a shipped log decides
+is async. Each run deleted its container; the account's containers after the run matched those
+before. The VM was deallocated after.
+
+| Blob, real account | A (sync, forced) | B (default: async) | Holds |
+| --- | --- | --- | --- |
+| 16 shards | 15 / 15 calls/s; 153 / 83 calls failed, 39 / 36 requests given up; 54% of storage requests on the pool; pool up to 72 / 94 threads: FAIL | 2,999 / 3,000 calls/s, p50 8 ms, p99 25 / 25 ms, none failed or given up, 0% on the pool, pool up to 20 / 19 threads, replica staleness p99 600 ms: PASS | Yes |
+| 64 shards | 19 / 14 calls/s; 166 / 97 calls failed, 35 / 110 given up; 38–39% on the pool; pool up to 80 / 88: FAIL | 3,000 / 2,368 calls/s. The first: p50 6 ms, p99 30 ms, none failed or given up, 0.1% on the pool, pool up to 5 threads, staleness p99 600 ms: PASS. The second: none failed or given up, 0.2% on the pool, but from 10 to 30 s the account's writes slowed (write p99 600 then 1,500 ms) and calls fell to 1,860 then 381/s, call p99 1,500 ms, staleness p99 15 s; from 40 s on 2,990/s, p99 30–50 ms: FAIL on its averages | The opening burst: **yes** (no request given up in either run, where step 5's B gave up 55 / 68 and lost 18 shards). One of two runs still dipped for 20 s mid-run, with the pool idle (12 threads, 0% on it): the account's latency, not the thread pool |
+
+Files did not run: the share (`probe`, 32 GiB) was full, `403 ShareSizeLimitReached` at the first
+shard's open in every run, because an earlier real-share run of the cluster tests left 238
+directories in it (the tests leave theirs by design). The load tool's run did not start either: from
+its built dll its `all` cannot start its `serve` child, which it runs through `dotnet`; it needs
+`dotnet run --project`, as LOAD-TESTING.md says. Both are for a second run.
+
 **Read so far.** The Azure reproduction is decisive both ways, and the 256-caller row shows what the
 switch is for on local disk too. Against that, B costs about 0.6 µs a commit under `Interval` on a
 single caller, about half a kilobyte a commit under contention, and in the game's shape at 1,600
@@ -371,8 +388,9 @@ path; a local log keeps today's synchronous path, unchanged. Why:
   win, 256 pool callers, is not a shape a local server runs into.
 - On Azure it is what the phase was for: the reproduction fails without it and passes with it at 16
   and 64 shards, and the real account passes at 16 shards where it failed before.
-- The real account at 64 shards still fails on its opening burst. That is pending #363 (the
-  driver's work on threads of its own), rerun after the frozen stack is unfrozen (step 6).
+- The real account at 64 shards failed on its opening burst. With #363 (the drivers' work on
+  threads of their own) it no longer does: step 6's rerun gave up no request in either B run at 64
+  shards, and one of them passed outright (above).
 
 So the per-process switch is gone. `FileCommitLog.AsyncCommit` decides per log, true when the log
 ships to a shard store, and every caller asks the engine whose log it commits to. The one way to put
