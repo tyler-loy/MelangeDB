@@ -365,7 +365,12 @@ is exactly as sensitive as its source.
 
 ## Shard storage on Azure Blob (phase 39)
 
-With `Cluster:ShardStorage = AzureBlob` ([CLUSTERING.md](CLUSTERING.md#shards-on-azure-blob-storage-beta))
+> **Not shipped in 0.6.0.** The driver package is not published and the 0.6.0 `melange` tool has no
+> `shards push` or `pull` ([CLUSTERING.md](CLUSTERING.md#shards-on-azure-blob-storage-not-shipped-in-060)),
+> so a 0.6.0 deployment from published packages cannot cross this boundary. It stands for a cluster built from source, and
+> for the release that ships the driver.
+
+With `Cluster:ShardStorage = AzureBlob` ([CLUSTERING.md](CLUSTERING.md#shards-on-azure-blob-storage-not-shipped-in-060))
 a shard's commit log, snapshot and sidecars live in a storage account. That adds one boundary:
 **whoever can write the container controls the data.**
 
@@ -389,9 +394,10 @@ with this storage it can also rewrite any shard's stored history, not only the s
 else. Granting the role on the container alone has not been tested. `Cluster:AzureBlob:ConnectionString`
 is a secret: with an account key it controls the whole account. Keep it in a secret store, not a
 settings file. The `{Prefix}/cluster.id` value is not a secret: it lets nodes notice they are pointed
-at different storage, and authenticates nothing. `melange shards push` and `pull` take an endpoint
-(`DefaultAzureCredential`) or `env:NAME`, and refuse a connection string or a SAS on the command line,
-where it would land in shell history; whoever runs `push` holds the same write power as a node.
+at different storage, and authenticates nothing. The driver's push and pull (`AzureBlobShardStorage.Push`
+and `Pull`) take the same settings, and whoever runs a push holds the same write power as a node. The
+`melange shards push` and `pull` commands, which kept a connection string or a SAS off the command line
+(an endpoint with `DefaultAzureCredential`, or `env:NAME`), are not in the 0.6.0 tool.
 
 **What MelangeDB does not add.** Encryption at rest, network rules (a storage firewall, private
 endpoints) and protection against deletion (soft delete) are the account's settings, not
@@ -401,7 +407,7 @@ an independent copy that holds the whole world in one file.
 
 ## Shard storage on Azure Files (phase 40)
 
-With `Cluster:ShardStorage = AzureFiles` ([CLUSTERING.md](CLUSTERING.md#shards-on-azure-files-beta)) a
+With `Cluster:ShardStorage = AzureFiles` ([CLUSTERING.md](CLUSTERING.md#shards-on-azure-files-not-shipped)) a
 shard lives in an Azure Files share, reached through the Files REST API. **The share is the boundary,
 as the container is for blobs: whoever can write it controls the data**, and everything in
 [the Azure Blob section](#shard-storage-on-azure-blob-phase-39) holds for it: what write and read

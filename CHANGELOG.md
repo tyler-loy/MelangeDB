@@ -10,6 +10,71 @@ All packages ship together at one version; there is no per-package versioning. S
 
 ## [Unreleased]
 
+### Added
+
+- **Cluster shard storage on Azure Files, built but not published** (road-to-0.6 phase 40,
+  [plan](docs/road-to-0.6/plan-phase-40.md), [docs](docs/CLUSTERING.md#shards-on-azure-files-not-shipped)).
+  `Cluster:ShardStorage = AzureFiles` keeps each shard in an SMB file share, reached through the Files
+  REST API only (`Azure.Storage.Files.Shares` 12.28.1); nothing mounts it. Each node needs only local
+  disk, as with `AzureBlob`, and every cluster behaviour of the blob storage carries over: replicas,
+  failover, the hand-back of a shard whose storage is out of reach, originators, reaping, the hub's
+  backup, and `melange shards push|pull`.
+  - **Not published yet.** Like the blob driver it is built from source, not published, until it ships
+    on the asynchronous commit path (road-to-0.7 phase 41), which shipped logs take. Azure Files has
+    no emulator. The driver was built and tested against an in-memory share that does what a provisioned v2 SSD share was measured to do (2026-11-29), and its suites
+    passed once against a real share. The same suites run against a real share when
+    `MELANGE_TEST_AZURE_FILES_URI` or `_CONNECTION` is set ([RELEASING.md](docs/RELEASING.md)). A
+    shard node logs EventId 1776 at startup.
+  - **The fence is the file lease.** A takeover takes the manifest's lease, reads the manifest again,
+    claims it, and takes the lease of every segment a former owner may still write before reading
+    any of them. The former owner's next write, under its old lease, is refused by the share. Files
+    are created only under temporary names and renamed without replacing. Segments are files of a
+    fixed size whose data ends at a zero frame header, and the manifest is two checksummed slots, so
+    neither a torn write nor a torn read loses the version before it.
+  - **To use it:** call `UseAzureFilesShardStorage()` (in `MelangeDB.Storage.Azure`, the blob driver's package renamed) on every shard
+    node and on the hub, and set `Cluster:ShardStorage = AzureFiles` with `Cluster:AzureFiles:ServiceUri`
+    or `ConnectionString`, `Share`, and `Prefix`, the same on every node. The share must exist and use
+    SMB: the driver never creates one, and refuses a missing or NFS share. An identity needs **Storage
+    File Data Privileged Contributor**, because the REST API takes an identity only with the backup
+    intent, which the driver sends. New settings: `Cluster:AzureFiles:ServiceUri`, `ConnectionString`,
+    `Share` (default `melange-shards`), `Prefix`, `MinAppendIntervalMs` (default 20, which keeps a busy
+    shard to 50 writes a second of the share's IOPS budget) and `SegmentBytes` (default 16 MiB).
+  - **Capacity:** a share counts every file at its full size, written or not, so each open shard
+    takes its live and next log segments (`Cluster:AzureFiles:SegmentBytes`, 16 MiB each by default)
+    and a 2 MiB manifest before it holds any data ([the arithmetic](docs/CLUSTERING.md#shards-on-azure-files-not-shipped)).
+    A full share is named in the refusal: *the share '…' is full; raise its provisioned size*.
+  - **Refusals say why**, with either driver: a refusal's message carries the service's status and
+    error code, such as `(403 AuthorizationFailure)`, so a node's log shows the cause.
+  - **CLI:** `melange shards push|pull --azure-files <endpoint | env:NAME> [--share <name>] [--prefix <prefix>]`.
+  - **Load tool:** `--azure-files` (with `--azure-share` and `--azure-files-segment-bytes`) runs
+    `failover`, `serve` and `all` on a share, each run in a directory of its own that it removes;
+    `--azure-blob` now works in `serve` and `all` too. A run with either reports the storage's write
+    latency, retries, and requests given up at the failure timeout
+    ([LOAD-TESTING.md](docs/LOAD-TESTING.md#shards-on-azure-files)).
+  - **Also:** `ShardLogMaterializer.AddSegment(term, stream, zeroTail: true)` reads a segment stored in
+    a file of a fixed size; the existing overload is unchanged. The blob driver and the filesystem
+    storage behave as before; the retry loop and working-copy helpers they share moved, unchanged.
+
+- **Aspire: shards in Azure storage, built but not published** (road-to-0.6 phase 39, step 5):
+  `WithAzureBlobShardStorage(storage)` and `WithAzureFilesShardStorage(storage)` take any connection-string resource (Azurite's `AddBlobs`, a
+  provisioned account, or `AddConnectionString`) and set `Cluster:ShardStorage`, the account, the
+  container or share and the prefix on every node, and a `ShardDataPath` of its own on each shard
+  node. The node project still calls `UseAzureBlobShardStorage()` or `UseAzureFilesShardStorage()`.
+  Publishing still refuses (phase 39, decision 5). The sample runs Azurite with
+  `Sample:ShardStorage=AzureBlob`, and a nightly test kills a shard node under load there and finds
+  every acknowledged commit.
+
+## [0.6.0] — 2026-11-30
+
+0.6 pays down what 0.x left behind, then makes motion feel right. The FASTER engine is gone and the
+paged store is `MelangeDB.Storage.Paged`, holding any primary key the commit log can record. The
+promises 0.4 made are kept: out-of-contract subscription parameters are refused, and client protocol
+version 2 and JSON node links are retired. Rolling upgrades from 0.5.3 are a tested contract.
+Handoffs no longer wait in the shared thread pool, position-like tables can be conflated, both
+clients gain an interpolation buffer, and `MelangeDB.Aspire.Hosting` runs a cluster from an Aspire
+AppHost. Read Upgrading first: the paged store's package and names change, and a 0.5.x cluster
+should upgrade its shard nodes before the hub.
+
 ### Upgrading
 
 The FASTER engine is removed, and the paged store is renamed for what it is: MelangeLog under a
@@ -78,120 +143,6 @@ runs all of them against this release.
 
 ### Added
 
-- **Beta: cluster shard storage on Azure Blob** (road-to-0.6 phase 39,
-  [plan](docs/road-to-0.6/plan-phase-39.md), [docs](docs/CLUSTERING.md#shards-on-azure-blob-storage-beta)).
-  A cluster no longer needs a filesystem every shard node reaches: with
-  `Cluster:ShardStorage = AzureBlob` a shard's commit log, snapshot and sidecars live in a storage
-  account, the account refuses a stale owner, and each node needs only local disk.
-  - **It is beta.** It was built against Azurite, the emulator, and its tests passed once against a
-    real Standard and a real Premium account, from a VM in their region with a managed identity. A
-    shard node logs EventId 1776 at startup saying so. Appends took 5 to 6 ms typically; a cold
-    takeover is mostly the download of the shard (about 3 s for 294 MiB), so give
-    `Cluster:ShardDataPath` a disk fast enough for it, and warm replicas avoid it on failover
-    ([figures](docs/LOAD-TESTING.md#the-window-with-shards-on-azure-blob-storage)). Throttling and
-    the `MinAppendIntervalMs` default under steady load have not been measured.
-  - **To use it:** add the new package `MelangeDB.Storage.Azure`, call
-    `UseAzureBlobShardStorage()` on every shard node and on the hub (the hub needs it for backups),
-    and set `Cluster:ShardStorage = AzureBlob` with `Cluster:AzureBlob:ServiceUri` (managed identity)
-    or `Cluster:AzureBlob:ConnectionString`, the same on every node. `Cluster:ShardDataPath` becomes a
-    node-local working directory and **must not** be shared.
-  - **Settings** ([CONFIGURATION.md](docs/CONFIGURATION.md)): `Cluster:ShardStorage`
-    (`FileSystem`, the default, or `AzureBlob`), `Cluster:AzureBlob:ServiceUri`, `ConnectionString`,
-    `Container`, `Prefix` and `MinAppendIntervalMs` (default 50).
-  - **`IShardStorage`** and its companion types in `MelangeDB.Core` are public so that a driver can
-    live in its own package, and are **unstable before 1.0**: they change in any release.
-  - **What durability means there.** Under `CommitLog:FsyncPolicy = OnCommit` a commit waits for the
-    account to accept it. **Under `Interval`, commits not yet appended are lost even on a mere process
-    crash**, which on local disk loses nothing: a restarted node trusts only the account.
-    `OsBuffered` and `CommitLog:GroupCommit = false` are refused at startup.
-  - **The container is a trust boundary** ([THREAT-MODEL.md](docs/THREAT-MODEL.md#shard-storage-on-azure-blob-phase-39)):
-    whoever can write it can forge or roll back any shard's history, and whoever can read it reads
-    the whole world past every policy. Every node holds the same credential. Prefer a managed
-    identity; a connection string with an account key controls the whole account.
-  - **Every node must keep its shards in the same place, and the cluster enforces it.** A node states
-    `Cluster:ShardStorage` as it registers, with `AzureBlob` also an identity the storage keeps in
-    `{Prefix}/cluster.id` (not a secret), and a hub refuses a mismatch before registering the node,
-    saying why on both sides, and refuses its online backup while the node asks. A node or hub from
-    before the setting states none, which means `FileSystem`: **a 0.5 filesystem cluster upgrades as
-    before, in either order**, and no 0.5 node or hub can be part of an `AzureBlob` cluster.
-  - **In a cluster:** failover, warm replicas (a copy on the replica's node, downloaded only when the
-    owner has stored more), reaping, the hub's online cluster backup, AutoInc originators checked
-    against every shard in the account, and a node that cannot reach a shard's storage handing it to
-    one that can.
-  - **What it costs:** every append is a billed write, an idle shard appends nothing, and a busy one at
-    most once per `MinAppendIntervalMs`. Replicas and backups add reads.
-  - **New EventIds:** `1018 ShardLogShipFailed`, `1019 ShardStorageTruncationFailed`,
-    `1776 ShardStorageBeta`, `1777 ShardStorageUnreachable`, `1778 ShardMovedOffStorageFailure`,
-    `1779 NoNodeForUnreachableShard`, `1780 ShardCloseFailed`, `1781 ShardStorageMoveFailed`,
-    `1782 NodeShardStorageRefused`, `1783 HubShardStorageRefused`, `1784 ShardStorageIdentityUnread`,
-    `1785 HubShardStorageUnread`, and from the driver `1901`–`1907`.
-  - **New metrics:** `melange.storage.append.duration`, `melange.storage.append.size`,
-    `melange.storage.retries`, `melange.storage.unavailable`. On a shard node with this storage,
-    `melange-log` also covers the shard engines.
-  - **Moving to it and back: `melange shards push` and `melange shards pull`**
-    ([CLUSTERING.md](docs/CLUSTERING.md#moving-a-cluster-between-a-filesystem-and-azure-blob-storage)).
-    `push <shard-data-path>` writes a stopped filesystem cluster's shards into a container, or prefix,
-    that holds no shard: each opens there with every row, the same epoch and the same AutoInc
-    originator, which the push reserves. It is also how a cluster backup reaches an account: restore it
-    into a directory, then push its `shards/` ([BACKUP.md](docs/BACKUP.md#restoring-into-azure-blob-storage-restore-then-push)).
-    A push that stops part way leaves the account marked unfinished, so no node registers against it,
-    and running it again finishes it. `pull -o <shard-data-path>` writes every shard an account holds
-    into a new directory a filesystem cluster boots from, each read as the hub's backup reads it, and
-    leaves deleted shards out. Both take `--azure-blob` with the account's endpoint
-    (`DefaultAzureCredential`) or `env:NAME` naming a variable that holds a connection string, which is
-    refused on the command line, and `--container` and `--prefix`. The hub's data directory does not
-    move. `MelangeDB.Cli` now depends on `MelangeDB.Storage.Azure`; the commands call the driver's
-    `AzureBlobShardStorage.Push` and `Pull`, which read a shard directory through `ShardDirectoryReader`
-    in `MelangeDB.Core`, unstable before 1.0 like `IShardStorage`.
-  - **Not supported yet:** other object stores, moving a running cluster, and
-    the hub's own log, which stays on its local disk. There is no automatic move between storage kinds
-    and no mixed cluster: every node has the same `Cluster:ShardStorage`.
-  - **The filesystem storage is the default and behaves as before.**
-  - **Load tool:** `failover --azure-blob` times failover by shard size, cold and warm
-    ([LOAD-TESTING.md](docs/LOAD-TESTING.md#the-window-with-shards-on-azure-blob-storage)).
-
-- **Beta: cluster shard storage on Azure Files** (road-to-0.6 phase 40,
-  [plan](docs/road-to-0.6/plan-phase-40.md), [docs](docs/CLUSTERING.md#shards-on-azure-files-beta)).
-  `Cluster:ShardStorage = AzureFiles` keeps each shard in an SMB file share, reached through the Files
-  REST API only (`Azure.Storage.Files.Shares` 12.28.1); nothing mounts it. Each node needs only local
-  disk, as with `AzureBlob`, and every cluster behaviour of the blob storage carries over: replicas,
-  failover, the hand-back of a shard whose storage is out of reach, originators, reaping, the hub's
-  backup, and `melange shards push|pull`.
-  - **It is beta.** Azure Files has no emulator. The driver was built and tested against an in-memory
-    share that does what a provisioned v2 SSD share was measured to do (2026-11-29), and its suites
-    passed once against a real share. The same suites run against a real share when
-    `MELANGE_TEST_AZURE_FILES_URI` or `_CONNECTION` is set ([RELEASING.md](docs/RELEASING.md)). A
-    shard node logs EventId 1776 at startup.
-  - **The fence is the file lease.** A takeover takes the manifest's lease, reads the manifest again,
-    claims it, and takes the lease of every segment a former owner may still write before reading
-    any of them. The former owner's next write, under its old lease, is refused by the share. Files
-    are created only under temporary names and renamed without replacing. Segments are files of a
-    fixed size whose data ends at a zero frame header, and the manifest is two checksummed slots, so
-    neither a torn write nor a torn read loses the version before it.
-  - **To use it:** call `UseAzureFilesShardStorage()` (in `MelangeDB.Storage.Azure`) on every shard
-    node and on the hub, and set `Cluster:ShardStorage = AzureFiles` with `Cluster:AzureFiles:ServiceUri`
-    or `ConnectionString`, `Share`, and `Prefix`, the same on every node. The share must exist and use
-    SMB: the driver never creates one, and refuses a missing or NFS share. An identity needs **Storage
-    File Data Privileged Contributor**, because the REST API takes an identity only with the backup
-    intent, which the driver sends. New settings: `Cluster:AzureFiles:ServiceUri`, `ConnectionString`,
-    `Share` (default `melange-shards`), `Prefix`, `MinAppendIntervalMs` (default 20, which keeps a busy
-    shard to 50 writes a second of the share's IOPS budget) and `SegmentBytes` (default 16 MiB).
-  - **Capacity:** a share counts every file at its full size, written or not, so each open shard
-    takes its live and next log segments (`Cluster:AzureFiles:SegmentBytes`, 16 MiB each by default)
-    and a 2 MiB manifest before it holds any data ([the arithmetic](docs/CLUSTERING.md#shards-on-azure-files-beta)).
-    A full share is named in the refusal: *the share '…' is full; raise its provisioned size*.
-  - **Refusals say why**, with either driver: a refusal's message carries the service's status and
-    error code, such as `(403 AuthorizationFailure)`, so a node's log shows the cause.
-  - **CLI:** `melange shards push|pull --azure-files <endpoint | env:NAME> [--share <name>] [--prefix <prefix>]`.
-  - **Load tool:** `--azure-files` (with `--azure-share` and `--azure-files-segment-bytes`) runs
-    `failover`, `serve` and `all` on a share, each run in a directory of its own that it removes;
-    `--azure-blob` now works in `serve` and `all` too. A run with either reports the storage's write
-    latency, retries, and requests given up at the failure timeout
-    ([LOAD-TESTING.md](docs/LOAD-TESTING.md#shards-on-azure-files)).
-  - **Also:** `ShardLogMaterializer.AddSegment(term, stream, zeroTail: true)` reads a segment stored in
-    a file of a fixed size; the existing overload is unchanged. The blob driver and the filesystem
-    storage behave as before; the retry loop and working-copy helpers they share moved, unchanged.
-
 - **An Aspire integration, `MelangeDB.Aspire.Hosting`** (road-to-0.6 phase 38,
   [plan](docs/road-to-0.6/plan-phase-38.md), [docs](docs/ASPIRE.md)). A new package for an Aspire
   AppHost: `AddMelangeCluster(name)` adds a cluster with a generated secret parameter and a data
@@ -203,14 +154,6 @@ runs all of them against this release.
   `/health` check, and a wait for the hub. A later `WithEnvironment` overrides any of them.
   - **Run mode only.** Shard nodes need storage every one of them can reach, which a generated
     deployment does not provide, so publishing with shard nodes refuses with a message saying so.
-  - **Shards in Azure storage (beta):** `WithAzureBlobShardStorage(storage)` and
-    `WithAzureFilesShardStorage(storage)` take any connection-string resource (Azurite's `AddBlobs`, a
-    provisioned account, or `AddConnectionString`) and set `Cluster:ShardStorage`, the account, the
-    container or share and the prefix on every node, and a `ShardDataPath` of its own on each shard
-    node. The node project still calls `UseAzureBlobShardStorage()` or `UseAzureFilesShardStorage()`.
-    Publishing still refuses (phase 39, decision 5). The sample runs Azurite with
-    `Sample:ShardStorage=AzureBlob`, and a nightly test kills a shard node under load there and finds
-    every acknowledged commit.
   - **A sample:** `samples/MelangeDB.Sample.AppHost` runs Postgres, a hub and two shard nodes of
     `samples/MelangeDB.Sample.ClusterHost` (a spatial table, a hub-side table and a Replicated one),
     with MelangeDB's spans and metrics in the dashboard through `AddMelangeDbInstrumentation()`. Its
@@ -279,6 +222,19 @@ runs all of them against this release.
     Every 0.5.x node negotiates binary node-link frames, so phase 34 can drop the JSON-only path
     without leaving a node in the window behind
     ([plan](docs/road-to-0.6/plan-phase-35.md#results-against-053)).
+
+### Not in this release
+
+- **Cluster shard storage on Azure Blob** (road-to-0.6 phase 39) exists in source on `main` but is
+  **not published in 0.6.0**, not even as a beta: there is no `MelangeDB.Storage.AzureBlob` package
+  and no `melange shards push` or `pull`. Under the load tool's game load on a real account (16
+  shards, about 3,000 reducer calls/s), each call holds a thread-pool thread until its commit is
+  durable in the account, a network round trip, and the pool starves: the run failed with the default
+  pool (70 storage writes/s, p99 2 s) and passed only with 256 threads forced (465 writes/s, p99
+  19 ms). It needs an asynchronous commit path first
+  ([plan](docs/road-to-0.6/plan-phase-39.md#measured-2026-11-30-thread-pool-starvation-and-not-shipped-in-060)).
+  `Cluster:ShardStorage` (default `FileSystem`, unchanged), `IShardStorage` and `ShardDirectoryReader`
+  ship in `MelangeDB.Core`, unused without a driver and unstable before 1.0.
 
 ### Removed
 

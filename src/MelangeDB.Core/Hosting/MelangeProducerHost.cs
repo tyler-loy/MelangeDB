@@ -222,7 +222,13 @@ public sealed class MelangeProducerHost
         // answered only once its commit is durable; a producer's answer holds to the same rule.
         var log = _engine.Log;
         if (lsn > log.DurableLsn)
-            await Task.Run(() => log.WaitDurable(lsn), CancellationToken.None).ConfigureAwait(false);
+        {
+            // On a shipped log awaited without a thread (road-to-0.7 phase 41).
+            if (_engine.AsyncCommit)
+                await log.WaitDurableAsync(lsn).ConfigureAwait(false);
+            else
+                await Task.Run(() => log.WaitDurable(lsn), CancellationToken.None).ConfigureAwait(false);
+        }
         return new ProducerResult(value, payload, lsn);
     }
 }

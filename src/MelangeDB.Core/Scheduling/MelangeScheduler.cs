@@ -257,6 +257,32 @@ public sealed class MelangeScheduler : ICommitObserver, IDisposable
     /// </summary>
     private void ProcessDueFires()
     {
+        // On a local log every fire completes synchronously, so the drain runs to its end on this
+        // thread exactly as before road-to-0.7 phase 41, and anything it throws is thrown here. On a
+        // shipped log a fire awaits its commit's durability (decision 6), and the drain carries on
+        // where that completes, still holding the guard, so no second drain starts meanwhile.
+        var drain = ProcessDueFiresAsync();
+        if (drain.IsCompleted)
+            drain.GetAwaiter().GetResult();
+        else
+            _ = ObserveAsync(drain);
+    }
+
+    /// <summary>A drain that went asynchronous: nothing waits for it, so a fault is logged rather than lost.</summary>
+    private async Task ObserveAsync(ValueTask drain)
+    {
+        try
+        {
+            await drain.ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            LogMessages.SchedulerDrainFaulted(_logger, exception);
+        }
+    }
+
+    private async ValueTask ProcessDueFiresAsync()
+    {
         if (!_started || _stopped)
             return;
 
@@ -280,7 +306,7 @@ public sealed class MelangeScheduler : ICommitObserver, IDisposable
                 Volatile.Write(ref _rescanRequested, false);
                 try
                 {
-                    Drain();
+                    await DrainAsync().ConfigureAwait(false);
                 }
                 catch (Exception exception)
                 {
@@ -305,7 +331,7 @@ public sealed class MelangeScheduler : ICommitObserver, IDisposable
     }
 
     /// <summary>Fires every currently-due entry, earliest first, until none remain.</summary>
-    private void Drain()
+    private async ValueTask DrainAsync()
     {
         DrainFaultInjection?.Invoke();
         while (!_stopped)
@@ -347,11 +373,11 @@ public sealed class MelangeScheduler : ICommitObserver, IDisposable
             // Never fire while holding the state lock: the fire takes the engine's write lock, and
             // committing threads inside that lock call OnCommit, which takes the state lock —
             // holding both here would be a lock-order inversion.
-            Fire(dueTable!, dueEntry, options.OverrunPolicy);
+            await FireAsync(dueTable!, dueEntry, options.OverrunPolicy).ConfigureAwait(false);
         }
     }
 
-    private void Fire(TimerTable table, TimerEntry entry, SchedulerOverrunPolicy policy)
+    private async ValueTask FireAsync(TimerTable table, TimerEntry entry, SchedulerOverrunPolicy policy)
     {
         var generation = entry.Generation;
         var reducerName = table.Schema.Scheduled!;
@@ -369,7 +395,13 @@ public sealed class MelangeScheduler : ICommitObserver, IDisposable
         {
             try
             {
-                _host.CallScheduled(table.Schema, entry.Key, entry.Row, deleteOnFire: entry.Interval is null);
+                // The engine's log decides: a shipped log's fire awaits its durability rather than
+                // hold this drain's thread through a round trip to the storage; a local log's holds
+                // it as it always has, and then the whole drain stays synchronous.
+                if (_engine.AsyncCommit)
+                    await _host.CallScheduledAsync(table.Schema, entry.Key, entry.Row, deleteOnFire: entry.Interval is null).ConfigureAwait(false);
+                else
+                    _host.CallScheduled(table.Schema, entry.Key, entry.Row, deleteOnFire: entry.Interval is null);
             }
             catch (Exception exception)
             {
