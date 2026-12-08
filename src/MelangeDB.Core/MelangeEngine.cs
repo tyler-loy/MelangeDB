@@ -1233,6 +1233,31 @@ public sealed partial class MelangeEngine : IDisposable
         if (CommitInternal(reducerName, caller, ops, arguments, reconcile, alwaysAppend) is not { } record)
             return null;
 
+        await CompleteInternalAsync(reducerName, record).ConfigureAwait(false);
+        return record;
+    }
+
+    /// <summary>
+    /// <see cref="ApplyInternalAsync"/>'s locked portion alone, for a caller that must commit under a
+    /// lock of its own and cannot await inside it (a handoff step under the shard's ownership lock).
+    /// The record is appended but not yet durable or acknowledged: the caller must then await
+    /// <see cref="CompleteInternalAsync"/> on it, outside its lock. Null when nothing was appended.
+    /// </summary>
+    internal CommitRecord? AppendInternal(
+        string reducerName,
+        Identity caller,
+        IReadOnlyList<RowOp> ops,
+        ReadOnlyMemory<byte> arguments = default,
+        bool reconcile = false,
+        bool alwaysAppend = false) =>
+        CommitInternal(reducerName, caller, ops, arguments, reconcile, alwaysAppend);
+
+    /// <summary>
+    /// The rest of <see cref="ApplyInternalAsync"/> for a record <see cref="AppendInternal"/> appended:
+    /// the durability wait awaited, the deferred snapshot, and the acknowledgement check.
+    /// </summary>
+    internal async ValueTask CompleteInternalAsync(string reducerName, CommitRecord record)
+    {
         try
         {
             await _log.WaitDurableAsync(record.Lsn).ConfigureAwait(false);
@@ -1243,7 +1268,6 @@ public sealed partial class MelangeEngine : IDisposable
         }
 
         ConfirmAcknowledgement(reducerName, CommitOrigin.Internal);
-        return record;
     }
 
     /// <summary>

@@ -222,6 +222,35 @@ public sealed class MelangeReducerHost
             descriptor.Isolation);
     }
 
+    /// <summary>
+    /// <see cref="CallScheduled"/> without holding the scheduler's thread while the commit becomes
+    /// durable: the scheduler takes it on a shipped log (road-to-0.7 phase 41, decision 6). The same
+    /// body and one-shot consumption; the DI scope lives until the commit is durable.
+    /// </summary>
+    internal async ValueTask<ulong> CallScheduledAsync(TableSchema timerTable, RowKey timerKey, byte[] timerRow, bool deleteOnFire)
+    {
+        if (_stopping)
+            return 0;
+        var descriptor = _registry.Get(timerTable.Scheduled!);
+        var encodedArguments = ArgsCodec.Encode([timerRow]);
+        await using var scope = _scopes.CreateAsyncScope();
+        var instance = scope.ServiceProvider.GetRequiredService(descriptor.ReducerClass);
+        return await _engine.InvokeAsync(
+            descriptor.Name,
+            MelangeScheduler.Caller,
+            encodedArguments,
+            context =>
+            {
+                var reader = new ReducerArgsReader(encodedArguments, ScheduledValidation);
+                descriptor.Invoke(instance, context, ref reader);
+                if (deleteOnFire)
+                    ((TransactionDb)context.Db).DeleteExisting(timerTable, timerKey);
+            },
+            ConnectionId.None,
+            parentContext: default,
+            descriptor.Isolation).ConfigureAwait(false);
+    }
+
     private void Authorize(
         ReducerDescriptor descriptor,
         Identity caller,
