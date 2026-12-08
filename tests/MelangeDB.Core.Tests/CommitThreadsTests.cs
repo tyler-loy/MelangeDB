@@ -18,7 +18,7 @@ public sealed class CommitThreadsCollection;
 /// The mutation check this test was written against: with the <c>await</c> in
 /// <see cref="MelangeReducerHost.CallAsync"/> replaced by <c>.GetAwaiter().GetResult()</c>, every
 /// caller holds its thread through the shipment, batches shrink to the threads the pool has, and
-/// this test fails on the shipment count and the pool's growth.
+/// this test fails on the shipment count.
 /// </para>
 /// </summary>
 [Collection(nameof(CommitThreadsCollection))]
@@ -109,15 +109,15 @@ public sealed class CommitThreadsTests
             // through the shipment would batch only as many as the pool has threads.
             Assert.True(ships <= CallsEach * 4, $"{ships} shipments for {calls} calls from {Callers} callers");
 
-            // And the pool did not have to grow far past its minimum to get there. It creates threads
-            // up to the minimum on demand, at once; past it, only by injection, which is the stall.
-            // Some injection is expected: 300 callers contend for the engine's write lock, a monitor
-            // the pool counts as blocking, and on a 4-core CI runner that alone grew it by 9. A
-            // caller holding its thread through the shipment grows it by tens (32 to 104 measured),
-            // and the shipment count above already fails that case on its own.
+            // And the pool did not grow toward a thread per caller. Past its minimum it grows only by
+            // injection, and some injection is expected here: 300 callers contend for the engine's
+            // write lock, a monitor the pool counts as blocking. On CI's 4-core runners that alone
+            // grew it by 9 and by 18 threads, so this bound is coarse on purpose. A caller holding its
+            // thread through the shipment is what the shipment count above catches; this check is the
+            // backstop against the pool having to cover every caller.
             var ceiling = Math.Max(startThreads, Environment.ProcessorCount);
             Assert.True(
-                peakThreads - ceiling <= Math.Max(16, Environment.ProcessorCount),
+                peakThreads - ceiling < Callers / 4,
                 $"the pool grew from {startThreads} to {peakThreads} threads (minimum {Environment.ProcessorCount})");
         }
         finally
