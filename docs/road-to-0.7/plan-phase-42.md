@@ -1,12 +1,12 @@
 # Phase 42: one world, many clients — a multiplayer example
 
-**Status:** planned 2026-12-08, not started. Every decision below is open, with a leaning, except
-decision 1, which the owner settled on 2026-12-08. Nothing here is built. Statements marked *(guess)* have not been
+**Status:** planned 2026-12-08, not started. Every decision below was settled on 2026-12-08, when
+the owner took each leaning as written. Nothing here is built. Statements marked *(guess)* have not been
 checked against code, a toolchain, or a run, and are listed again under [Guesses](#guesses-to-verify).
 
 The phase adds an example that runs **one MelangeDB server and several game clients of different
 flavors at once**, all in one shared world, each player seeing every other player move and talk.
-The working name for the world is **Plaza** *(placeholder; decision 8)*.
+The world is called **Plaza** (decision 8).
 
 ## Why
 
@@ -158,32 +158,32 @@ stable Godot, and against whether the export templates support it)*. It is **bui
   [CONFIGURATION.md](../CONFIGURATION.md), any new noun in [GLOSSARY.md](../GLOSSARY.md) *(none
   expected: this is a sample)*.
 
-## Decisions (open; each has a leaning)
+## Decisions (settled 2026-12-08; the owner took every leaning)
 
-1. *Which client flavors.* **Settled 2026-12-08 (owner):** console .NET, browser TypeScript and
+1. *Which client flavors.* Settled: console .NET, browser TypeScript and
    Godot (.NET). Godot needs no library change and is the engine the C# client's threading
    documentation was written against. Unity is out: `MelangeDB.Client` targets `net10.0`, and Unity
    needs `netstandard2.1`, which is a library change larger than this phase. A Python or other
    client is out for the reasons in
    [additional-client-languages.md](../idea-bin/additional-client-languages.md).
-2. *Single node or a cluster.* Leaning: single node. Every client sees one socket either way, so a
+2. *Single node or a cluster.* Settled: single node. Every client sees one socket either way, so a
    cluster adds setup without showing anything new about clients. Running Plaza under the AppHost is
    a natural follow-up once the cluster sample's world and this one are worth merging.
-3. *How a client gets an identity.* Leaning: a Development-only `POST /dev/token` on the server, as
+3. *How a client gets an identity.* Settled: a Development-only `POST /dev/token` on the server, as
    above. Not a signing key in the browser, even a sample's, because samples get copied.
-4. *Where it lives.* Leaning: `samples/multiplayer/` with short project names, because it is several
+4. *Where it lives.* Settled: `samples/multiplayer/` with short project names, because it is several
    projects that only make sense together. The alternative is four more flat
    `MelangeDB.Sample.*` folders.
-5. *Phase or plain sample.* Leaning: a phase in road-to-0.7, because it adds a CI test and is
+5. *Phase or plain sample.* Settled: a phase in road-to-0.7, because it adds a CI test and is
    expected to find defects across clients, and that finding is worth a written record.
-6. *Generated TypeScript bindings: committed or built.* Leaning: committed, with a CI freshness
+6. *Generated TypeScript bindings: committed or built.* Settled: committed, with a CI freshness
    check, so a person can read the web client without running the CLI first.
-7. *Godot in CI.* Leaning: build only. Running a headless Godot in CI means downloading the editor
+7. *Godot in CI.* Settled: build only. Running a headless Godot in CI means downloading the editor
    in every run, for a client whose library code the end-to-end test already covers through the
    console bots.
-8. *Name.* Leaning: Plaza. Any short, generic place name works; it must not be the name of the
+8. *Name.* Settled: Plaza. Any short, generic place name works; it must not be the name of the
    reference workload's game.
-9. *Movement authority.* Leaning: the server validates every `Move` (bounds and a maximum step),
+9. *Movement authority.* Settled: the server validates every `Move` (bounds and a maximum step),
    so the example shows the reducer as the authority rather than trusting the client. That is two
    checks in one reducer, not an anti-cheat system.
 
