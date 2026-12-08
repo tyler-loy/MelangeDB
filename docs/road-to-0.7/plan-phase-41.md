@@ -393,7 +393,21 @@ described: two commit paths for good, chosen by the log's kind.
    and on, record them here, and stop for the owner's keep, keep-Azure-only or drop. Steps 1 to 3
    land behind the switch; steps 5 and 6 wait for the answer.
 5. **Handoffs and the scheduler** on the async path (decisions 5 and 6), only if the gate
-   says keep.
+   says keep. **Done for shipped logs only**, as the outcome says (branch `phase-41/handoffs-async`):
+   - Each handoff step (freeze, import, release, abort, settle) has an async twin. A node takes
+     the twin when the shard's log ships, both on the link and in its reconciler. A local log's
+     shard runs the synchronous step, unchanged.
+   - Import and release decide and append under the ownership lock, exactly as before, and await
+     durability outside it (`MelangeEngine.AppendInternal` / `CompleteInternalAsync`).
+   - An async import saves its borrowed sidecar only once the import is durable. While it is in
+     flight, truncation's sidecar refresh keeps the last saved sidecar and holds the floor at its
+     LSN, so a sidecar never gets ahead of its log.
+   - The scheduler's drain is a `ValueTask` loop. On a shipped log a fire awaits
+     `CallScheduledAsync`; on a local log every step completes synchronously, so the drain runs
+     inline as before.
+   - The shipped-log tests run here without Azure: `ShippedClusterStorage` gives the filesystem
+     driver's stores a shipper. The acceptance, handoff-recovery, handoff-scheduling,
+     seamless-migration, cross-shard and border suites run on it.
 6. **Unfreeze the stack:** rebase #359 to #363 onto this, drop "frozen" from their bodies (and the
    stack #364 they cite, which does not exist), run the real-account Files measurement if the gate ran Blob only, then take the shipping
    decision.
@@ -419,8 +433,10 @@ into the tool. Whether that ships as a beta, and in which release, is decision 7
    large snapshot is on some caller's reply.
 5. *Handoff steps resume on the pool or on the handoff threads.* Leaning: the pool, since each
    continuation is a short reply, and phase 36's stall bound then never sees a waiting step.
+   **Done that way:** the steps run on the handoff threads with the scheduler hidden, so the first
+   await gives the thread back and the reply resumes on the pool.
 6. *The scheduler on a shipped log.* Leaning: await the fire. One drain per shard is bounded, but it
-   is one more held thread per shard for no reason.
+   is one more held thread per shard for no reason. **Done that way**, for shipped logs only.
 7. *When the Azure drivers ship.* Leaning: as a beta in the first release that has this phase, after
    measurement 3 passes. Where the plans live is part of it: this file starts `road-to-0.7/`, which
    then needs a README in the shape of `road-to-0.6/README.md`.
