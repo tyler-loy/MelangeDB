@@ -171,6 +171,7 @@ public sealed class FaultInjectionTests(AzuriteFixture azurite) : IDisposable
         var failed = Assert.Throws<CommitOutcomeUnknownException>(() => owner.Add("refused"));
 
         Assert.IsType<ShardStorageUnavailableException>(failed.InnerException);
+        Assert.Contains("(503 ServerBusy)", failed.InnerException.Message);
         Assert.InRange(Stopwatch.GetElapsedTime(started).TotalMilliseconds, 400 * AzureCluster.TimeScale, 10_000 * AzureCluster.TimeScale);
         a.Faults.Decide = null;
         var after = Assert.ThrowsAny<InvalidOperationException>(() => owner.Add("after"));
@@ -286,6 +287,7 @@ public sealed class FaultInjectionTests(AzuriteFixture azurite) : IDisposable
         var failed = Assert.Throws<CommitOutcomeUnknownException>(() => owner.Add("refused"));
 
         Assert.IsType<ShardStorageUnavailableException>(failed.InnerException);
+        Assert.Contains("(403 AuthorizationFailure)", failed.InnerException.Message); // What a node logs says why.
         a.Faults.Decide = null;
         var b = Cluster.Node("b");
         b.Faults!.Decide = (_, _) => Fault.Refused;

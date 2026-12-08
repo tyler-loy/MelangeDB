@@ -1,5 +1,4 @@
 using System.Buffers;
-using System.Diagnostics;
 using System.Runtime.ExceptionServices;
 using Azure;
 using Azure.Storage.Blobs;
@@ -18,8 +17,6 @@ namespace MelangeDB.Storage.AzureBlob;
 /// </summary>
 internal sealed partial class ShardBlobs
 {
-    private static readonly TimeSpan BulkDeadline = TimeSpan.FromMinutes(10);
-
     /// <summary>
     /// A download is fetched as ranges of this size, <see cref="DownloadConcurrency"/> at a time. The
     /// SDK's synchronous download fetches its parts one after another, which measured about 45 MB/s
@@ -29,87 +26,43 @@ internal sealed partial class ShardBlobs
 
     internal const int DownloadConcurrency = 8;
     private readonly ILogger _logger;
+    private readonly StorageRequests _requests;
 
     public ShardBlobs(BlobContainerClient container, TimeSpan deadline, ILogger logger)
     {
         Container = container;
-        Deadline = deadline;
         _logger = logger;
+        _requests = new StorageRequests("Azure Blob storage", deadline, logger);
     }
 
     public BlobContainerClient Container { get; }
 
     /// <summary>How long a request is retried before it fails: <c>Cluster:FailureTimeoutMs</c>.</summary>
-    public TimeSpan Deadline { get; }
+    public TimeSpan Deadline => _requests.Deadline;
 
-    public static bool IsTransient(Exception exception) => exception switch
-    {
-        RequestFailedException failed => failed.Status is 0 or 408 or 429 or 500 or 502 or 503 or 504,
-        AggregateException aggregate => aggregate.InnerExceptions.All(IsTransient),
-        OperationCanceledException or HttpRequestException => true,
-        Core.ShardStorageUnavailableException => false,
-        IOException => true,
-        _ => false,
-    };
+    public static bool IsTransient(Exception exception) => StorageRequests.IsTransient(exception);
 
     /// <summary>The service, or the credential, turning a request down in a way retrying will not change.</summary>
-    public static bool IsRefusal(Exception exception) =>
-        exception is RequestFailedException or Azure.Identity.AuthenticationFailedException;
+    public static bool IsRefusal(Exception exception) => StorageRequests.IsRefusal(exception);
 
     public static bool IsConflict(RequestFailedException failed) =>
         failed.ErrorCode == BlobErrorCode.BlobAlreadyExists || failed.ErrorCode == BlobErrorCode.ConditionNotMet;
 
     /// <summary>One attempt's time limit: half the deadline, so a request that hangs is retried once at least.</summary>
-    public TimeSpan AttemptTimeout(TimeSpan remaining)
-    {
-        var attempt = TimeSpan.FromTicks(Math.Max(Deadline.Ticks / 2, TimeSpan.FromMilliseconds(250).Ticks));
-        return remaining < attempt ? TimeSpan.FromTicks(Math.Max(remaining.Ticks, TimeSpan.FromMilliseconds(250).Ticks)) : attempt;
-    }
+    public TimeSpan AttemptTimeout(TimeSpan remaining) => _requests.AttemptTimeout(remaining);
 
     /// <summary>
     /// Runs a request until it succeeds, fails for a reason retrying will not change (which throws
     /// as the service reported it), or the deadline passes. The request must be safe to repeat.
     /// </summary>
-    public T Run<T>(string operation, Func<CancellationToken, T> request) => Run(operation, request, Deadline, perAttempt: true);
+    public T Run<T>(string operation, Func<CancellationToken, T> request) => _requests.Run(operation, request);
 
     /// <summary><see cref="Run{T}(string, Func{CancellationToken, T})"/> for a transfer whose length depends on the shard's size.</summary>
-    public T RunBulk<T>(string operation, Func<CancellationToken, T> request) => Run(operation, request, BulkDeadline, perAttempt: false);
-
-    private T Run<T>(string operation, Func<CancellationToken, T> request, TimeSpan deadline, bool perAttempt)
-    {
-        var started = Stopwatch.GetTimestamp();
-        var backoff = TimeSpan.FromMilliseconds(20);
-        while (true)
-        {
-            var remaining = deadline - Stopwatch.GetElapsedTime(started);
-            using var timeout = new CancellationTokenSource(perAttempt ? AttemptTimeout(remaining) : remaining > TimeSpan.Zero ? remaining : TimeSpan.FromMilliseconds(250));
-            try
-            {
-                return request(timeout.Token);
-            }
-            catch (Exception exception) when (IsTransient(exception))
-            {
-                Backoff(operation, exception, started, deadline, ref backoff);
-            }
-        }
-    }
+    public T RunBulk<T>(string operation, Func<CancellationToken, T> request) => _requests.RunBulk(operation, request);
 
     /// <summary>Waits before a retry, or throws when the deadline has passed.</summary>
-    public void Backoff(string operation, Exception failure, long started, TimeSpan deadline, ref TimeSpan backoff)
-    {
-        var remaining = deadline - Stopwatch.GetElapsedTime(started);
-        if (remaining <= TimeSpan.Zero)
-        {
-            AzureBlobMetrics.GaveUp(operation);
-            throw new Core.ShardStorageUnavailableException(
-                $"Azure Blob storage did not {operation} within {deadline.TotalMilliseconds:F0}ms.", failure);
-        }
-
-        AzureBlobMetrics.Retried(operation);
-        LogRetrying(_logger, operation, failure.Message);
-        Thread.Sleep(backoff < remaining ? backoff : remaining);
-        backoff = TimeSpan.FromTicks(Math.Min(backoff.Ticks * 2, TimeSpan.FromSeconds(1).Ticks));
-    }
+    public void Backoff(string operation, Exception failure, long started, TimeSpan deadline, ref TimeSpan backoff) =>
+        _requests.Backoff(operation, failure, started, deadline, ref backoff);
 
     /// <summary>The blob's content and ETag, or null when it does not exist.</summary>
     public (byte[] Content, ETag ETag)? TryRead(string name)
@@ -380,10 +333,6 @@ internal sealed partial class ShardBlobs
             .GetBlobs(BlobTraits.None, BlobStates.None, prefix, ct)
             .Select(static blob => blob.Name)
             .ToList());
-
-    [LoggerMessage(EventId = 1901, EventName = "ShardStorageRetrying", Level = LogLevel.Debug,
-        Message = "Azure Blob storage failed to {Operation} and is retried: {Reason}")]
-    private static partial void LogRetrying(ILogger logger, string operation, string reason);
 
     [LoggerMessage(EventId = 1905, EventName = "ShardStorageCleanupFailed", Level = LogLevel.Debug,
         Message = "The blob '{Name}', which nothing names any more, could not be deleted and is left behind: {Reason}")]
