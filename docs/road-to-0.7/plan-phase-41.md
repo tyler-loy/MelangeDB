@@ -330,22 +330,33 @@ account with `--blob-connection-string`. `--async-commit true|false` is the swit
 
 ## Gate results
 
-To be filled in from the runs above; nothing here is measured yet.
+Measured 2026-12-08 on the owner's workstation (32 logical processors, Windows 11), branch
+`phase-41/cost-gate` at 0e5e674, by `tools/phase-41-gate.ps1` (out-of-process BenchmarkDotNet, 60 s
+StorageThreads runs on the memory driver, 120 s load runs), A = switch off, B = on, A B B A. Each cell
+is the two runs of that arm. One B load run at 1,200 players died at connect with the driver out of
+socket buffers (`WSAENOBUFS`, as phase 36 saw) before measuring anything; it was rerun after the rest.
 
 | Measure | A (switch off) | B (switch on) | Keep if | Holds |
 | --- | --- | --- | --- | --- |
-| Single-caller commit, local disk, `OnCommit` | | | Within 3% of A, or within noise | |
-| Single-caller commit, local disk, `Interval` | | | Within 3% of A, or within noise | |
-| Contended commits, 1 / 4 / 16 threads | | | Throughput no worse than A | |
-| Contended commits, 256 pool callers | | | Throughput no worse than A | |
-| Allocations per commit | | | At most one small object more | |
-| Game's shape, 1,200 players | | | p50/p99, saga, call-to-delta no worse; pool no higher | |
-| Game's shape, 1,600 players | | | As above | |
-| Azure reproduction, 16 shards | | | B passes where A fails | |
-| Azure reproduction, 64 shards | | | B passes where A fails | |
-| Azure, real account, 16 / 64 shards | | | B passes without `ForceMinWorkerThreads` | |
-| Ship threads' CPU | | | A small fraction of a core in total | |
-| Lines touched outside tests; bugs the case table found | | | For the owner's judgement | |
+| Single-caller commit, `OnCommit`, 1 row | 795 / 780 µs | 822 / 796 µs (+2.7%) | Within 3% of A, or within noise | Yes |
+| Single-caller commit, `Interval`, 1 row | 5.94 / 5.57 µs | 6.54 / 6.12 µs (+10%, ~0.6 µs) | Within 3% of A, or within noise | **No** |
+| Single-caller commit, 10 and 100 rows | `OnCommit` 818 / 801, 993 / 924 µs; `Interval` 17.4 / 17.4, 137 / 140 µs | `OnCommit` 875 / 801, median 995 / 966 µs (outliers in both runs); `Interval` 22.2 / 19.5, 174 / 141 µs | Within 3% of A, or within noise | `OnCommit` within noise; `Interval` **no** at 10 rows (+19%), mixed at 100 |
+| Contended commits, 1 / 4 / 16 threads | 807 / 782, 355 / 339, 121 / 109 µs per commit | 836 / 781, 377 / 350, 111 / 106 µs | Throughput no worse than A | Within noise (4 threads +5%, A's own runs differ 5%) |
+| Contended commits, 256 pool callers | 46.1 / 50.0 µs per commit | 15.6 / 14.8 µs (3.2× the throughput) | Throughput no worse than A | Yes |
+| Allocations per commit | 1 caller 3.1 KB; 4 / 16 / 256 callers 3.2 / 3.3–3.5 / 3.5 KB | 1 caller 3.0–3.2 KB; 4 / 16 / 256 callers 3.5–3.6 / 3.7–3.8 / 4.1 KB | At most one small object more | Single caller yes; contended **no** (+0.35–0.65 KB: the waiter's TCS, its Task and the continuation's state machine) |
+| Game's shape, 1,200 players | call-to-delta p50 51 / 48 ms, p99 1,688 / 1,257 ms; saga mean 149 / 165 ms, none over 1 s; 448k / 448k rows/s; pool queue mean 1,537 / 1,370, ≤ 53 threads | p50 52 / 64 ms, p99 2,018 / 1,472 ms; saga mean 133 / 140 ms, none over 1 s; 440k / 442k rows/s; queue mean 1,584 / 1,483, ≤ 53 threads | p50/p99, saga, call-to-delta no worse; pool no higher | Within the run-to-run spread; all pass, no disconnects |
+| Game's shape, 1,600 players | p50 232 / 166 ms, p99 6,141 / 5,034 ms; saga mean 182 / 203 ms, none over 1 s, no gateway hold over 5 s; 736k / 745k rows/s; queue mean 2,227 / 1,855 | p50 212 / 184 ms, p99 5,881 / 5,495 ms; saga mean 232 / 177 ms, **514 / 145 over 1 s**, 29 / 0 gateway holds over 5 s; 732k / 742k rows/s; queue mean 1,982 / 2,073 | As above | Latency and pool yes; the saga tail **no** (both B runs, one badly) |
+| Azure reproduction, 16 shards | 522 / 597 calls/s, pool up to 31 / 51 threads, 99.9% of storage on the pool: FAIL | 2,999 / 2,999 calls/s, pool up to 6 / 5 threads, 0% on the pool: PASS | B passes where A fails | Yes |
+| Azure reproduction, 64 shards | 1,199 / 1,044 calls/s, pool up to 70 / 55 threads: FAIL | 2,999 / 3,000 calls/s, pool up to 11 / 6 threads: PASS | B passes where A fails | Yes |
+| Azure, real account, 16 / 64 shards | | | B passes without `ForceMinWorkerThreads` | Pending: probe-vm run |
+| Ship threads' CPU | | | A small fraction of a core in total | Not measured yet |
+| Lines touched outside tests; bugs the case table found | | 11 files, +988 / −203 in `src`; the case table found no bug (three of its own expectations were wrong) | For the owner's judgement | — |
+
+**Read so far.** The Azure reproduction is decisive both ways, and the 256-caller row shows what the
+switch is for on local disk too. Against that, B costs about 0.6 µs a commit under `Interval` on a
+single caller, about half a kilobyte a commit under contention, and in the game's shape at 1,600
+players a longer handoff tail. Handoffs are not on the async path yet (step 5), so that tail is the
+callers around them, and it is the row most worth a second look before deciding.
 
 **Outcome:** keep, keep Azure only, or drop. The owner decides.
 
