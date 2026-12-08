@@ -314,6 +314,41 @@ The measurements are [the cost gate's](#the-cost-gate). Bring `tools/MelangeDB.S
 the game-shape numbers in LOAD-TESTING.md beside phase 36's, whatever the outcome: a dropped phase
 keeps its numbers as the record of why.
 
+**How to run it.** `pwsh tools/phase-41-gate.ps1` builds Release once and runs the local rows A B B A,
+writing every run's output and a `results.md` of tables to `artifacts/phase-41-gate-<time>/`:
+
+- the benchmarks, one BenchmarkDotNet run per arm (`MELANGE_BENCH_ARM`), since a run orders its cases by parameter; `-InProcessBenchmarks` where a worktree under the repository holds another copy of the benchmark project, which the default toolchain refuses;
+- `MelangeDB.StorageThreads` at 16 and 64 shards with `DOTNET_PROCESSOR_COUNT=4`;
+- the load tool's `all` at 1,200 and 1,600 players in phase 36's shape.
+
+`-SkipLoad` leaves out the load runs, which take about ten minutes each. `-StorageDriver blob` puts the
+reproduction on the blob driver over Azurite rather than the in-memory store. `-Quick` checks the
+script in a few minutes and measures nothing. StorageThreads came over from phase 40's branch with
+its Files driver left behind: `main` has none. Its default driver is an in-memory store with the
+same injected latency (`--driver memory`); `--driver blob` is the blob driver on Azurite, or on an
+account with `--blob-connection-string`. `--async-commit true|false` is the switch.
+
+## Gate results
+
+To be filled in from the runs above; nothing here is measured yet.
+
+| Measure | A (switch off) | B (switch on) | Keep if | Holds |
+| --- | --- | --- | --- | --- |
+| Single-caller commit, local disk, `OnCommit` | | | Within 3% of A, or within noise | |
+| Single-caller commit, local disk, `Interval` | | | Within 3% of A, or within noise | |
+| Contended commits, 1 / 4 / 16 threads | | | Throughput no worse than A | |
+| Contended commits, 256 pool callers | | | Throughput no worse than A | |
+| Allocations per commit | | | At most one small object more | |
+| Game's shape, 1,200 players | | | p50/p99, saga, call-to-delta no worse; pool no higher | |
+| Game's shape, 1,600 players | | | As above | |
+| Azure reproduction, 16 shards | | | B passes where A fails | |
+| Azure reproduction, 64 shards | | | B passes where A fails | |
+| Azure, real account, 16 / 64 shards | | | B passes without `ForceMinWorkerThreads` | |
+| Ship threads' CPU | | | A small fraction of a core in total | |
+| Lines touched outside tests; bugs the case table found | | | For the owner's judgement | |
+
+**Outcome:** keep, keep Azure only, or drop. The owner decides.
+
 ## The changes, in order
 
 1. **The log:** `WaitDurableAsync`, the waiter queue, async waiters on the local flusher, the ship
