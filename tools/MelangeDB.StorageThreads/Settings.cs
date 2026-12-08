@@ -43,6 +43,8 @@ internal sealed class Settings
 
     public string? BlobConnectionString { get; private set; }
 
+    public string? BlobUri { get; private set; }
+
     public static string Usage =>
         """
         melange storage threads: many shards whose logs ship to slow storage, without Azure.
@@ -52,6 +54,9 @@ internal sealed class Settings
           --async-commit true|false  CommitLog:AsyncCommit, road-to-0.7 phase 41: callers await the
                                      commit instead of holding their thread through it (false)
           --blob-connection-string S the blob driver against this account or emulator, not Docker
+          --blob-uri U               the blob driver against this account's blob endpoint, signed
+                                     in with DefaultAzureCredential (a VM's managed identity);
+                                     each run's container is deleted when it ends
           --shards N                 shards, spread over the nodes (16)
           --nodes N                  storage instances, one per node, in this process (4)
           --rate N                   reducer calls a second, all shards together (3000)
@@ -106,6 +111,7 @@ internal sealed class Settings
                 case "--window-seconds": settings.WindowSeconds = Int(value); break;
                 case "--async-commit": settings.AsyncCommit = bool.Parse(value); break;
                 case "--blob-connection-string": settings.BlobConnectionString = value; break;
+                case "--blob-uri": settings.BlobUri = value; break;
                 case "--callers":
                     settings.CallersOnThreads = value switch
                     {
@@ -119,6 +125,8 @@ internal sealed class Settings
             }
         }
 
+        if (settings.BlobUri is not null && settings.BlobConnectionString is not null)
+            throw new ArgumentException("--blob-uri or --blob-connection-string, not both.");
         if (replicas == true && settings.Driver == "memory")
             throw new ArgumentException("The memory driver keeps nothing for a replica to follow: --replicas false, or --driver blob.");
         settings.Replicas = replicas ?? settings.Driver == "blob";

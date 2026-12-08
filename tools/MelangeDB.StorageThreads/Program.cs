@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Globalization;
 using Azure.Core;
+using Azure.Identity;
+using Azure.Storage.Blobs;
 using MelangeDB.Core;
 using MelangeDB.Storage.AzureBlob;
 using MelangeDB.StorageThreads;
@@ -31,6 +33,7 @@ var latency = new Latency(settings.LatencyMs, settings.TailMs, settings.TailPerc
 using var meters = new StorageMeters();
 var workload = new Workload(settings, root, loggers);
 AzuriteContainer? azurite = null;
+BlobContainerClient? runContainer = null;
 
 Console.WriteLine($"melange storage threads: {settings}");
 Console.WriteLine(string.Create(
@@ -48,7 +51,7 @@ try
     else
     {
         var connectionString = settings.BlobConnectionString;
-        if (connectionString is null)
+        if (connectionString is null && settings.BlobUri is null)
         {
             Console.WriteLine("  starting Azurite in Docker...");
             azurite = new AzuriteBuilder("mcr.microsoft.com/azure-storage/azurite:3.38.0").Build();
@@ -57,8 +60,16 @@ try
         }
 
         cluster.ShardStorage = ShardStorageKind.AzureBlob;
-        cluster.AzureBlob.ConnectionString = connectionString;
+        if (connectionString is not null)
+            cluster.AzureBlob.ConnectionString = connectionString;
+        else
+            cluster.AzureBlob.ServiceUri = settings.BlobUri!;
         cluster.AzureBlob.Container = "m" + Guid.NewGuid().ToString("N")[..16];
+
+        // This run's own container, removed when the run ends, so a run on a real account leaves nothing.
+        runContainer = (connectionString is not null
+            ? new BlobServiceClient(connectionString)
+            : new BlobServiceClient(new Uri(settings.BlobUri!), new DefaultAzureCredential())).GetBlobContainerClient(cluster.AzureBlob.Container);
         cluster.AzureBlob.MinAppendIntervalMs = settings.MinAppendMs;
         var policy = new SlowPolicy(latency);
         for (var node = 0; node < settings.Nodes; node++)
@@ -169,6 +180,19 @@ try
 }
 finally
 {
+    if (runContainer is not null)
+    {
+        try
+        {
+            await runContainer.DeleteIfExistsAsync();
+            Console.WriteLine($"  deleted container {runContainer.Name}");
+        }
+        catch (Exception exception)
+        {
+            Console.WriteLine($"  could not delete container {runContainer.Name}: {exception.Message}");
+        }
+    }
+
     if (azurite is not null)
         await azurite.DisposeAsync();
     try
