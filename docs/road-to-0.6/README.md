@@ -40,6 +40,9 @@ phases' decisions.
 
 Each phase gets its own `plan-phase-NN.md` when it starts; until then this section is its plan.
 
+**0.6.0 shipped on 2026-11-30** with phases 32 to 38 as their status reads. Phase 39 was held back
+and stays on `main`, unpublished.
+
 | | Phase | Status |
 | --- | --- | --- |
 | [32](plan-phase-32.md) | MelangeLog holds any key the codec can encode | **Built** 2026-11-28: any key up to the commit log's 65,535 bytes, on every engine; no short-key regression |
