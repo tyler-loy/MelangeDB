@@ -104,7 +104,7 @@ Adds a cluster resource. It runs nothing; the nodes nest under it in the dashboa
   one run share one value.
 - **The data directory:** `dataPath`, resolved against the AppHost project's directory, by default
   `data/{name}` there. Each node keeps its own data in a folder named after it, and the shard nodes
-  share `shards`.
+  share `shards`, unless the shards are [in Azure storage](#withazureblobshardstorage-and-withazurefilesshardstorage).
 
 ### `WithPostgres(database)`
 
@@ -116,6 +116,53 @@ healthy. Any resource with a connection string works: `AddPostgres(...).AddDatab
 What a node does with the connection string is the host's choice. MelangeDB's Postgres tier belongs
 on the hub, which owns the Global tables it projects: register `AddPostgres()` there and not on the
 shard nodes, which hold no backplane tables and would otherwise share the hub's applier checkpoint.
+
+### `WithAzureBlobShardStorage` and `WithAzureFilesShardStorage`
+
+```csharp
+cluster.WithAzureBlobShardStorage(storage, container: null, prefix: null);
+cluster.WithAzureFilesShardStorage(storage, share: null, prefix: null);
+```
+
+Beta. Keeps the shards in Azure Blob Storage or an Azure Files share
+([CLUSTERING.md](CLUSTERING.md#shards-on-azure-blob-storage-not-shipped-in-060)) instead of a directory the shard
+nodes share. `storage` is any resource with a connection string, so the package has no Azure
+dependency. Every node, those added before the call and after it, gets:
+
+| Key | Value |
+| --- | --- |
+| `Cluster:ShardStorage` | `AzureBlob` or `AzureFiles` |
+| `Cluster:{AzureBlob or AzureFiles}:ServiceUri` | the account's endpoint, when the connection string is one; otherwise empty |
+| `Cluster:{AzureBlob or AzureFiles}:ConnectionString` | the connection string, when it carries a key; otherwise empty |
+| `Cluster:AzureBlob:Container` | `container`; else the container the connection string names (`AddBlobContainer`); else `melange-shards` |
+| `Cluster:AzureFiles:Share` | `share`, else `melange-shards` |
+| `Cluster:{AzureBlob or AzureFiles}:Prefix` | `prefix`, when given |
+| `Cluster:ShardDataPath` | on a shard node, `{data}/{name}/shards`: a working copy of its own, never shared |
+
+Each node also waits for `storage`, as for the database: for an emulator, until it is healthy. The
+hub gets no `ShardDataPath`. The other driver settings (`MinAppendIntervalMs`,
+`Cluster:AzureFiles:SegmentBytes`) come from the node project's configuration, or a `WithEnvironment`.
+
+Which of `ServiceUri` and `ConnectionString` the account goes in is decided from the connection
+string's value when each node starts, since only then is it known. The other is set empty, so a
+value in the node's own configuration cannot make two. What Aspire 13.6.5's resources write:
+
+| Resource | Connection string | Becomes |
+| --- | --- | --- |
+| `AddAzureStorage(…).RunAsEmulator().AddBlobs(…)` | `DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=…;BlobEndpoint=…` | `ConnectionString` |
+| `AddAzureStorage(…).AddBlobs(…)`, provisioned | `https://{account}.blob.core.windows.net/` | `ServiceUri`, signed in with `DefaultAzureCredential` |
+| `AddBlobContainer(…, "world")` | either of the above, then `;ContainerName=world` (provisioned: `Endpoint=https://…;ContainerName=world`) | as above, and `Container = world` |
+| `AddConnectionString(…)` | whatever is configured: an `http(s)` URI, or a connection string | `ServiceUri` or `ConnectionString` |
+
+Aspire 13.6.5 has no Azure Files resource, and Azure Files has no emulator, so Files takes
+`AddConnectionString`: `https://{account}.file.core.windows.net` for an identity, or an account's
+connection string. A connection string that names a blob container is refused for Files, and one
+whose container differs from `container`, for blobs. Either is found as the node starts: the AppHost
+logs the reason and the node does not start.
+
+A cluster has one shard storage: a second call throws. So does a call in publish mode
+([below](#the-run-mode-limit)). See [Shards in Azure storage](#shards-in-azure-storage) for the
+whole setup, including the line the node project needs.
 
 ### `AddHub<TProject>(name)`
 
@@ -130,6 +177,7 @@ every node's port), and sets:
 | `Cluster:NodeListenPort` | the target port of a TCP endpoint named `node-link` |
 | `CommitLog:Path`, `HotStore:Path`, `Events:DeadLetterPath` | `{data}/{name}/log`, `/hot`, `/deadletter` |
 | `Postgres:ConnectionString` | the database's, after `WithPostgres` |
+| `Cluster:ShardStorage`, `Cluster:AzureBlob:*` or `Cluster:AzureFiles:*` | after `WithAzureBlobShardStorage` or `WithAzureFilesShardStorage` |
 
 It also adds an HTTP endpoint named `http` (Aspire passes its port in `ASPNETCORE_URLS`), which
 serves the gateway, and the `/health` check. A cluster has one hub; a second `AddHub` throws.
@@ -146,7 +194,7 @@ to configure differently. Each shard node gets the hub's keys above with `Role =
 | --- | --- |
 | `Cluster:HubAddress` | the hub's `node-link` endpoint as `host:port` |
 | `Cluster:PublicAddress` | its own `http` endpoint's URL |
-| `Cluster:ShardDataPath` | `{data}/shards`, the same on every shard node |
+| `Cluster:ShardDataPath` | `{data}/shards`, the same on every shard node; with shard storage in Azure, `{data}/{name}/shards`, its own |
 
 and waits for the hub to be healthy before it starts. Add the hub first: a shard node needs its
 address, and `AddShardNode` throws without one.
@@ -176,39 +224,72 @@ provide. So publishing (`aspire publish`, or any `--operation publish`) with sha
 `AddShardNode` throws, naming `ShardDataPath` and the shared-storage requirement. A hub alone
 publishes, with no local paths written. Deploy shard nodes yourself, on a volume they all mount.
 
-### Shards on Azure Blob storage
+[Shard storage in Azure](#shards-in-azure-storage) removes the shared directory, but not the rest of
+what a deployed cluster needs, which the integration does not set up for any target: every shard
+node reaching the hub's node-link port across hosts, the gateway reaching each shard node's public
+address, and the cluster secret held as a deployment secret. Deploying from Aspire is a separate
+decision ([phase 39](road-to-0.6/plan-phase-39.md#decisions), decision 5), so with shard storage
+publishing still refuses: `AddShardNode` says what is missing, and `WithAzureBlobShardStorage` and
+`WithAzureFilesShardStorage` throw too, since a published hub alone has no use for them.
 
-> **Not shipped in 0.6.0.** The Azure Blob shard storage driver is not published in 0.6.0: under
-> load its commit wait starves the thread pool
-> ([CLUSTERING.md](CLUSTERING.md#shards-on-azure-blob-storage-not-shipped-in-060)).
-> Everything below needs `MelangeDB.Storage.Azure` built from source. The Aspire methods for it
-> are written but frozen, unmerged, until the commit path is fixed.
-
-[Azure Blob shard storage](CLUSTERING.md#shards-on-azure-blob-storage-not-shipped-in-060) removes the
-shared-directory requirement, but the integration does not set it up: `WithShardStorage(blobs)`
-is step 5 of [phase 39](road-to-0.6/plan-phase-39.md#aspire) and is not in 0.6.0. Every shard node the
-integration adds gets the shared `{data}/shards` and the default `FileSystem` storage.
-
-To try Azure storage under an AppHost from source, reference the driver project and call
-`UseAzureBlobShardStorage()` in the node project (hub and shard nodes alike), and override with
-`WithEnvironment` on the hub and on every shard node:
-
-| Key | Value |
-| --- | --- |
-| `MelangeDb__Cluster__ShardStorage` | `AzureBlob`, the same on every node |
-| `MelangeDb__Cluster__AzureBlob__ServiceUri` or `__ConnectionString` | the account, the same on every node |
-| `MelangeDb__Cluster__AzureBlob__Container` | the container, the same on every node |
-| `MelangeDb__Cluster__ShardDataPath` | a directory **of each node's own**; with `AzureBlob` it is a working copy and must not be shared |
-
-The cluster refuses a node whose storage differs from the hub's, so a node you forget to override
-is turned away rather than run against the shared folder. **Publishing still refuses shard nodes**,
-with or without these settings: the check is in `AddShardNode`, and deploying from Aspire is a
-separate decision (phase 39's decision 5).
-
-A `WithShardDataVolume(...)` for a user who has such a volume, deployment targets, a client-side
+A `WithShardDataVolume(...)` for a user who has a shared volume, deployment targets, a client-side
 integration package, and dashboard commands (drain a shard node, take a backup) are not built; the
 [phase 38 plan](road-to-0.6/plan-phase-38.md#decisions-settled-2026-11-28-every-leaning-taken) says
 why.
+
+## Shards in Azure storage
+
+Not shipped: both drivers are built from source, not published. With [Azure Blob](CLUSTERING.md#shards-on-azure-blob-storage-not-shipped-in-060) or
+[Azure Files](CLUSTERING.md#shards-on-azure-files-not-shipped) shard storage, each shard node needs only a
+directory of its own, and the storage fences a former owner. It takes a call in the AppHost and a
+registration in the node project.
+
+**In the AppHost**, the storage and one call, before or after the nodes:
+
+```csharp
+// Azure Blob on the Azurite emulator (needs Aspire.Hosting.Azure.Storage and Docker):
+var blobs = builder.AddAzureStorage("storage").RunAsEmulator().AddBlobs("blobs");
+var cluster = builder.AddMelangeCluster("world").WithPostgres(postgres)
+    .WithAzureBlobShardStorage(blobs, container: "world-shards");
+```
+
+or, for Azure Files, on a real share that already exists (there is no emulator):
+
+```csharp
+var files = builder.AddConnectionString("shard-files");   // ConnectionStrings:shard-files
+var cluster = builder.AddMelangeCluster("world").WithPostgres(postgres)
+    .WithAzureFilesShardStorage(files, share: "world-shards");
+```
+
+Without `RunAsEmulator()`, `AddAzureStorage` provisions an account in your subscription when the
+AppHost runs (Aspire's Azure provisioning settings), and the nodes sign in with
+`DefaultAzureCredential`, which needs **Storage Blob Data Contributor** on it. Files with an identity
+needs **Storage File Data Privileged Contributor** on the share
+([CLUSTERING.md](CLUSTERING.md#shards-on-azure-files-not-shipped)).
+
+**In the node project**, the driver, on the hub and on every shard node. The integration sets
+configuration only; it cannot register a service in another process, and a node asked for
+`AzureBlob` without the registration fails at startup:
+
+```csharp
+var shardStorage = builder.Configuration.GetValue("MelangeDb:Cluster:ShardStorage", ShardStorageKind.FileSystem);
+builder.Services.AddMelangeDb(melange =>
+{
+    melange.AddTablesFrom(typeof(Explorer).Assembly) /* ... */;
+    if (shardStorage == ShardStorageKind.AzureBlob)
+        melange.UseAzureBlobShardStorage();       // MelangeDB.Storage.Azure
+    else if (shardStorage == ShardStorageKind.AzureFiles)
+        melange.UseAzureFilesShardStorage();
+});
+```
+
+Choosing by the setting, as the sample does, keeps one project for either storage. Register one
+driver only: both register the same service, and the first wins.
+
+The cluster refuses a node whose storage differs from the hub's, and the integration gives every node
+the same, so a node added any other way, or overridden with `WithEnvironment`, is turned away rather
+than run against another place. What each node gets is
+[above](#withazureblobshardstorage-and-withazurefilesshardstorage).
 
 ## The sample
 
@@ -221,12 +302,24 @@ dotnet run --project samples/MelangeDB.Sample.AppHost
 ```
 
 It needs Docker for Postgres. `Sample:DataPath` moves the nodes' data (the end-to-end test gives each
-run a fresh folder). The sample console client is written against the worker sample's schema, not
-this one, so the AppHost does not start it.
+run a fresh folder). `Sample:ShardStorage=AzureBlob` keeps the shards in Azure Blob Storage on the
+Azurite emulator, a second container, through `WithAzureBlobShardStorage`; the cluster host
+registers the driver when `MelangeDb:Cluster:ShardStorage` asks for it. Unset, the shards are on disk
+and nothing but Postgres runs in Docker:
 
-Its end-to-end test (`tests/MelangeDB.Aspire.Hosting.Tests`, category `EndToEnd`) starts the AppHost
-through Aspire's testing host, waits for every node to be healthy, calls a reducer through the
-gateway on each shard node, checks that a notice written on the hub is read on both, and that the
-hub's `Home` rows reach Postgres. It runs nightly and before a release publishes
-(`.github/workflows/compat.yml`, job `aspire`), not on pull requests, where the integration's model
-tests run instead.
+```
+dotnet run --project samples/MelangeDB.Sample.AppHost -- --Sample:ShardStorage=AzureBlob
+```
+
+The sample console client is written against the worker sample's schema, not this one, so the AppHost
+does not start it.
+
+Its end-to-end tests (`tests/MelangeDB.Aspire.Hosting.Tests`, category `EndToEnd`) start the AppHost
+through Aspire's testing host and wait for every node to be healthy. The first calls a reducer through
+the gateway on each shard node, checks that a notice written on the hub is read on both, and that the
+hub's `Home` rows reach Postgres. The second runs with `Sample:ShardStorage=AzureBlob`: four players
+step as fast as they are answered, spread over both shard nodes, while `shard-a`'s process is killed.
+Once the players it served are answered again, by `shard-b`, each player's step count must be at
+least the steps acknowledged to it and at most those attempted. They run nightly and before a release
+publishes (`.github/workflows/compat.yml`, job `aspire`), not on pull requests, where the
+integration's model tests run instead.

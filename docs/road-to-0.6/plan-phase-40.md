@@ -431,7 +431,7 @@ That run found three problems, fixed the same day:
    tests now check the status in the message.
 2. **Capacity per shard:** `Cluster:AzureFiles:SegmentBytes`, 16 MiB by default (decision 4), and the
    manifest's slots cut from 4 MiB to 1 MiB. A new shard now takes about 34 MiB of the share before
-   any data, against 136 MiB. [CLUSTERING.md](../CLUSTERING.md#shards-on-azure-files-beta) has the
+   any data, against 136 MiB. [CLUSTERING.md](../CLUSTERING.md#shards-on-azure-files-not-shipped) has the
    arithmetic.
 3. **Tests left their directories on a real share.**
    - The driver's tests now remove their directory when they finish, on a real share only.
@@ -478,4 +478,7 @@ That run found three problems, fixed the same day:
   and now `serve` and `all` for both), each run in a directory of the share of its own, removed at
   the end. Option parsing, refusals and what a node's settings become are tested
   (`ShardStorageOptionsTests`); nothing in the suite reaches a share, since Files has no emulator.
-- Aspire (`WithShardStorage`) is phase 39's step 5 and covers neither driver yet.
+- ~~Aspire covers neither driver.~~ **Closed:** `WithAzureFilesShardStorage(storage, share, prefix)`
+  beside `WithAzureBlobShardStorage` ([phase 39's step 5](plan-phase-39.md),
+  [ASPIRE.md](../ASPIRE.md)). Files has no emulator, so only the model tests cover it; the nightly
+  end-to-end runs on blob storage in Azurite.

@@ -407,7 +407,7 @@ an independent copy that holds the whole world in one file.
 
 ## Shard storage on Azure Files (phase 40)
 
-With `Cluster:ShardStorage = AzureFiles` ([CLUSTERING.md](CLUSTERING.md#shards-on-azure-files-beta)) a
+With `Cluster:ShardStorage = AzureFiles` ([CLUSTERING.md](CLUSTERING.md#shards-on-azure-files-not-shipped)) a
 shard lives in an Azure Files share, reached through the Files REST API. **The share is the boundary,
 as the container is for blobs: whoever can write it controls the data**, and everything in
 [the Azure Blob section](#shard-storage-on-azure-blob-phase-39) holds for it: what write and read

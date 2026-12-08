@@ -13,7 +13,7 @@ All packages ship together at one version; there is no per-package versioning. S
 ### Added
 
 - **Cluster shard storage on Azure Files, built but not published** (road-to-0.6 phase 40,
-  [plan](docs/road-to-0.6/plan-phase-40.md), [docs](docs/CLUSTERING.md#shards-on-azure-files-beta)).
+  [plan](docs/road-to-0.6/plan-phase-40.md), [docs](docs/CLUSTERING.md#shards-on-azure-files-not-shipped)).
   `Cluster:ShardStorage = AzureFiles` keeps each shard in an SMB file share, reached through the Files
   REST API only (`Azure.Storage.Files.Shares` 12.28.1); nothing mounts it. Each node needs only local
   disk, as with `AzureBlob`, and every cluster behaviour of the blob storage carries over: replicas,
@@ -41,7 +41,7 @@ All packages ship together at one version; there is no per-package versioning. S
     shard to 50 writes a second of the share's IOPS budget) and `SegmentBytes` (default 16 MiB).
   - **Capacity:** a share counts every file at its full size, written or not, so each open shard
     takes its live and next log segments (`Cluster:AzureFiles:SegmentBytes`, 16 MiB each by default)
-    and a 2 MiB manifest before it holds any data ([the arithmetic](docs/CLUSTERING.md#shards-on-azure-files-beta)).
+    and a 2 MiB manifest before it holds any data ([the arithmetic](docs/CLUSTERING.md#shards-on-azure-files-not-shipped)).
     A full share is named in the refusal: *the share '…' is full; raise its provisioned size*.
   - **Refusals say why**, with either driver: a refusal's message carries the service's status and
     error code, such as `(403 AuthorizationFailure)`, so a node's log shows the cause.
@@ -54,6 +54,15 @@ All packages ship together at one version; there is no per-package versioning. S
   - **Also:** `ShardLogMaterializer.AddSegment(term, stream, zeroTail: true)` reads a segment stored in
     a file of a fixed size; the existing overload is unchanged. The blob driver and the filesystem
     storage behave as before; the retry loop and working-copy helpers they share moved, unchanged.
+
+- **Aspire: shards in Azure storage, built but not published** (road-to-0.6 phase 39, step 5):
+  `WithAzureBlobShardStorage(storage)` and `WithAzureFilesShardStorage(storage)` take any connection-string resource (Azurite's `AddBlobs`, a
+  provisioned account, or `AddConnectionString`) and set `Cluster:ShardStorage`, the account, the
+  container or share and the prefix on every node, and a `ShardDataPath` of its own on each shard
+  node. The node project still calls `UseAzureBlobShardStorage()` or `UseAzureFilesShardStorage()`.
+  Publishing still refuses (phase 39, decision 5). The sample runs Azurite with
+  `Sample:ShardStorage=AzureBlob`, and a nightly test kills a shard node under load there and finds
+  every acknowledged commit.
 
 ## [0.6.0] — 2026-11-30
 

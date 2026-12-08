@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
-    <Description>Aspire hosting integration for an Aspire AppHost: AddMelangeCluster, AddHub and AddShardNodes wire a MelangeDB hub and its shard nodes (role, node names, the cluster secret, node-link and public addresses, a shared shard data directory, and optionally Postgres) as ordinary project resources. Run mode (local development) only; see docs/ASPIRE.md.</Description>
+    <Description>Aspire hosting integration for an Aspire AppHost: AddMelangeCluster, AddHub and AddShardNodes wire a MelangeDB hub and its shard nodes (role, node names, the cluster secret, node-link and public addresses, a shared shard data directory, and optionally Postgres and shard storage in Azure Blob Storage or Azure Files) as ordinary project resources. Run mode (local development) only; see docs/ASPIRE.md.</Description>
     <PackageTags>$(PackageTags);aspire;hosting</PackageTags>
   </PropertyGroup>
 
