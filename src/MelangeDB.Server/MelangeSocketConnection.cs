@@ -41,6 +41,10 @@ internal sealed class MelangeSocketConnection : IDeltaSink
     private bool _resumeBuffering;
     private ConflatedDelta? _openDelta; // Under the engine's write lock: the queue's tail while it may still merge (phase 37).
     private byte[]? _heldDelta; // Sender-loop only: a delta held back behind a fresh stream's first chunk.
+
+    // Sender-loop only, under CommitLog:AsyncCommit: a delta taken from the lane and held at the
+    // durability gate while the loop awaits its LSN (road-to-0.7 phase 41).
+    private (TransactionUpdateFrame Frame, int Length)? _gatedDelta;
     private long _lastReceivedTicks;
     private uint _nextPingId;
     private volatile bool _pingSolicited; // A ping went out after the last inbound frame; only then may silence convict.
@@ -410,19 +414,24 @@ internal sealed class MelangeSocketConnection : IDeltaSink
             case HelloFrame:
                 throw new MelangeProtocolException("Hello may only be sent once.");
             case CallReducerFrame call:
-                HandleCallReducer(call);
+                // Awaited, so the receive loop reads the next frame only once this call has its
+                // reply: a session's calls run one at a time, in order, on either path.
+                if (_transport.Engine.AsyncCommit)
+                    await HandleCallReducerAsync(call).ConfigureAwait(false);
+                else
+                    HandleCallReducer(call);
                 break;
             case CallProducerFrame call:
                 HandleCallProducer(call);
                 break;
             case SubscribeFrame subscribe:
-                HandleSubscribe(subscribe);
+                await HandleSubscribeAsync(subscribe).ConfigureAwait(false);
                 break;
             case UnsubscribeFrame unsubscribe:
                 HandleUnsubscribe(unsubscribe);
                 break;
             case ResumeFrame resume:
-                HandleResume(resume);
+                await HandleResumeAsync(resume).ConfigureAwait(false);
                 break;
             case ReauthenticateFrame reauthenticate:
                 await HandleReauthenticateAsync(reauthenticate).ConfigureAwait(false);
@@ -556,10 +565,6 @@ internal sealed class MelangeSocketConnection : IDeltaSink
 
     private void HandleCallReducer(CallReducerFrame call)
     {
-        var parentContext = default(ActivityContext);
-        if (call.TraceParent is { } traceparent)
-            ActivityContext.TryParse(traceparent, null, isRemote: true, out parentContext);
-
         ulong lsn;
         try
         {
@@ -568,7 +573,7 @@ internal sealed class MelangeSocketConnection : IDeltaSink
                 Caller,
                 ConnectionId,
                 call.Arguments,
-                parentContext,
+                CallParentContext(call),
                 CallSource.Client(_session?.IsGuest ?? false),
                 // Read off the session rather than the frame: claims are what the IdP said at
                 // authentication, and a client must not be able to assert its own.
@@ -576,31 +581,71 @@ internal sealed class MelangeSocketConnection : IDeltaSink
         }
         catch (Exception exception)
         {
-            var (code, message) = exception switch
-            {
-                ReducerArgumentException => (MelangeErrorCodes.InvalidArguments, exception.Message),
-                RejectedException => (MelangeErrorCodes.Rejected, exception.Message),
-                // Expected, self-clearing conditions (handoff freezes, border-copy routing, a
-                // fenced node): the precise reason goes to the client, and nothing is logged —
-                // a seam walker crossing shards is the product working, not an error per crossing.
-                TransientRejectionException => (MelangeErrorCodes.Transient, exception.Message),
-                CommitOutcomeUnknownException => (MelangeErrorCodes.OutcomeUnknown, exception.Message),
-                RateLimitedException => (MelangeErrorCodes.RateLimited, exception.Message),
-                ReducerDeniedException => (MelangeErrorCodes.Denied, exception.Message),
-                // Only a name that did not resolve is "unknown". An ArgumentException escaping a
-                // reducer's *body* — an ArgumentOutOfRangeException from a row decode, say — is the
-                // reducer failing, and saying it is not registered sends debugging somewhere there
-                // is nothing to find.
-                UnknownReducerException => (MelangeErrorCodes.UnknownReducer, exception.Message),
-                _ => (MelangeErrorCodes.Internal, "The reducer failed; see the server logs."),
-            };
-            if (code == MelangeErrorCodes.Internal)
-                LogMessages.ReducerCallFailed(_logger, call.Reducer, exception);
-            EnqueuePriority(new ReducerResultFrame(call.RequestId, false, 0, code, message) { Channel = MelangeChannels.Calls });
+            ReplyCallFailed(call, exception);
             return;
         }
 
         EnqueuePriority(new ReducerResultFrame(call.RequestId, true, lsn, null, null) { Channel = MelangeChannels.Calls });
+    }
+
+    /// <summary>
+    /// <see cref="HandleCallReducer"/> under <c>CommitLog:AsyncCommit</c> (road-to-0.7 phase 41):
+    /// the same call, reply and error mapping, with the durability wait awaited rather than held.
+    /// </summary>
+    private async Task HandleCallReducerAsync(CallReducerFrame call)
+    {
+        ulong lsn;
+        try
+        {
+            lsn = await _transport.Reducers.CallAsync(
+                call.Reducer,
+                Caller,
+                ConnectionId,
+                call.Arguments,
+                CallParentContext(call),
+                CallSource.Client(_session?.IsGuest ?? false),
+                _session?.CapturedClaims).ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            ReplyCallFailed(call, exception);
+            return;
+        }
+
+        EnqueuePriority(new ReducerResultFrame(call.RequestId, true, lsn, null, null) { Channel = MelangeChannels.Calls });
+    }
+
+    private static ActivityContext CallParentContext(CallReducerFrame call)
+    {
+        var parentContext = default(ActivityContext);
+        if (call.TraceParent is { } traceparent)
+            ActivityContext.TryParse(traceparent, null, isRemote: true, out parentContext);
+        return parentContext;
+    }
+
+    private void ReplyCallFailed(CallReducerFrame call, Exception exception)
+    {
+        var (code, message) = exception switch
+        {
+            ReducerArgumentException => (MelangeErrorCodes.InvalidArguments, exception.Message),
+            RejectedException => (MelangeErrorCodes.Rejected, exception.Message),
+            // Expected, self-clearing conditions (handoff freezes, border-copy routing, a
+            // fenced node): the precise reason goes to the client, and nothing is logged —
+            // a seam walker crossing shards is the product working, not an error per crossing.
+            TransientRejectionException => (MelangeErrorCodes.Transient, exception.Message),
+            CommitOutcomeUnknownException => (MelangeErrorCodes.OutcomeUnknown, exception.Message),
+            RateLimitedException => (MelangeErrorCodes.RateLimited, exception.Message),
+            ReducerDeniedException => (MelangeErrorCodes.Denied, exception.Message),
+            // Only a name that did not resolve is "unknown". An ArgumentException escaping a
+            // reducer's *body* — an ArgumentOutOfRangeException from a row decode, say — is the
+            // reducer failing, and saying it is not registered sends debugging somewhere there
+            // is nothing to find.
+            UnknownReducerException => (MelangeErrorCodes.UnknownReducer, exception.Message),
+            _ => (MelangeErrorCodes.Internal, "The reducer failed; see the server logs."),
+        };
+        if (code == MelangeErrorCodes.Internal)
+            LogMessages.ReducerCallFailed(_logger, call.Reducer, exception);
+        EnqueuePriority(new ReducerResultFrame(call.RequestId, false, 0, code, message) { Channel = MelangeChannels.Calls });
     }
 
     /// <summary>
@@ -678,7 +723,7 @@ internal sealed class MelangeSocketConnection : IDeltaSink
         }
     }
 
-    private void HandleSubscribe(SubscribeFrame subscribe)
+    private async Task HandleSubscribeAsync(SubscribeFrame subscribe)
     {
         try
         {
@@ -716,7 +761,7 @@ internal sealed class MelangeSocketConnection : IDeltaSink
                     $"This connection already holds Subscriptions:MaxPerConnection ({limits.MaxPerConnection}) subscriptions.");
             }
 
-            if (TrySubscribeOffLock(subscribe.SubscriptionId, query, limits))
+            if (await TrySubscribeOffLockAsync(subscribe.SubscriptionId, query, limits).ConfigureAwait(false))
                 return;
 
             using var activity = _transport.Telemetry?.StartInitialSet(query.Table);
@@ -741,7 +786,7 @@ internal sealed class MelangeSocketConnection : IDeltaSink
             // The set's anchor names an LSN the client will judge every subsequent delta against,
             // so it must be durable before the first chunk leaves — the same untellable-LSN rule
             // as the delta gate in TryDequeueNext.
-            _transport.Engine.Log.WaitDurable(initialSet.AnchorLsn);
+            await WaitEgressDurableAsync(initialSet.AnchorLsn).ConfigureAwait(false);
             ServerTelemetry.CompleteInitialSet(activity, initialSet.Rows.Count, initialSet.Bytes);
             _sendSignal.Release();
         }
@@ -773,7 +818,7 @@ internal sealed class MelangeSocketConnection : IDeltaSink
     /// connection's policy context meanwhile. A ceiling breach throws, as on the locked path.
     /// </para>
     /// </summary>
-    private bool TrySubscribeOffLock(uint subscriptionId, SubscriptionQuery query, SubscriptionsOptions limits)
+    private async Task<bool> TrySubscribeOffLockAsync(uint subscriptionId, SubscriptionQuery query, SubscriptionsOptions limits)
     {
         var engine = _transport.Engine;
         var subscriptions = _transport.Subscriptions;
@@ -826,11 +871,25 @@ internal sealed class MelangeSocketConnection : IDeltaSink
         if (registered is null)
             return false;
 
-        // The anchor must be durable before the first chunk leaves; see HandleSubscribe.
-        engine.Log.WaitDurable(registered.AnchorLsn);
+        // The anchor must be durable before the first chunk leaves; see HandleSubscribeAsync.
+        await WaitEgressDurableAsync(registered.AnchorLsn).ConfigureAwait(false);
         ServerTelemetry.CompleteInitialSet(activity, registered.Rows.Count, registered.Bytes);
         _sendSignal.Release();
         return true;
+    }
+
+    /// <summary>
+    /// An egress gate on the receive loop (a subscription's anchor, a resume's head): blocks as it
+    /// always did, or under <c>CommitLog:AsyncCommit</c> awaits without holding the thread
+    /// (road-to-0.7 phase 41).
+    /// </summary>
+    private ValueTask WaitEgressDurableAsync(ulong lsn)
+    {
+        var engine = _transport.Engine;
+        if (engine.AsyncCommit)
+            return engine.Log.WaitDurableAsync(lsn);
+        engine.Log.WaitDurable(lsn);
+        return default;
     }
 
     private void HandleUnsubscribe(UnsubscribeFrame unsubscribe)
@@ -851,7 +910,7 @@ internal sealed class MelangeSocketConnection : IDeltaSink
         EnqueuePriority(new UnsubscribedFrame(unsubscribe.SubscriptionId));
     }
 
-    private void HandleResume(ResumeFrame resume)
+    private async Task HandleResumeAsync(ResumeFrame resume)
     {
         if (_subscriptions.Count > 0)
         {
@@ -937,7 +996,7 @@ internal sealed class MelangeSocketConnection : IDeltaSink
         // — records still waiting on their group fsync would silently fall out of the replay and
         // never reach this client (the buffered frames below only cover LSNs above resumeHead).
         // Waiting here closes the hole; it is bounded by one flush, like every durability gate.
-        engine.Log.WaitDurable(resumeHead);
+        await WaitEgressDurableAsync(resumeHead).ConfigureAwait(false);
 
         // Serve the gap from the log, then release live deltas buffered while replaying. The
         // buffered frames all carry LSNs above resumeHead, so the data channel stays in LSN order.
@@ -1062,9 +1121,19 @@ internal sealed class MelangeSocketConnection : IDeltaSink
             _senderBusy = true;
             try
             {
-                while (TryDequeueNext(out var bytes))
+                while (true)
                 {
-                    await _socket.SendAsync(bytes, WebSocketMessageType.Binary, endOfMessage: true, ct).ConfigureAwait(false);
+                    ulong durableWait;
+                    while (TryDequeueNext(out var bytes, out durableWait))
+                    {
+                        await _socket.SendAsync(bytes, WebSocketMessageType.Binary, endOfMessage: true, ct).ConfigureAwait(false);
+                    }
+
+                    // The delta lane's durability gate, awaited (road-to-0.7 phase 41): the head
+                    // delta is held until its LSN is durable, and the loop holds no thread meanwhile.
+                    if (durableWait == 0)
+                        break;
+                    await _transport.Engine.Log.WaitDurableAsync(durableWait, ct).ConfigureAwait(false);
                 }
             }
             finally
@@ -1087,26 +1156,52 @@ internal sealed class MelangeSocketConnection : IDeltaSink
     /// registered, and registration lists the bulk stream under the same engine-lock hold, so a
     /// successfully dequeued delta is proof the stream is already visible here.
     /// </summary>
-    private bool TryDequeueNext(out byte[] bytes)
+    private bool TryDequeueNext(out byte[] bytes, out ulong durableWait)
     {
+        durableWait = 0;
         if (_priority.TryDequeue(out bytes!))
             return true;
         var delta = _heldDelta;
-        if (delta is null && !_delta.IsEmpty && !DeltaLaneHold.IsHeld(this) && _delta.TryDequeue(out var queued))
+        (TransactionUpdateFrame Frame, int Length)? taken = null;
+        if (delta is null && _gatedDelta is { } gated)
+        {
+            // Taken on an earlier pass and held at the gate below; whatever was dequeued behind
+            // it waits behind it, so the lane stays in LSN order.
+            taken = gated;
+            _gatedDelta = null;
+        }
+        else if (delta is null && !_delta.IsEmpty && !DeltaLaneHold.IsHeld(this) && _delta.TryDequeue(out var queued))
         {
             // An entry that could still merge is closed now (road-to-0.6 phase 37): its frame and
             // length are final from here, so the LSN the durability gate waits on is the one sent.
-            var (frame, length) = queued.Conflated is { } open ? open.Take() : (queued.Frame, queued.Length);
+            taken = queued.Conflated is { } open ? open.Take() : (queued.Frame, queued.Length);
+        }
 
+        if (taken is var (frame, length))
+        {
             // The durability gate (road-to-0.2 phase 17): fan-out enqueued this frame under the
             // write lock, possibly before its record's group fsync completed, and a client must
             // never apply an LSN a crash could untell — recovery truncates the torn tail without
             // minting an epoch, re-mints the same LSNs for different records, and a cursor acked
             // on the untold record would then silently diverge. The wait is bounded by one flush:
             // the record's own committer is parked on the same fsync. Synthetic re-scope frames
-            // carry LSN 0 and gate on nothing.
+            // carry LSN 0 and gate on nothing. Under CommitLog:AsyncCommit the frame is held here
+            // and the send loop awaits its durability instead of this thread blocking on it.
             if (frame.Lsn > 0)
-                _transport.Engine.Log.WaitDurable(frame.Lsn);
+            {
+                var log = _transport.Engine.Log;
+                if (!_transport.Engine.AsyncCommit)
+                {
+                    log.WaitDurable(frame.Lsn);
+                }
+                else if (frame.Lsn > log.DurableLsn)
+                {
+                    _gatedDelta = (frame, length);
+                    durableWait = frame.Lsn;
+                    bytes = null!;
+                    return false;
+                }
+            }
 
             // The encode the engine thread did not do. Off the lock, on the connection that
             // actually wants these bytes.

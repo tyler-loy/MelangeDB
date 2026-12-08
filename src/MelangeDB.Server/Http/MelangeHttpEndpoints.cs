@@ -40,13 +40,15 @@ internal static class MelangeHttpEndpoints
 
         try
         {
-            var lsn = transport.Reducers.Call(
-                reducer,
-                session.Identity,
-                ConnectionId.None,
-                ReducerArguments.Encode(arguments),
-                source: CallSource.Client(session.IsGuest),
-                claims: session.CapturedClaims);
+            var encoded = ReducerArguments.Encode(arguments);
+            var source = CallSource.Client(session.IsGuest);
+
+            // Under CommitLog:AsyncCommit the durability wait is awaited, not held (road-to-0.7 phase 41).
+            var lsn = transport.Engine.AsyncCommit
+                ? await transport.Reducers.CallAsync(
+                    reducer, session.Identity, ConnectionId.None, encoded, source: source, claims: session.CapturedClaims).ConfigureAwait(false)
+                : transport.Reducers.Call(
+                    reducer, session.Identity, ConnectionId.None, encoded, source: source, claims: session.CapturedClaims);
             await WriteJsonAsync(context, StatusCodes.Status200OK, writer =>
             {
                 writer.WriteBoolean("ok", true);

@@ -50,7 +50,7 @@ public sealed partial class MelangeEngine : IDisposable
     private TableAccessGuard? _tableGuard;
     private readonly IDisposable? _storeLifetime;
     // Null when the configured hot store does not offer pinned reads. Snapshot-isolated reducers
-    // then run serialized instead — see InvokeCore's fallback, which says so once and loudly.
+    // then run serialized instead — see ReadViewOrFallback, which says so once and loudly.
     private IReadViewSource? _readViewSource;
     private int _snapshotUnavailableReported;
     private long _commitsSinceSnapshot;
@@ -841,28 +841,11 @@ public sealed partial class MelangeEngine : IDisposable
         IReadOnlyList<object?>? arguments = null,
         ConnectionId connectionId = default)
     {
-        ArgumentException.ThrowIfNullOrEmpty(reducerName);
-        ArgumentNullException.ThrowIfNull(body);
-        if (InReducer(reducerName))
-        {
-            throw new InvalidOperationException(
-                "Nested reducer calls are forbidden: a reducer must not invoke another reducer. " +
-                "Extract shared logic into a plain method both reducers call.");
-        }
-
-        ThrowIfInProducer(reducerName);
-
+        ThrowIfCannotInvoke(reducerName, body);
         try
         {
-            _inReducer.Value = true;
-            try
-            {
-                return InvokeCore(reducerName, caller, body, arguments, ArgsCodec.Encode(arguments), connectionId);
-            }
-            finally
-            {
-                _inReducer.Value = false;
-            }
+            return WaitAndComplete(CommitReducer(
+                reducerName, caller, body, arguments, ArgsCodec.Encode(arguments), connectionId, default, Isolation.Serialized, claims: null));
         }
         finally
         {
@@ -871,6 +854,36 @@ public sealed partial class MelangeEngine : IDisposable
             // container versions alive for the life of the process.
             CompleteDeferredSnapshot();
         }
+    }
+
+    /// <summary>
+    /// <see cref="Invoke(string, Identity, Action{ReducerContext}, IReadOnlyList{object?}?, ConnectionId)"/>
+    /// without holding a thread while the commit becomes durable (road-to-0.7 phase 41): the body,
+    /// the guards and the append run synchronously on the calling thread, exactly as there, and the
+    /// durability wait is awaited. Completes when, and only when, the synchronous overload would
+    /// return, with the same result or exception.
+    /// </summary>
+    public ValueTask<ulong> InvokeAsync(
+        string reducerName,
+        Identity caller,
+        Action<ReducerContext> body,
+        IReadOnlyList<object?>? arguments = null,
+        ConnectionId connectionId = default)
+    {
+        ThrowIfCannotInvoke(reducerName, body);
+        ReducerCommit commit;
+        try
+        {
+            commit = CommitReducer(
+                reducerName, caller, body, arguments, ArgsCodec.Encode(arguments), connectionId, default, Isolation.Serialized, claims: null);
+        }
+        catch
+        {
+            CompleteDeferredSnapshotAfterAwait();
+            throw;
+        }
+
+        return WaitAndCompleteAsync(commit);
     }
 
     /// <summary>
@@ -895,6 +908,55 @@ public sealed partial class MelangeEngine : IDisposable
         Isolation isolation = Isolation.Serialized,
         CallerClaims? claims = null)
     {
+        ThrowIfCannotInvoke(reducerName, body);
+        try
+        {
+            return WaitAndComplete(CommitReducer(
+                reducerName, caller, body, arguments: null, encodedArguments, connectionId, parentContext, isolation, claims));
+        }
+        finally
+        {
+            CompleteDeferredSnapshot();
+        }
+    }
+
+    /// <summary>
+    /// <see cref="Invoke(string, Identity, ReadOnlyMemory{byte}, Action{ReducerContext}, ConnectionId, ActivityContext, Isolation, CallerClaims?)"/>
+    /// without holding a thread while the commit becomes durable; see the other
+    /// <see cref="InvokeAsync(string, Identity, Action{ReducerContext}, IReadOnlyList{object?}?, ConnectionId)"/>.
+    /// </summary>
+    public ValueTask<ulong> InvokeAsync(
+        string reducerName,
+        Identity caller,
+        ReadOnlyMemory<byte> encodedArguments,
+        Action<ReducerContext> body,
+        ConnectionId connectionId = default,
+        ActivityContext parentContext = default,
+        Isolation isolation = Isolation.Serialized,
+        CallerClaims? claims = null)
+    {
+        ThrowIfCannotInvoke(reducerName, body);
+        ReducerCommit commit;
+        try
+        {
+            commit = CommitReducer(
+                reducerName, caller, body, arguments: null, encodedArguments, connectionId, parentContext, isolation, claims);
+        }
+        catch
+        {
+            CompleteDeferredSnapshotAfterAwait();
+            throw;
+        }
+
+        return WaitAndCompleteAsync(commit);
+    }
+
+    /// <summary>Whether callers take the asynchronous commit path; see <see cref="CommitLogOptions.AsyncCommit"/>.</summary>
+    internal bool AsyncCommit => _options.CommitLog.AsyncCommit;
+
+    /// <summary>The checks every reducer entry point makes before anything is staged.</summary>
+    private void ThrowIfCannotInvoke(string reducerName, Action<ReducerContext> body)
+    {
         ArgumentException.ThrowIfNullOrEmpty(reducerName);
         ArgumentNullException.ThrowIfNull(body);
         if (InReducer(reducerName))
@@ -905,44 +967,164 @@ public sealed partial class MelangeEngine : IDisposable
         }
 
         ThrowIfInProducer(reducerName);
+    }
 
-        if (isolation == Isolation.Snapshot && ReadViewOrFallback() is { } source)
-        {
-            try
-            {
-                _inReducer.Value = true;
-                try
-                {
-                    return InvokeSnapshot(reducerName, caller, body, encodedArguments, connectionId, parentContext, source, claims);
-                }
-                finally
-                {
-                    _inReducer.Value = false;
-                }
-            }
-            finally
-            {
-                CompleteDeferredSnapshot();
-            }
-        }
-
+    /// <summary>
+    /// The locked portion of a reducer call, shared by <see cref="Invoke(string, Identity, ReadOnlyMemory{byte}, Action{ReducerContext}, ConnectionId, ActivityContext, Isolation, CallerClaims?)"/>
+    /// and <see cref="InvokeAsync(string, Identity, ReadOnlyMemory{byte}, Action{ReducerContext}, ConnectionId, ActivityContext, Isolation, CallerClaims?)"/>:
+    /// the body, the guards, the append and the fan-out, ending with the record buffered and not yet
+    /// durable. The nested-call flag is a <see cref="ThreadLocal{T}"/>, so it is cleared here, on the
+    /// thread that set it and before anything awaits: it guards the body, and the body is over.
+    /// </summary>
+    private ReducerCommit CommitReducer(
+        string reducerName,
+        Identity caller,
+        Action<ReducerContext> body,
+        IReadOnlyList<object?>? arguments,
+        ReadOnlyMemory<byte> encodedArguments,
+        ConnectionId connectionId,
+        ActivityContext parentContext,
+        Isolation isolation,
+        CallerClaims? claims)
+    {
+        var source = isolation == Isolation.Snapshot ? ReadViewOrFallback() : null;
+        _inReducer.Value = true;
         try
         {
-            _inReducer.Value = true;
-            try
-            {
-                return InvokeCore(reducerName, caller, body, arguments: null, encodedArguments, connectionId, parentContext, claims);
-            }
-            finally
-            {
-                _inReducer.Value = false;
-            }
+            return source is not null
+                ? CommitSnapshot(reducerName, caller, body, encodedArguments, connectionId, parentContext, source, claims)
+                : CommitSerialized(reducerName, caller, body, arguments, encodedArguments, connectionId, parentContext, claims);
         }
         finally
         {
-            CompleteDeferredSnapshot();
+            _inReducer.Value = false;
         }
     }
+
+    /// <summary>The synchronous tail: block until durable, then <see cref="CompleteReducer"/>.</summary>
+    private ulong WaitAndComplete(in ReducerCommit commit)
+    {
+        double? durabilityWaitMs = null;
+        if (commit.Lsn != 0)
+        {
+            try
+            {
+                durabilityWaitMs = _log.WaitDurable(commit.Lsn);
+            }
+            catch (Exception exception)
+            {
+                FailDurabilityWait(commit, exception);
+                throw;
+            }
+        }
+
+        return CompleteReducer(commit, durabilityWaitMs);
+    }
+
+    /// <summary>The asynchronous tail: await durability, then <see cref="CompleteReducer"/>, with nothing else different.</summary>
+    private async ValueTask<ulong> WaitAndCompleteAsync(ReducerCommit commit)
+    {
+        try
+        {
+            double? durabilityWaitMs = null;
+            if (commit.Lsn != 0)
+            {
+                try
+                {
+                    durabilityWaitMs = await _log.WaitDurableTimedAsync(commit.Lsn).ConfigureAwait(false);
+                }
+                catch (Exception exception)
+                {
+                    FailDurabilityWait(commit, exception);
+                    throw;
+                }
+            }
+
+            return CompleteReducer(commit, durabilityWaitMs);
+        }
+        finally
+        {
+            CompleteDeferredSnapshotAfterAwait();
+        }
+    }
+
+    /// <summary>
+    /// A durability wait that failed: the snapshot path reports it as its abort (the batch fsync
+    /// covering the record failed), the serialized path reports nothing beyond the exception, as
+    /// before the split. Either way the reducer's span ends here.
+    /// </summary>
+    private void FailDurabilityWait(in ReducerCommit commit, Exception exception)
+    {
+        try
+        {
+            if (commit.Isolation == Isolation.Snapshot)
+                ReportAbort(commit.Activity, commit.ReducerName, exception, Elapsed(commit.Started), commit.BodyMs, Elapsed(commit.LockedStarted));
+        }
+        finally
+        {
+            commit.Activity?.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// After a reducer's record is durable: the acknowledgement check, the transaction's telemetry
+    /// and the slow-reducer warning, then the end of its span. The same for both entry points.
+    /// </summary>
+    private ulong CompleteReducer(in ReducerCommit commit, double? durabilityWaitMs)
+    {
+        var activity = commit.Activity;
+        try
+        {
+            if (commit.Lsn != 0)
+                ConfirmReducerAcknowledgement(activity, commit.ReducerName, commit.Started, commit.RowCount);
+
+            activity?.SetTag("melange.outcome", "commit");
+            activity?.SetTag("melange.writeset.rows", commit.RowCount);
+            var elapsed = Elapsed(commit.Started);
+            _telemetry?.RecordTransaction(commit.ReducerName, "commit", elapsed, commit.RowCount);
+            if (commit.Isolation == Isolation.Serialized)
+            {
+                // The measure travels with the comparison that fired, rather than being inferred
+                // inside the warning: the two paths deliberately fire on different numbers, and a
+                // message that named the wrong one is exactly what issue #150 reported. Serialized
+                // fires on the total, because the body ran under the lock and the durability wait
+                // after it is latency this caller paid.
+                if (elapsed > _options.Telemetry.SlowReducerMs)
+                    WarnSlowReducer(activity, commit.ReducerName, "total", elapsed, commit.BodyMs, commit.CommitMs, durabilityWaitMs, commit.PostCommitMs, commit.RowCount, commit.LockedMs, Isolation.Serialized);
+            }
+            else if (commit.LockedMs > _options.Telemetry.SlowReducerMs)
+            {
+                // Snapshot fires on the locked portion alone: its body ran outside the lock, and a
+                // long body is what this isolation level exists to allow. Firing on the total would
+                // warn about every reducer that chose it.
+                WarnSlowReducer(activity, commit.ReducerName, "write-lock hold", elapsed, commit.BodyMs, commit.CommitMs, durabilityWaitMs, commit.PostCommitMs, commit.RowCount, commit.LockedMs, Isolation.Snapshot);
+            }
+
+            return commit.Lsn;
+        }
+        finally
+        {
+            activity?.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// What a reducer's locked portion hands to its completion. <see cref="Activity"/> is the
+    /// reducer's span, open until <see cref="CompleteReducer"/> or <see cref="FailDurabilityWait"/>
+    /// ends it. <see cref="Lsn"/> is zero when nothing was appended.
+    /// </summary>
+    private readonly record struct ReducerCommit(
+        Activity? Activity,
+        string ReducerName,
+        Isolation Isolation,
+        long Started,
+        long LockedStarted,
+        ulong Lsn,
+        int RowCount,
+        double BodyMs,
+        double CommitMs,
+        double PostCommitMs,
+        double LockedMs);
 
     /// <summary>
     /// The pinned-read capability, or null when the configured store has none — in which case a
@@ -1025,6 +1207,61 @@ public sealed partial class MelangeEngine : IDisposable
         bool reconcile = false,
         bool alwaysAppend = false)
     {
+        if (CommitInternal(reducerName, caller, ops, arguments, reconcile, alwaysAppend) is not { } record)
+            return null;
+
+        // The commit point, outside the lock — the group-commit split; see CommitSerialized.
+        _log.WaitDurable(record.Lsn);
+        CompleteDeferredSnapshot();
+        ConfirmAcknowledgement(reducerName, CommitOrigin.Internal);
+        return record;
+    }
+
+    /// <summary>
+    /// <see cref="ApplyInternal"/> without holding a thread while the record becomes durable
+    /// (road-to-0.7 phase 41): the same locked portion, then the durability wait awaited, then the
+    /// same acknowledgement check.
+    /// </summary>
+    internal async ValueTask<CommitRecord?> ApplyInternalAsync(
+        string reducerName,
+        Identity caller,
+        IReadOnlyList<RowOp> ops,
+        ReadOnlyMemory<byte> arguments = default,
+        bool reconcile = false,
+        bool alwaysAppend = false)
+    {
+        if (CommitInternal(reducerName, caller, ops, arguments, reconcile, alwaysAppend) is not { } record)
+            return null;
+
+        try
+        {
+            await _log.WaitDurableAsync(record.Lsn).ConfigureAwait(false);
+        }
+        finally
+        {
+            CompleteDeferredSnapshotAfterAwait();
+        }
+
+        ConfirmAcknowledgement(reducerName, CommitOrigin.Internal);
+        return record;
+    }
+
+    /// <summary>
+    /// <see cref="ShipThrough"/> without holding a thread: completes when the storage has accepted
+    /// <paramref name="lsn"/>. See <see cref="FileCommitLog.ShipThroughAsync"/>.
+    /// </summary>
+    internal ValueTask ShipThroughAsync(ulong lsn, CancellationToken cancellationToken = default) =>
+        _log.ShipThroughAsync(lsn, cancellationToken);
+
+    /// <summary>The locked portion of <see cref="ApplyInternal"/>; null when nothing was appended.</summary>
+    private CommitRecord? CommitInternal(
+        string reducerName,
+        Identity caller,
+        IReadOnlyList<RowOp> ops,
+        ReadOnlyMemory<byte> arguments,
+        bool reconcile,
+        bool alwaysAppend)
+    {
         ArgumentException.ThrowIfNullOrEmpty(reducerName);
         ArgumentNullException.ThrowIfNull(ops);
         if (InReducer(reducerName))
@@ -1058,10 +1295,6 @@ public sealed partial class MelangeEngine : IDisposable
             }
         }
 
-        // The commit point, outside the lock — the group-commit split; see InvokeCore.
-        _log.WaitDurable(record.Lsn);
-        CompleteDeferredSnapshot();
-        ConfirmAcknowledgement(reducerName, CommitOrigin.Internal);
         return record;
     }
 
@@ -1280,7 +1513,7 @@ public sealed partial class MelangeEngine : IDisposable
             bulkRecord = record;
         }
 
-        // The commit point, outside the lock — the group-commit split; see InvokeCore.
+        // The commit point, outside the lock — the group-commit split; see CommitSerialized.
         _log.WaitDurable(bulkRecord.Lsn);
         CompleteDeferredSnapshot();
         ConfirmAcknowledgement(BulkReducerName, CommitOrigin.Bulk);
@@ -1878,6 +2111,30 @@ public sealed partial class MelangeEngine : IDisposable
     }
 
     /// <summary>
+    /// <see cref="CompleteDeferredSnapshot"/> for the asynchronous path (road-to-0.7 phase 41). On a
+    /// local log it runs inline, as on the synchronous path. On a shipped log writing the snapshot
+    /// means uploading it, so it runs on a thread of its own and the caller's reply never waits for
+    /// an upload: the capture is a pin, and a snapshot is only an optimisation of replay.
+    /// </summary>
+    private void CompleteDeferredSnapshotAfterAwait()
+    {
+        if (Volatile.Read(ref _deferredSnapshot) is null)
+            return;
+        if (!_log.IsShipped)
+        {
+            CompleteDeferredSnapshot();
+            return;
+        }
+
+        _ = Task.Factory.StartNew(
+            static engine => ((MelangeEngine)engine!).CompleteDeferredSnapshot(),
+            this,
+            CancellationToken.None,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default);
+    }
+
+    /// <summary>
     /// Hands an appended record to the inline appliers, the hot store first among them. One that
     /// throws has left its projection part-applied, at a record the log already holds: a store that
     /// cannot take a write (its disk failed or filled) cannot be trusted with the next. So the engine
@@ -1920,17 +2177,44 @@ public sealed partial class MelangeEngine : IDisposable
         }
     }
 
-    private ulong InvokeCore(
+    /// <summary>
+    /// The locked portion of a serialized reducer call: the body, the guards, the buffered append and
+    /// the fan-out, all under the write lock. Returns with the record appended and not yet durable;
+    /// the caller's tail waits for durability (the group-commit split: the next transaction's body
+    /// runs while this one waits, which is what forms fsync batches) and then completes. An abort
+    /// throws from here, its span ended.
+    /// </summary>
+    private ReducerCommit CommitSerialized(
         string reducerName,
         Identity caller,
         Action<ReducerContext> body,
         IReadOnlyList<object?>? arguments,
         ReadOnlyMemory<byte> encodedArguments,
         ConnectionId connectionId,
-        ActivityContext parentContext = default,
-        CallerClaims? claims = null)
+        ActivityContext parentContext,
+        CallerClaims? claims)
     {
-        using var activity = _telemetry?.StartReducer(reducerName, caller, arguments, encodedArguments, parentContext);
+        var activity = _telemetry?.StartReducer(reducerName, caller, arguments, encodedArguments, parentContext);
+        try
+        {
+            return CommitSerialized(activity, reducerName, caller, body, encodedArguments, connectionId, claims);
+        }
+        catch
+        {
+            activity?.Dispose();
+            throw;
+        }
+    }
+
+    private ReducerCommit CommitSerialized(
+        Activity? activity,
+        string reducerName,
+        Identity caller,
+        Action<ReducerContext> body,
+        ReadOnlyMemory<byte> encodedArguments,
+        ConnectionId connectionId,
+        CallerClaims? claims)
+    {
         activity?.SetTag("melange.isolation", "serialized");
         ulong committedLsn = 0;
         var commitMs = 0d;
@@ -2013,32 +2297,14 @@ public sealed partial class MelangeEngine : IDisposable
             lockedMs = Elapsed(started);
         }
 
-        // The commit point, outside the lock: the record is buffered, and this is where it becomes
-        // durable — the next transaction's body runs while this one waits, which is what forms
-        // fsync batches. Everything ordering-sensitive (observers before the store applied, the
-        // store applied before the lock released) already happened; only the caller's return gates
-        // on durability. A durability failure throws here: the transaction is reported failed even
-        // though the in-memory projection applied it, and the poisoned log stops every later
-        // commit until a restart reconverges state from the durable prefix.
-        double? durabilityWaitMs = null;
-        if (committedLsn != 0)
-        {
-            durabilityWaitMs = _log.WaitDurable(committedLsn);
-            ConfirmReducerAcknowledgement(activity, reducerName, started, rowCount);
-        }
-
-        activity?.SetTag("melange.outcome", "commit");
-        activity?.SetTag("melange.writeset.rows", rowCount);
-        var elapsed = Elapsed(started);
-        _telemetry?.RecordTransaction(reducerName, "commit", elapsed, rowCount);
-        // The measure travels with the comparison that fired, rather than being inferred inside the
-        // warning: the two paths deliberately fire on different numbers, and a message that named
-        // the wrong one is exactly what issue #150 reported. Serialized fires on the total, because
-        // the body ran under the lock and the durability wait after it is latency this caller paid.
-        if (elapsed > _options.Telemetry.SlowReducerMs)
-            WarnSlowReducer(activity, reducerName, "total", elapsed, committedBodyMs, commitMs, durabilityWaitMs, postCommitMs, rowCount, lockedMs, Isolation.Serialized);
-
-        return committedLsn;
+        // The commit point is the caller's tail, outside the lock: the record is buffered, and the
+        // tail is where it becomes durable. Everything ordering-sensitive (observers before the
+        // store applied, the store applied before the lock released) already happened; only the
+        // caller's return gates on durability. A durability failure throws there: the transaction
+        // is reported failed even though the in-memory projection applied it, and the poisoned log
+        // stops every later commit until a restart reconverges state from the durable prefix.
+        return new ReducerCommit(
+            activity, reducerName, Isolation.Serialized, started, started, committedLsn, rowCount, committedBodyMs, commitMs, postCommitMs, lockedMs);
     }
 
     /// <summary>
@@ -2056,7 +2322,7 @@ public sealed partial class MelangeEngine : IDisposable
     /// <see cref="Isolation"/> is the feature's first documentation and not its last.
     /// </para>
     /// </summary>
-    private ulong InvokeSnapshot(
+    private ReducerCommit CommitSnapshot(
         string reducerName,
         Identity caller,
         Action<ReducerContext> body,
@@ -2064,9 +2330,30 @@ public sealed partial class MelangeEngine : IDisposable
         ConnectionId connectionId,
         ActivityContext parentContext,
         IReadViewSource source,
-        CallerClaims? claims = null)
+        CallerClaims? claims)
     {
-        using var activity = _telemetry?.StartReducer(reducerName, caller, arguments: null, encodedArguments, parentContext);
+        var activity = _telemetry?.StartReducer(reducerName, caller, arguments: null, encodedArguments, parentContext);
+        try
+        {
+            return CommitSnapshot(activity, reducerName, caller, body, encodedArguments, connectionId, source, claims);
+        }
+        catch
+        {
+            activity?.Dispose();
+            throw;
+        }
+    }
+
+    private ReducerCommit CommitSnapshot(
+        Activity? activity,
+        string reducerName,
+        Identity caller,
+        Action<ReducerContext> body,
+        ReadOnlyMemory<byte> encodedArguments,
+        ConnectionId connectionId,
+        IReadViewSource source,
+        CallerClaims? claims)
+    {
         activity?.SetTag("melange.isolation", "snapshot");
         var started = Stopwatch.GetTimestamp();
 
@@ -2116,7 +2403,6 @@ public sealed partial class MelangeEngine : IDisposable
 
         ulong committedLsn = 0;
         var commitMs = 0d;
-        double? fsyncMs = null;
         var postCommitMs = 0d;
         var lockedStarted = Stopwatch.GetTimestamp();
         double lockedMs;
@@ -2155,35 +2441,22 @@ public sealed partial class MelangeEngine : IDisposable
 
                 lockedMs = Elapsed(lockedStarted);
             }
-
-            // The commit point, outside the lock — the group-commit split; see InvokeCore, which
-            // explains why only the caller's return (never the fan-out ordering) gates on it.
-            if (committedLsn != 0)
-                fsyncMs = _log.WaitDurable(committedLsn);
         }
         catch (Exception exception)
         {
-            // A guard rejected, the append failed, or the batch fsync covering this record failed.
-            // The body's work is discarded; the ids it reserved are not returned to the sequence,
-            // which is what "unique, not dense" buys.
+            // A guard rejected or the append failed (a failed batch fsync covering this record is
+            // the tail's, in FailDurabilityWait, reported the same way). The body's work is
+            // discarded; the ids it reserved are not returned to the sequence, which is what
+            // "unique, not dense" buys.
             ReportAbort(activity, reducerName, exception, Elapsed(started), bodyMs.GetValueOrDefault(), Elapsed(lockedStarted));
             throw;
         }
 
-        if (committedLsn != 0)
-            ConfirmReducerAcknowledgement(activity, reducerName, started, ops.Count);
-
-        activity?.SetTag("melange.outcome", "commit");
-        activity?.SetTag("melange.writeset.rows", ops.Count);
-        var elapsed = Elapsed(started);
-        _telemetry?.RecordTransaction(reducerName, "commit", elapsed, ops.Count);
-        // Snapshot fires on the locked portion alone: its body ran outside the lock, and a long body
-        // is what this isolation level exists to allow. Firing on the total would warn about every
-        // reducer that chose it.
-        if (lockedMs > _options.Telemetry.SlowReducerMs)
-            WarnSlowReducer(activity, reducerName, "write-lock hold", elapsed, bodyMs.GetValueOrDefault(), commitMs, fsyncMs, postCommitMs, ops.Count, lockedMs, Isolation.Snapshot);
-
-        return committedLsn;
+        // The commit point is the caller's tail, outside the lock — the group-commit split; see
+        // CommitSerialized, which explains why only the caller's return (never the fan-out
+        // ordering) gates on it.
+        return new ReducerCommit(
+            activity, reducerName, Isolation.Snapshot, started, lockedStarted, committedLsn, ops.Count, bodyMs.GetValueOrDefault(), commitMs, postCommitMs, lockedMs);
     }
 
     /// <summary>
