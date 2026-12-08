@@ -1,0 +1,376 @@
+# Phase 41: an asynchronous commit path
+
+**Status:** planned 2026-12-08, not started. Every decision below is open, with a leaning. Nothing
+here is built. **The phase has a cost gate** ([below](#the-cost-gate)): the async path is built
+behind a switch, its cost is measured against today's path, and the owner decides from the numbers
+whether to keep it or drop it before any caller depends on it.
+
+This phase makes a reducer call give its thread back while its commit is in flight to the storage,
+so that shard storage on Azure Blob (phase 39) and Azure Files (phase 40) can run on the default
+.NET thread pool. It is what the frozen phase 40 stack (draft PRs #359 to #363) waits for.
+
+## Why
+
+Phase 39's driver did not ship in 0.6.0 because, under the game load, the commit wait starves the
+thread pool ([measured](../road-to-0.6/plan-phase-39.md#measured-2026-11-30-thread-pool-starvation-and-not-shipped-in-060)):
+
+| Run (16 shards, about 3,000 calls/s, `--fsync commit`, 4-vCPU VM, real account) | Result |
+| --- | --- |
+| Default thread pool | **Failed**: 70 storage writes/s, p99 2 s, max 50 s, requests given up |
+| Default pool, 64 shards | Never served a call |
+| `DOTNET_ThreadPool_ForceMinWorkerThreads=256` | **Passed**: 465 writes/s, p99 19 ms |
+
+Phase 40's PR #363 moved the drivers' background work (uploads, segment preparation, seals, replica
+refreshes, fan-outs) onto threads each storage owns. That lowered the pool a node needs, but the
+default pool still fails in the reproduction (`tools/MelangeDB.StorageThreads`, on that branch):
+
+| Build | Pool | Calls/s | Gave up |
+| --- | --- | --- | --- |
+| Before #363 | default (4) | 7 | 4 |
+| After #363 | default (4) | 4 to 938 | 3 to 17 |
+| After #363 | min 64 | 1,702 | 0 |
+| Before #363, callers on threads of their own | default (4) | 2,998 | 0 |
+
+The last row is the point: **when the callers do not wait on pool threads, the default pool is
+enough, even before #363.** What is left is the commit path itself. About 3,000 calls/s × 35 ms
+per commit ≈ 100 pool threads held at once, and the SDK makes its new connections on that same
+pool, so the requests the held threads wait for queue behind them.
+
+Raising the pool's minimum works and is the documented stopgap, but it is a number every operator
+has to size from the call rate and the storage's latency, and getting it wrong looks like a hang.
+
+## Where a commit holds a thread today (read from the code, 2026-12-08)
+
+### The call
+
+1. A client's `CallReducerFrame` arrives in `MelangeSocketConnection`'s receive loop (on the shard
+   node, one per player session, through the mux link or a per-session socket). The loop is
+   `async`, so it runs on a pool thread.
+2. `HandleFrameAsync` calls `HandleCallReducer` **synchronously**, which calls
+   `MelangeReducerHost.Call`, which calls `MelangeEngine.Invoke`.
+3. `InvokeCore` (or `InvokeSnapshot`) runs the body under the engine's write lock, appends the
+   record (`FileCommitLog.Append`, buffered), runs observers and appliers, and releases the lock.
+   This part is short and CPU-bound. It cannot await: it is inside a `lock`, and the reducer body
+   is a synchronous `Action<ReducerContext>`.
+4. **Outside the lock, `_log.WaitDurable(lsn)` blocks.** This is the wait that matters.
+5. Then `ConfirmAcknowledgement` (the lease check that can turn a durable commit into
+   `CommitOutcomeUnknownException`), telemetry, and `CompleteDeferredSnapshot`, which on a shipped
+   log publishes a snapshot to the storage, also on this thread.
+6. The reply is enqueued and the receive loop reads the next frame. Calls on one session run one at
+   a time, in order.
+
+The same call reaches the engine from three other places, each on a pool thread:
+`MelangeHttpEndpoints` (an HTTP handler that calls `Reducers.Call` synchronously), the node link's
+`shard-execute` (dispatched with `Task.Run` by `NodeLink.ReadLoop`), and the MCP tool.
+
+### The durable wait
+
+`FileCommitLog.WaitForWatermark` is a group commit with an elected flusher:
+
+- the first waiter to find no flush in flight becomes the flusher and runs `FlushBatch` on its own
+  thread; everyone else parks in `Monitor.Wait(_flushGate)`;
+- on a shipped log, `FlushBatch` is `ShipBatch`: `IShardLogShipper.Pace()` (sleeps to keep appends
+  `MinAppendIntervalMs` apart), then `Ship(...)`, a blocking network request;
+- under `FsyncPolicy.Interval`, `FlushTimerTick` ships from a `System.Threading.Timer`, on the pool.
+
+So **every log write runs on a pool thread, and every commit waiting for it holds another.** Phase
+40 tried moving `Ship` onto the storage's threads with the waiters still blocking: it still collapsed
+(6 calls/s), because the waiters were the problem.
+
+### Other synchronous waits on the durable watermark
+
+| Where | Thread it blocks | Matters on Azure? |
+| --- | --- | --- |
+| `MelangeSocketConnection.TryDequeueNext`: the delta lane's durability gate | the connection's send loop (pool) | Yes: every subscriber with a delta past the watermark |
+| `MelangeSocketConnection` subscribe and resume (`WaitDurable` on the anchor and resume head) | receive loop (pool) | Yes, at each subscribe |
+| `MelangeEngine.ApplyInternal`: handoff steps, imports, border copies, bulk groups | handoff threads (phase 36) or `Task.Run` | Yes: phase 36's 2 to 8 handoff threads each wait one ship per step |
+| `MelangeEngine.ShipThrough`: handoff markers, border resets, drain | the step's thread | Yes |
+| `MelangeProducerHost`: `await Task.Run(() => log.WaitDurable(lsn))` | a pool thread, hidden behind an `await` | Yes, for producers reading their own write |
+| `MelangeScheduler.Fire` → `CallScheduled` | the scheduler's drain | One thread per shard, so bounded |
+| `HubRuntime` (event resets, the hub's log) | hub | No: the hub's log is local |
+| Shape migration marker, init reducers | startup | No |
+
+## Design
+
+The shape is the one phase 40 named second: **the engine appends under its lock as now, and the
+caller awaits the durable watermark; shipping runs on a thread the log owns.** Nothing that waits
+for the storage holds a pool thread, and nothing the storage does needs a pool thread except the
+short continuations of async I/O and of the waiters it completes.
+
+### 1. The log: an awaitable watermark
+
+- **`ValueTask WaitDurableAsync(ulong lsn, CancellationToken)`** on `ICommitLog`, with a default
+  that returns a completed task (a log with no deferred durability), as `WaitDurable` has today.
+- **Waiters, not parked threads.** `FileCommitLog` keeps a queue of `(lsn, TaskCompletionSource)`,
+  ordered by LSN. Whoever advances `_durableLsn` completes every waiter at or below it, and a
+  poisoning completes every waiter with the failure, the same exception `ThrowIfUnwritable` throws
+  today. Completion uses `RunContinuationsAsynchronously`, so a reply's send never runs on the thread
+  that flushed.
+- **A fast path with no allocation.** If `_durableLsn >= lsn` already (common under `Interval`, and
+  for every waiter that a batch already covered), the call returns a completed `ValueTask`.
+- **The sync `WaitDurable` stays**, implemented as today, for the callers this phase leaves
+  synchronous (startup, the hub, tests). It and the async waiters share the one watermark and the one
+  election, so the two can be mixed on one log.
+
+### 2. Who flushes
+
+- **A local log keeps the elected flusher.** An async waiter that finds no flush in flight fsyncs
+  inline, as a sync waiter does today, then returns. A lone caller pays exactly today's latency, with
+  no thread hop. A waiter that finds a flush in flight registers and returns an incomplete task
+  instead of `Monitor.Wait`. So the local path also stops parking threads, which helps the game's
+  default deployment too, but the fsync itself still runs on a caller.
+- **A shipped log gets a ship loop**, one dedicated thread per open shipped log ("MelangeDB log
+  shipper"). It sleeps until there is something above the watermark that someone wants
+  (`OnCommit`: any waiter; `Interval`: the interval elapsed; `ShipThrough`: asked now), then runs
+  today's `Pace`, `ShipBuffered` and watermark update unchanged, and completes the waiters. No caller
+  ever runs `Ship`. The `Interval` timer goes away for shipped logs; the loop is the timer.
+- **`IShardLogShipper` does not change** (leaning; decision 2). The loop calls the same synchronous
+  `Pace` and `Ship`, so the batch rules, the fence, the position checks and the poison-on-throw rule
+  all stay as phase 39 built them, and the drivers need no change for this phase.
+- **Group commit is unchanged in effect.** One ship in flight per shard, and everything appended
+  meanwhile goes in the next. The difference is only which thread runs it.
+
+### 3. The engine: `InvokeAsync`
+
+- **`ValueTask<ulong> InvokeAsync(...)`**, beside each public `Invoke` overload, and
+  `ApplyInternalAsync` for the internal path. Each runs the locked portion synchronously, exactly as
+  `InvokeCore` and `InvokeSnapshot` do now, then `await _log.WaitDurableAsync(lsn)`, then
+  `ConfirmReducerAcknowledgement` and the telemetry.
+- **Extract, don't fork.** `InvokeCore` and `InvokeSnapshot` split into a locked `Commit...` that
+  returns the LSN and the timings, and a completion that runs after the wait. The sync `Invoke` is the
+  commit, then `WaitDurable`, then the completion; the async one awaits instead. One copy of the
+  locked code, two short tails.
+- **`_inReducer` is a `ThreadLocal<bool>`** and must be cleared before the first `await`, not in a
+  `finally` that may run on another thread. It only guards against nested calls from inside a body,
+  and the body is over before the wait, so clearing it at the end of the locked portion is correct.
+  A test resumes the completion on a different thread and checks the flag on both.
+- **The deferred snapshot.** `CompleteDeferredSnapshot` writes a snapshot and, on a shipped log,
+  uploads it. On the async path it is handed to the shard store's background work for a shipped
+  log (the storage's threads, from #363, or a `LongRunning` task on `main` until that lands), and run
+  inline as today for a local log. The caller's reply never waits for an upload (decision 4).
+
+### 4. The callers
+
+- **`MelangeReducerHost.CallAsync`**, the async twin of `Call`, with the same validation, rate limit,
+  policy and DI scope. The scope is disposed after the await, so scoped services live as long as the
+  call, as today.
+- **The socket connection** awaits it: `HandleFrameAsync` does
+  `await HandleCallReducerAsync(call)`. The receive loop still reads the next frame only after this
+  call has its reply, so **per-session order is unchanged**: call B's body never starts before call
+  A's commit is durable and acknowledged. Pipelining a session's calls is not in this phase
+  (decision 3).
+- **The HTTP endpoint and the MCP tool** await `CallAsync`.
+- **The node link's `shard-execute`** returns the task from `CallAsync` instead of
+  `Task.FromResult`. `DispatchAsync` already awaits handler tasks.
+- **Handoff steps** (`FreezeAndCollect`, `Import`, `Release`, `Abort`) use `ApplyInternalAsync` and
+  `ShipThroughAsync`, awaited on phase 36's handoff scheduler. Phase 36's rule holds: the scheduler
+  hides itself, so the continuation runs where the waiter completes it (the pool), and the reply's
+  send is short. Decision 5 covers whether to resume on the handoff threads instead.
+- **The delta lane's gate.** `SendLoopAsync` checks the head frame's LSN against `DurableLsn` before
+  `TryDequeueNext`, and awaits `WaitDurableAsync` when it is above. `TryDequeueNext` keeps its sync
+  check as an assertion (it then never waits).
+- **Subscribe and resume** await the anchor and the resume head.
+- **`MelangeProducerHost`** awaits `WaitDurableAsync` instead of `Task.Run(WaitDurable)`.
+- **The scheduler** keeps its synchronous fire on a shard with a local log. On a shipped log it awaits
+  `CallScheduledAsync` from its drain (decision 6).
+- **Left synchronous:** init reducers, the shape migration marker, the hub's waits, backup's fence,
+  the CLI and tests. Each is at startup, on the hub's local log, or off the serving path.
+
+## What could starve or deadlock
+
+- **Sync-over-async.** No path this phase touches blocks on a task. A sync `WaitDurable` on a shipped
+  log waits on a `Monitor` that the ship loop (a running thread) pulses. An async waiter never blocks.
+  A `GetAwaiter().GetResult()` on `WaitDurableAsync` anywhere is the bug this phase exists to remove;
+  an analyzer rule (or a grep in CI) refuses it in `src/`.
+- **The ship loop needs nothing from the pool to make progress,** except: the SDK's new connections
+  (made asynchronously on the pool) and its retries' delays. With nothing else blocking the pool,
+  those run at once. The test plan saturates the pool on purpose to prove the commit path still moves.
+- **Locks across awaits.** None. Every await is after the write lock is released, outside
+  `_flushGate`, `_lock` and `_fsyncLock`. The C# compiler forbids `await` in a `lock`, and the
+  extraction in step 3 keeps the locked code in a method with no awaits.
+- **Completions on the flusher's thread.** `RunContinuationsAsynchronously` keeps a waiter's
+  continuation (a reply's send, the next frame's read) off the ship loop and off a local flusher's
+  caller. Without it, one shard's ship loop would run hundreds of replies before its next ship.
+- **The local flusher's lone-caller path.** An async call that fsyncs inline holds its thread for the
+  fsync, as today. That is the existing local-disk behaviour, not a new risk, and it is what keeps a
+  single caller's latency flat.
+- **Order of what a client sees.** A reply still follows durability and the acknowledgement check. A
+  delta still follows durability. A session's calls still run one after another. The only change a
+  client could see is timing.
+- **Shutdown.** Closing a log stops its ship loop after the current ship, then fails every waiter
+  still queued with the same "closed" error a parked sync waiter gets today. A test closes a shard with
+  waiters queued and checks each gets an error, none hangs.
+- **Poisoning.** A failed ship fails every waiter in the batch and every later one, exactly as today's
+  `PoisonBatch` and `ThrowIfUnwritable`. The engine's `CommitOutcomeUnknownException` and the
+  socket's error codes are unchanged.
+
+## Alternatives considered
+
+- **Calls on a shard with a remote log run on threads of their own** (phase 40's first way out,
+  phase 36's pattern). The reproduction's `--callers threads` passed before #363 with this. It is a
+  smaller change (the server only), but it moves the problem rather than removing it: those threads
+  still each hold a commit, so their count has to cover call rate × commit latency, which is the
+  number operators already can't size. It also leaves the delta gate and handoff steps blocking.
+  **Kept as the fallback** if step 3 turns out larger than planned (decision 1).
+- **A fully asynchronous `IShardLogShipper`** (`PaceAsync`, `ShipAsync` with the SDK's async calls,
+  no ship thread). Fewer threads at high shard counts, and the natural end state. But it rewrites the
+  part of both drivers that the fence depends on, while the frozen stack is waiting. Leaning: later,
+  once there is a measured reason (decision 2).
+- **Raising the pool's minimum automatically** when a shipped log opens. Cheap, and still the
+  stopgap, but it is the same sizing problem, made by the library instead of the operator.
+
+## Costs
+
+What this design costs, even when it works. The [cost gate](#the-cost-gate) measures the ones that
+can be measured.
+
+- **A wide change.** The engine gains an async twin of each entry point, and the socket, HTTP, MCP,
+  `shard-execute`, handoff and scheduler callers move to it. That is more surface for subtle bugs,
+  such as the `ThreadLocal` `_inReducer` flag across an await. The mitigation is one locked core
+  shared by both paths and one case table run through both, not two copies.
+- **Local disk may get slightly slower.** A waiter that used to park in `Monitor.Wait` now
+  allocates a `TaskCompletionSource` and resumes on a pool thread
+  (`RunContinuationsAsynchronously`). That is microseconds and an allocation per waiting call, on the
+  default deployment's hot path, where nothing was starving.
+- **A thread per shipped log.** 64 Azure shards on a node is 64 mostly idle threads, each blocking in
+  the synchronous SDK while it ships. A lone caller on a shipped log also pays one thread wake-up
+  that today's elected flusher does not.
+- **The pool still matters, a little.** The SDK makes new connections on the pool, and completed
+  waits continue there. If application code blocks pool threads elsewhere, commits can still stall,
+  only much later than today.
+- **A session is still one call at a time.** On Azure each call waits for the storage, about 5 to
+  35 ms, so one session tops out around 30 to 200 calls a second. This phase frees threads; it does
+  not make a single caller faster. Only pipelining (decision 3) would.
+- **Rebase friction with #363.** Its storage threads and this phase's ship loop overlap, so the
+  stack's rebase needs care: which threads ship, and which run preparations and snapshots.
+- **More API to keep.** `InvokeAsync`, `CallAsync` and `WaitDurableAsync` are additions that stay.
+  Anyone who keeps calling the sync methods on a hot path still blocks a thread.
+
+## The cost gate
+
+Steps 1 to 3 are built behind an internal switch, `CommitLog:AsyncCommit` (default `false` while the
+phase is open, undocumented), which selects, per process, whether callers take the async path or
+today's sync one. Both run from one build, so A and B differ by nothing else. Nothing in steps 5 and 6
+starts until the owner has read the numbers.
+
+**What is measured,** each as interleaved pairs (A B B A), the switch off and on:
+
+| Measure | How | Keep if |
+| --- | --- | --- |
+| Single-caller commit latency, local disk | `CommitPathBenchmarks` "full commit", `OnCommit` and `Interval` | Within 3% of A, or within run-to-run noise if that is larger |
+| Contended commits, local disk | `GroupCommitBenchmarks` at 1, 4, 16 callers, plus a new 256-caller case started from pool threads | Throughput no worse than A; allocations per commit up by at most one small object |
+| The game's shape, local disk | Load tool `all`, 1,200 and 1,600 players, as phase 36 ran it | Reducer p50/p99, saga time and call-to-delta no worse than A beyond noise; pool threads and queue no higher |
+| Azure, reproduction | `tools/MelangeDB.StorageThreads`, default pool, `DOTNET_PROCESSOR_COUNT=4`, 16 and 64 shards | B passes (about 3,000 calls/s, nothing given up) where A fails |
+| Azure, real account | Phase 39's run, 16 and 64 shards, default pool: Blob from `main`; Files on the stack rebased onto this branch | B passes without `ForceMinWorkerThreads` |
+| Ship threads | Server CPU by thread, `MelangeDB log shipper` | A small fraction of a core in total |
+| The change itself | Lines touched outside tests; bugs found by the case table | Recorded, for the owner's judgement |
+
+**The three outcomes:**
+
+1. **Keep.** Everything above holds: remove the switch (the async path is the only path for the
+   callers in step 3), then steps 5 and 6.
+2. **Keep, Azure only.** Local disk regresses beyond the bounds but Azure passes: callers take the
+   async path only when the shard's log is shipped, and local logs keep today's path. This is the
+   switch made per log instead of per process, and the doubled path becomes permanent, which is
+   itself a cost to weigh.
+3. **Drop.** Azure does not pass, or the change costs more than it buys: revert steps 1 to 3 (they
+   are separate commits), and record the numbers here. The Azure stack then either stays frozen or
+   ships with the fallback, dedicated call threads for shipped shards plus the documented pool
+   minimum (decision 1). That choice is the owner's at that point.
+
+## Test plan
+
+In `tests/MelangeDB.Core.Tests`:
+
+- **`AsyncDurableWaitTests`** (the log alone, local and shipped through an in-memory shipper with a
+  latency): a waiter below the watermark completes synchronously; waiters complete in LSN order, each
+  only when covered; one ship covers many waiters; a failed ship fails every covered and later waiter
+  with today's exception; closing fails every queued waiter; sync and async waiters on one log both
+  complete; under `Interval` the loop ships on the interval and `ShipThrough` ships at once; no
+  continuation runs on the ship loop's thread.
+- **`InvokeAsyncTests`**: the same results, outcomes, telemetry and slow-reducer warnings as `Invoke`
+  for commit, abort, rejection, guard failure, durability failure and outcome-unknown, for both
+  isolations (a shared case table runs both entry points); `_inReducer` is clear after the locked
+  portion, whatever thread the completion runs on; a nested call from a body still throws.
+- **`CommitThreadsTests`** (a collection that runs alone, because it saturates the pool): a shipped
+  log with 35 ms per ship, 300 concurrent callers started from pool threads, `ThreadPool.SetMinThreads`
+  at the processor count. All calls complete, at a rate near the shipper's batching limit, and the
+  pool's thread count stays near its minimum. **The mutation check:** replace the await in
+  `CallAsync` with `.GetAwaiter().GetResult()`, and the test must fail; then restore.
+
+In `tests/MelangeDB.Transport.Tests` and `tests/MelangeDB.Cluster.Tests`:
+
+- per-session order under concurrency (two calls on one session, the second reading the first's write);
+- the delta gate: a subscriber never receives an LSN above `DurableLsn` with a slow shipper, and its
+  send loop holds no thread while waiting;
+- `shard-execute`, HTTP and handoff steps through the async path; phase 36's
+  `HandoffSchedulingTests` stay green;
+- the existing suites, then the full solution, both gateway modes.
+
+## Measurement (the owner runs it)
+
+The measurements are [the cost gate's](#the-cost-gate). Bring `tools/MelangeDB.StorageThreads` to
+`main` from #363 first, so the reproduction runs against this branch. Record every table here and
+the game-shape numbers in LOAD-TESTING.md beside phase 36's, whatever the outcome: a dropped phase
+keeps its numbers as the record of why.
+
+## The changes, in order
+
+1. **The log:** `WaitDurableAsync`, the waiter queue, async waiters on the local flusher, the ship
+   loop for shipped logs, all behind the switch: off, the log flushes and ships exactly as today.
+   Tests 1, with the switch on.
+2. **The engine:** extract the locked portion; `InvokeAsync`, `ApplyInternalAsync`,
+   `ShipThroughAsync`; deferred snapshot off the caller for shipped logs. Tests 2.
+3. **The callers:** `CallAsync`; the socket, HTTP, MCP, `shard-execute`, producers; the delta gate,
+   subscribe and resume. `CommitThreadsTests` and its mutation check.
+4. **The cost gate.** Run the measurements in [the cost gate](#the-cost-gate) with the switch off
+   and on, record them here, and stop for the owner's keep, keep-Azure-only or drop. Steps 1 to 3
+   land behind the switch; steps 5 and 6 wait for the answer.
+5. **Handoffs and the scheduler** on the async path (decisions 5 and 6), only if the gate
+   says keep.
+6. **Unfreeze the stack:** rebase #359 to #363 onto this, drop "frozen" from their bodies (and the
+   stack #364 they cite, which does not exist), run the real-account Files measurement if the gate ran Blob only, then take the shipping
+   decision.
+
+## What this unblocks
+
+The frozen phase 40 stack (#359 Azure Files driver, #360 package rename to `MelangeDB.Storage.Azure`,
+#361 CLI and load tool on Files, #362 Aspire methods, #363 the storage's own threads), and with it
+putting the Azure package back into `ci.yml`'s `PACKABLE` lists and `melange shards push|pull` back
+into the tool. Whether that ships as a beta, and in which release, is decision 7.
+
+## Decisions (open)
+
+1. *The shape.* Leaning: an awaitable durable wait (this plan), with dedicated call threads as the
+   fallback if the engine split proves larger than planned.
+2. *`IShardLogShipper` stays synchronous, called from a ship thread per log.* Leaning: yes for this
+   phase. Revisit with an async shipper if a node holds enough shipped shards that their threads
+   show up (64 shards is 64 mostly idle threads).
+3. *Per-session pipelining* (read the next call while the last one waits for durability). Leaning: no.
+   It changes what a session's order means, and phase 41 should change only which thread waits.
+   Record it in the idea bin with what it would need.
+4. *The deferred snapshot off the reply path on a shipped log.* Leaning: yes. Today an upload of a
+   large snapshot is on some caller's reply.
+5. *Handoff steps resume on the pool or on the handoff threads.* Leaning: the pool, since each
+   continuation is a short reply, and phase 36's stall bound then never sees a waiting step.
+6. *The scheduler on a shipped log.* Leaning: await the fire. One drain per shard is bounded, but it
+   is one more held thread per shard for no reason.
+7. *When the Azure drivers ship.* Leaning: as a beta in the first release that has this phase, after
+   measurement 3 passes. Where the plans live is part of it: this file starts `road-to-0.7/`, which
+   then needs a README in the shape of `road-to-0.6/README.md`.
+8. *Public API.* `MelangeEngine.InvokeAsync`, `MelangeReducerHost.CallAsync` and
+   `ICommitLog.WaitDurableAsync` are additions; nothing is removed. Leaning: keep the sync methods
+   without deprecation, since startup code and tests use them.
+
+9. *The gate's bounds and outcomes.* Leaning: as [the cost gate](#the-cost-gate) states them (3% on
+   single-caller latency, no worse on contention and the game's shape, a pass on Azure where today
+   fails), with keep, keep-Azure-only and drop as the three answers, and the owner choosing. The
+   switch is internal and is removed whichever way it goes.
+
+## Not in this phase
+
+- An asynchronous reducer body. The body stays synchronous and inside the lock; this phase is about
+  the wait after it.
+- An async `IShardLogShipper`, or async I/O inside the drivers.
+- Pipelined sessions.
+- The hub's log on Azure storage.
