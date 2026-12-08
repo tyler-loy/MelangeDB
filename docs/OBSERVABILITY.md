@@ -747,7 +747,7 @@ rate and lag** come from the fact that a shard *is* an engine: each per-shard en
 engine telemetry (transaction counters, applier lag, log head) under `Telemetry:*` exactly as a single node
 does, and a shard's log head LSN over time is its transaction rate.
 
-Azure Blob shard storage (`MelangeDB.Storage.AzureBlob`, road-to-0.6 phase 39). **Not shipped in 0.6.0**:
+Azure Blob shard storage (`MelangeDB.Storage.Azure`, road-to-0.6 phase 39). **Not shipped in 0.6.0**:
 the package is not published, so these EventIds and the `melange.storage.*` metrics only appear on a
 cluster built with the driver from source ([CLUSTERING.md](CLUSTERING.md#shards-on-azure-blob-storage-not-shipped-in-060)).
 They stay documented here, and their numbers stay reserved:
@@ -790,7 +790,7 @@ A node does not report a shard that is idle and has nothing to write, which need
 not record the move; the node reports again) are both Warnings. The `melange-log` health check covers
 these shard engines too (see [health checks](#health-checks)).
 
-**Its metrics** are on the `MelangeDB` meter, from the `MelangeDB.Storage.AzureBlob` package, and the
+**Its metrics** are on the `MelangeDB` meter, from the `MelangeDB.Storage.Azure` package, and the
 Azure Files driver records the same instruments: there an append is one write range to a log segment (a
 record larger than 4 MiB takes several), the bill is the share's IOPS rather than requests, and the
 `operation` tag also takes `lease`, `break`, `release`, `check` (whether a lease is still this owner's,

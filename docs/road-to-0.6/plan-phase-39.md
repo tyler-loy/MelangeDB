@@ -223,7 +223,7 @@ would need:
 - follow (for a replica) and read (for backup).
 
 The filesystem driver is today's behaviour and stays the default. The Azure driver ships in its own
-package, `MelangeDB.Storage.AzureBlob`, so no one else pays for the Azure SDK.
+package, `MelangeDB.Storage.Azure`, so no one else pays for the Azure SDK.
 
 ### Configuration
 
@@ -314,8 +314,9 @@ called production-ready until step 0's numbers are in.**
    warning at startup when `AzureBlob` is selected. No `[Experimental]` attribute.
 2. *Real-account measurement.* Taken: build against Azurite, and ship marked experimental if
    step 0 hasn't run. Without it there are no latency claims at all.
-3. *Package and visibility.* Taken: `MelangeDB.Storage.AzureBlob`, with `IShardStorage` public
-   but documented as unstable before 1.0, rather than internals shared with one package.
+3. *Package and visibility.* Taken: `MelangeDB.Storage.Azure`, with `IShardStorage` public
+   but documented as unstable before 1.0, rather than internals shared with one package. It was
+   built as `MelangeDB.Storage.AzureBlob`, unpublished in 0.6.0, and renamed after it, once phase 40 added Azure Files.
 4. *Cost control.* Taken: `Cluster:AzureBlob:MinAppendIntervalMs`, defaulting to 50 ms (at most
    20 appends a second per shard). It adds up to that long to a commit; step 0's latency figures may
    move the default.
@@ -597,8 +598,8 @@ Documented in [CLUSTERING.md](../CLUSTERING.md#moving-a-cluster-between-a-filesy
 - **Choice: not in `IShardStorage`.** The filesystem storage's import would be the directory itself,
   and no other driver exists yet; an interface method waits for a second implementation, as the
   interface itself waited in phase 30.
-- **`MelangeDB.Cli` referenced `MelangeDB.Storage.AzureBlob`**, so the tool carried the Azure SDK.
-  Library users never install the tool. Removed before 0.6.0 with the command.
+- **`MelangeDB.Cli` references `MelangeDB.Storage.Azure`** again on the phase 40 stack, so the tool carries the Azure SDK.
+  Library users never install the tool. It and the command were removed before 0.6.0, so that tool carries none.
 
 ### Push
 
@@ -652,7 +653,7 @@ Documented in [CLUSTERING.md](../CLUSTERING.md#moving-a-cluster-between-a-filesy
 
 ### Tests
 
-Against Azurite, in `MelangeDB.Storage.AzureBlob.Tests` (`TransferTests`, through the driver with the
+Against Azurite, in `MelangeDB.Storage.Azure.Tests` (`TransferTests`, through the driver with the
 fault policy, which also fails any unconditional create) and `MelangeDB.Cluster.Tests`
 (`ShardTransferClusterTests`, through the command; through the driver since the command was removed):
 

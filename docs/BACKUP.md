@@ -331,7 +331,7 @@ melange restore cluster.mbak -o ./restored
 ```
 
 ```csharp
-// MelangeDB.Storage.AzureBlob, built from source: it is not published in 0.6.0.
+// MelangeDB.Storage.Azure, built from source: it is not published in 0.6.0.
 var storage = new AzureBlobShardStorage(new ClusterOptions
 {
     ShardStorage = ShardStorageKind.AzureBlob,

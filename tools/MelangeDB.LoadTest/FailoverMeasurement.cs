@@ -4,7 +4,7 @@ using System.Globalization;
 using MelangeDB.Client;
 using MelangeDB.Cluster;
 using MelangeDB.Core;
-using MelangeDB.Storage.AzureBlob;
+using MelangeDB.Storage.Azure;
 using MelangeDB.Storage.Paged;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;

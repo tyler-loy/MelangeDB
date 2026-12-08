@@ -1,5 +1,5 @@
 using MelangeDB.Core;
-using MelangeDB.Storage.AzureBlob;
+using MelangeDB.Storage.Azure;
 
 namespace MelangeDB.Cli;
 
@@ -147,7 +147,7 @@ internal static class ShardsCommand
     private static int Pull(AzureBlobShardStorage storage, string directory, string where, TextWriter output) =>
         Pulled(storage.Pull(directory, line => output.WriteLine($"  {line}")), directory, where, output);
 
-    private static int Pulled(AzureBlobPullSummary summary, string directory, string where, TextWriter output)
+    private static int Pulled(AzureShardPullSummary summary, string directory, string where, TextWriter output)
     {
         output.WriteLine($"Pulled {summary.Shards.Count} shard(s) from {where} into {Path.GetFullPath(directory)}.");
         output.WriteLine(

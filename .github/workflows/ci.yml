@@ -41,7 +41,7 @@ jobs:
       # Postgres and three node processes: excluded here, run nightly and before a release
       # publishes by compat.yml's `aspire` job.
       CI_TEST_PROJECTS: >-
-        Core CodeGen Transport Host Storage.Paged Storage.Postgres Storage.AzureBlob Testing Conformance
+        Core CodeGen Transport Host Storage.Paged Storage.Postgres Storage.Azure Testing Conformance
         Aspire.Hosting
     steps:
       - uses: actions/checkout@v7
@@ -252,7 +252,7 @@ jobs:
       FEED: https://nuget.pkg.github.com/${{ github.repository_owner }}/index.json
       # Storage.Faster is the forwarder: the paged store's package id before 0.6, empty and
       # depending on Storage.Paged. It ships with 0.6 only; drop it from both lists after 0.6.x.
-      # Storage.AzureBlob is built and tested (CI_TEST_PROJECTS) but not published: under load its
+      # Storage.Azure is built and tested (CI_TEST_PROJECTS) but not published: under load its
       # commit wait starves the thread pool (docs/road-to-0.6/plan-phase-39.md). Add it back to
       # both lists once the commit path is asynchronous.
       PACKABLE: >-
@@ -328,7 +328,7 @@ jobs:
       FEED: https://api.nuget.org/v3/index.json
       # Storage.Faster is the forwarder: the paged store's package id before 0.6, empty and
       # depending on Storage.Paged. It ships with 0.6 only; drop it from both lists after 0.6.x.
-      # Storage.AzureBlob is built and tested (CI_TEST_PROJECTS) but not published: under load its
+      # Storage.Azure is built and tested (CI_TEST_PROJECTS) but not published: under load its
       # commit wait starves the thread pool (docs/road-to-0.6/plan-phase-39.md). Add it back to
       # both lists once the commit path is asynchronous.
       PACKABLE: >-

@@ -12,7 +12,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\MelangeDB.Core\MelangeDB.Core.csproj" />
-    <ProjectReference Include="..\..\src\MelangeDB.Storage.AzureBlob\MelangeDB.Storage.AzureBlob.csproj" />
+    <ProjectReference Include="..\..\src\MelangeDB.Storage.Azure\MelangeDB.Storage.Azure.csproj" />
     <ProjectReference Include="..\..\src\MelangeDB.CodeGen\MelangeDB.CodeGen.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
