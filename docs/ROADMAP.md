@@ -139,24 +139,25 @@ phase 31, throughput.
 | [30](road-to-0.4/plan-phase-30.md) | Shard HA — [design record](design/shard-ha.md) | **Shipped.** Committed 2026-11-20, on the rule that production systems get HA. It landed in three parts: the fence fixes ([#214](https://github.com/tyler-loy/MelangeDB/issues/214)–[#218](https://github.com/tyler-loy/MelangeDB/issues/218)), failure detection, then warm replicas over the shared log with promotion. Fast failover stays opt-in |
 | [31](road-to-0.4/plan-phase-31.md) | Throughput: the capacity ceiling re-measured, then shared fan-out | **Steps 1 and 2 shipped.** Shared subscription fan-out, plus gateway fixes that moved the 4-shard knee from about 150 players to about 600. The reference game's shape (16 shards) runs 1,200 players cleanly. Leads past that are recorded in the plan |
 
-## M7 — 0.6: paying down 0.x · built, not yet released
+## M7 — 0.6: paying down 0.x · shipped
 
 Planned in [road-to-0.6/](road-to-0.6/README.md) on 2026-11-28. 0.6 removes what four releases left
 behind: the FASTER engine, unmaintained upstream, along with names that describe it rather than the
 paged store. It also finishes the deprecation 0.4 promised for 0.5, and replaces the 0.5.0 notes'
 mixed-version claim with a tested upgrade window. Then it takes the two phase 31 leads the game's
 shape actually hits: handoffs waiting in the shared thread pool, and conflation, paired with the
-client-side interpolation buffer that the "no UDP" refusal has always pointed to.
+client-side interpolation buffer that the "no UDP" refusal has always pointed to. 0.6.0 shipped
+phases 32–38 on 2026-11-30; phase 39 is built on `main` but was held back from the release.
 
 | Phase | Title | Status |
 | --- | --- | --- |
-| [32](road-to-0.6/plan-phase-32.md) | MelangeLog holds any key the codec can encode ([#307](https://github.com/tyler-loy/MelangeDB/issues/307)), so removing FASTER strands no one | **Built**: keys up to the commit log's 65,535 bytes on every engine, no short-key regression |
-| [33](road-to-0.6/plan-phase-33.md) | One paged engine: remove FASTER, and name the paged store for what it is | **Built**: FASTER removed; `MelangeDB.Storage.Paged`, `UsePagedHotStore()` and `HotStore:Engine = Paged`, with the old names accepted through 0.6 |
-| [34](road-to-0.6/plan-phase-34.md) | Keep the promises: refuse out-of-contract subscription parameters, delete `StorageTier.Relational`, and retire protocol 2 and JSON-only node links inside 35's window | **Built**: the 0.4 deprecation finished, protocol 2 and JSON-only node links retired inside phase 35\'s window |
-| [35](road-to-0.6/plan-phase-35.md) | Rolling upgrades, tested: the previous release's packages and the current build in one cluster | **Built**: both orders pass against 0.5.3, nightly and before every publish; found and fixed a Replicated-stream bug on hub restart |
-| [36](road-to-0.6/plan-phase-36.md) | Handoffs off the shared thread pool | **Built**: saga mean 60–96 ms against 197–282 ms at 1,200–1,600 players |
-| [37](road-to-0.6/plan-phase-37.md) | Smooth motion: conflation for position-like tables, and a client interpolation buffer | **Built**: a quarter fewer rows per viewer; at 1,600 players call-to-delta p50 to 0.37–0.44 s |
-| [38](road-to-0.6/plan-phase-38.md) | An Aspire integration (`MelangeDB.Aspire.Hosting`), plus the missing `AddMelangeDbInstrumentation()` it relies on | **Built**: a hub, shard nodes and Postgres from one AppHost on Aspire 13.6.5, run mode only |
+| [32](road-to-0.6/plan-phase-32.md) | MelangeLog holds any key the codec can encode ([#307](https://github.com/tyler-loy/MelangeDB/issues/307)), so removing FASTER strands no one | **Shipped in 0.6.0**: keys up to the commit log's 65,535 bytes on every engine, no short-key regression |
+| [33](road-to-0.6/plan-phase-33.md) | One paged engine: remove FASTER, and name the paged store for what it is | **Shipped in 0.6.0**: FASTER removed; `MelangeDB.Storage.Paged`, `UsePagedHotStore()` and `HotStore:Engine = Paged`, with the old names accepted through 0.6 |
+| [34](road-to-0.6/plan-phase-34.md) | Keep the promises: refuse out-of-contract subscription parameters, delete `StorageTier.Relational`, and retire protocol 2 and JSON-only node links inside 35's window | **Shipped in 0.6.0**: the 0.4 deprecation finished, protocol 2 and JSON-only node links retired inside phase 35's window |
+| [35](road-to-0.6/plan-phase-35.md) | Rolling upgrades, tested: the previous release's packages and the current build in one cluster | **Shipped in 0.6.0**: both orders pass against 0.5.3, nightly and before every publish; found and fixed a Replicated-stream bug on hub restart |
+| [36](road-to-0.6/plan-phase-36.md) | Handoffs off the shared thread pool | **Shipped in 0.6.0**: saga mean 60–96 ms against 197–282 ms at 1,200–1,600 players |
+| [37](road-to-0.6/plan-phase-37.md) | Smooth motion: conflation for position-like tables, and a client interpolation buffer | **Shipped in 0.6.0**: a quarter fewer rows per viewer; at 1,600 players call-to-delta p50 to 0.37–0.44 s |
+| [38](road-to-0.6/plan-phase-38.md) | An Aspire integration (`MelangeDB.Aspire.Hosting`), plus the missing `AddMelangeDbInstrumentation()` it relies on | **Shipped in 0.6.0**: a hub, shard nodes and Postgres from one AppHost on Aspire 13.6.5, run mode only |
 | [39](road-to-0.6/plan-phase-39.md) | Shard storage on Azure Blob (`MelangeDB.Storage.AzureBlob`): a cluster with no shared filesystem, fenced by the storage | **Built, not shipped in 0.6.0**: the storage interface, the Azure driver, the cluster's use of it and push/pull are built and stay on `main`, unpublished; under the game load the commit wait starves the thread pool ([measured](road-to-0.6/plan-phase-39.md#measured-2026-11-30-thread-pool-starvation-and-not-shipped-in-060)), and the driver ships after an asynchronous commit path |
 
 ## What's left
