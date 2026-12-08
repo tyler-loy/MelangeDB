@@ -89,14 +89,28 @@ public sealed class ScaleInTests
         // count it had passed. The lone shard is pumped twice as hard, so the premise is the load,
         // not the noise: its node then carries as much as the two-shard node, and shedding either
         // of those shards onto it can never strictly improve the pair.
+        //
+        // The extra pump stops once node-c is provisioned. The loop only ever moves a shard off
+        // the single hottest node, and never a node's only shard; left running, the extra pump
+        // could keep the lone shard's node on top under load, and nothing would ever spread onto
+        // node-c. Without it the two-shard node clearly leads, and one of its shards moves.
         var lone = shards
             .GroupBy(s => fixture.Hub.Membership.GetAssignment(new ShardKey(s))!.NodeName)
             .Single(static g => g.Count() == 1)
             .Single();
         using var pump = new CancellationTokenSource();
-        var pumps = Pump(fixture, [.. shards, lone], pump.Token);
+        using var extraPump = CancellationTokenSource.CreateLinkedTokenSource(pump.Token);
+        var pumps = Pump(fixture, shards, pump.Token);
+        var extraPumps = Pump(fixture, [lone], extraPump.Token);
         try
         {
+            await ClusterFixture.WaitUntilAsync(
+                () => fixture.Hub.Metrics.ProvisionsFulfilled == 1,
+                "the all-hot fleet provisioned node-c",
+                timeoutSeconds: 60);
+            extraPump.Cancel();
+            await DrainPumpsAsync(extraPumps);
+
             await ClusterFixture.WaitUntilAsync(
                 () => fixture.Hub.Metrics.ProvisionsFulfilled == 1
                     && fixture.Hub.Metrics.DrainsCompleted == 1
@@ -114,7 +128,7 @@ public sealed class ScaleInTests
         {
             // 2 a.m.: the crowd leaves.
             pump.Cancel();
-            await DrainPumpsAsync(pumps);
+            await DrainPumpsAsync([.. pumps, .. extraPumps]);
         }
 
         // The fleet cools, the emptiest node is consolidated away, and the surplus process exits.

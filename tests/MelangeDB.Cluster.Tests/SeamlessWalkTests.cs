@@ -389,6 +389,8 @@ public class SeamlessWalkTests
         await client.CallReducerAsync("Move", [Chunks.Id(3, 2)], TestContext.Current.CancellationToken);
         await client.CallReducerAsync("EarnGold", [25], TestContext.Current.CancellationToken);
 
+        var saga = new RecordingObserver();
+        using var recording = cluster.Hub.Handoffs.Register(player, saga);
         cluster.Hub.HandoffStepHook = async step =>
         {
             if (step == "import")
@@ -412,28 +414,45 @@ public class SeamlessWalkTests
         // Same envelope as the origin-revival wait in the test below: the revived destination's
         // link reconnect, the reconciler's 1s cadence, and 15s per link round-trip all sit
         // between the restart and this resolution — sixty seconds covers one bad cycle of each.
+        // The first close the hub hears is the reconciler's verdict on the killed saga.
         await ClusterFixture.WaitUntilAsync(
-            () => origin.PendingFreezes.Count == 0,
-            "the origin's reconciler resolved the unknowable import to an abort",
+            () => saga.Events.Any(static e => e.StartsWith("closed ", StringComparison.Ordinal)),
+            "the origin's reconciler resolved the unknowable import",
             timeoutSeconds: 60);
+        Assert.EndsWith(" False", saga.Events.First(static e => e.StartsWith("closed ", StringComparison.Ordinal)));
 
-        // Owned by the origin, alive, and playable — through the same client, no reconnect. The
-        // destination may hold a read-only border copy (the player stands in its band — that is
-        // the visibility design working), but never an authoritative row.
+        // The abort leaves the player on the origin, but standing at x=5, inside block B: the
+        // origin's stray sweep asks for the handoff again within a second, and the revived
+        // destination may take it. That retry is the design working, so the test does not race
+        // it. It walks back into block A, through the same client with no reconnect, and checks
+        // the player ends up owned once, by the origin, with its gold intact — never duplicated.
+        Assert.True(client.IsConnected);
+        await MoveAsync(client, Chunks.Id(2, 2));
+        var destinationShard = cluster.Node(destinationOwner).Runtime.TryGetShard(new ShardKey(BlockB))!;
+        await ClusterFixture.WaitUntilAsync(
+            () => origin.PendingFreezes.Count == 0
+                && origin.Engine.CommittedView.Find<PlayerPos>(player)?.ChunkId == Chunks.Id(2, 2)
+                && !OwnsAuthoritatively<Pack>(destinationShard, player)
+                && !OwnsAuthoritatively<PlayerPos>(destinationShard, player),
+            "the player is back on the origin, at x=2, and the destination holds no authoritative copy");
+
         var kept = origin.Engine.CommittedView.Find<Pack>(player);
         Assert.NotNull(kept);
         Assert.Equal(25, kept!.Value.Gold);
-        var destinationShard = cluster.Node(destinationOwner).Runtime.TryGetShard(new ShardKey(BlockB))!;
-        if (destinationShard.Engine.CommittedView.Find<PlayerPos>(player) is not null)
-        {
-            var posTable = destinationShard.Engine.Schema.Get(typeof(PlayerPos));
-            Assert.NotNull(destinationShard.BorrowedOwnerOf(
-                posTable.Id, SchemaKeyCodec.Encode(posTable.PrimaryKey, player)));
-        }
+
         Assert.True(client.IsConnected);
-        await client.CallReducerAsync("Move", [Chunks.Id(2, 2)], TestContext.Current.CancellationToken)
-            .WaitAsync(TestTime.Dilated(TimeSpan.FromSeconds(20)), TestContext.Current.CancellationToken);
-        Assert.Equal(Chunks.Id(2, 2), origin.Engine.CommittedView.Find<PlayerPos>(player)!.Value.ChunkId);
+    }
+
+    /// <summary>
+    /// Whether the shard holds the player's row as its own. A read-only border copy does not
+    /// count: the player stands in the shard's band, and that copy is the visibility design working.
+    /// </summary>
+    private static bool OwnsAuthoritatively<T>(ShardRuntime shard, Identity player) where T : struct
+    {
+        if (shard.Engine.CommittedView.Find<T>(player) is null)
+            return false;
+        var table = shard.Engine.Schema.Get(typeof(T));
+        return shard.BorrowedOwnerOf(table.Id, SchemaKeyCodec.Encode(table.PrimaryKey, player)) is null;
     }
 
     [Fact]
