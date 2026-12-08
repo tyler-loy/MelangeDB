@@ -50,6 +50,15 @@ public class CommitPathBenchmarks : IDisposable
     [Params(FsyncPolicy.Interval, FsyncPolicy.OnCommit)]
     public FsyncPolicy Fsync { get; set; }
 
+    /// <summary>
+    /// Road-to-0.7 phase 41's switch, for its cost gate's single-caller row: off, <c>full commit</c>
+    /// calls <c>Invoke</c>; on, <c>InvokeAsync</c>, taking the result at once when it completed
+    /// synchronously, as a lone caller's commit on a local log does. The layer rows ignore it; run
+    /// the gate with <c>--filter *FullCommit*</c> so they are not measured twice.
+    /// </summary>
+    [ParamsSource(typeof(GateArms), nameof(GateArms.AsyncCommit))]
+    public bool AsyncCommit { get; set; }
+
     [GlobalSetup]
     public void Setup()
     {
@@ -61,7 +70,7 @@ public class CommitPathBenchmarks : IDisposable
         var options = new MelangeDbOptions
         {
             HotStore = { Path = Path.Combine(_root, "hot"), MemoryBudgetBytes = 64 * 1024 * 1024 },
-            CommitLog = { Path = Path.Combine(_root, "log"), FsyncPolicy = Fsync },
+            CommitLog = { Path = Path.Combine(_root, "log"), FsyncPolicy = Fsync, AsyncCommit = AsyncCommit },
             Snapshots = { Enabled = false },
         };
         Directory.CreateDirectory(options.HotStore.Path);
@@ -147,11 +156,15 @@ public class CommitPathBenchmarks : IDisposable
     public ulong FullCommit()
     {
         var start = _next++ * Rows;
-        return _engine.Invoke("bench", _caller, ctx =>
+        Action<ReducerContext> body = ctx =>
         {
             for (var i = 0; i < Rows; i++)
                 ctx.Db.Insert(new CommitRow { Id = (ulong)(start + i), Payload = [] });
-        });
+        };
+        if (!AsyncCommit)
+            return _engine.Invoke("bench", _caller, body);
+        var pending = _engine.InvokeAsync("bench", _caller, body);
+        return pending.IsCompletedSuccessfully ? pending.Result : pending.AsTask().GetAwaiter().GetResult();
     }
 
     [GlobalCleanup]

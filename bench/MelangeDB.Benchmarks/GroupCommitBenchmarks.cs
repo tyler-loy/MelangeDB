@@ -17,20 +17,37 @@ namespace MelangeDB.Benchmarks;
 /// docs/CLUSTERING.md) is the end-to-end version of this on a real shard node; this row isolates
 /// the engine commit path with no cluster machinery around it.
 /// </para>
+/// <para>
+/// Road-to-0.7 phase 41's cost gate adds two things. <see cref="AsyncCommit"/> runs every row both
+/// ways round the internal <c>CommitLog:AsyncCommit</c> switch: off, callers block in <c>Invoke</c>
+/// as today; on, they await <c>InvokeAsync</c>. And a 256-caller row whose callers are pool
+/// work items rather than threads of their own, as a server's connections are: there a blocked
+/// caller holds a pool thread, which is the cost the phase exists to remove.
+/// </para>
 /// </summary>
 [MemoryDiagnoser]
 public class GroupCommitBenchmarks : IDisposable
 {
     private const int CommitsPerCaller = 32;
 
+    /// <summary>From this many callers up, each caller is a pool work item, not a thread of its own.</summary>
+    private const int PoolCallers = 256;
+
     private string _root = string.Empty;
     private MelangeEngine _engine = null!;
     private Identity _caller;
     private long _next;
 
-    /// <summary>Concurrent committers. One is the uncontended control; the rest form batches.</summary>
-    [Params(1, 4, 16)]
+    /// <summary>
+    /// Concurrent committers. One is the uncontended control; the rest form batches; 256 are pool
+    /// work items (<see cref="PoolCallers"/>).
+    /// </summary>
+    [Params(1, 4, 16, PoolCallers)]
     public int Callers { get; set; }
+
+    /// <summary>Phase 41's switch: off, callers block in <c>Invoke</c>; on, they await <c>InvokeAsync</c>.</summary>
+    [ParamsSource(typeof(GateArms), nameof(GateArms.AsyncCommit))]
+    public bool AsyncCommit { get; set; }
 
     [GlobalSetup]
     public void Setup()
@@ -39,7 +56,7 @@ public class GroupCommitBenchmarks : IDisposable
         var options = new MelangeDbOptions
         {
             HotStore = { Path = Path.Combine(_root, "hot"), MemoryBudgetBytes = 64 * 1024 * 1024 },
-            CommitLog = { Path = Path.Combine(_root, "log"), FsyncPolicy = FsyncPolicy.OnCommit },
+            CommitLog = { Path = Path.Combine(_root, "log"), FsyncPolicy = FsyncPolicy.OnCommit, AsyncCommit = AsyncCommit },
             Snapshots = { Enabled = false },
         };
         Directory.CreateDirectory(options.HotStore.Path);
@@ -51,20 +68,46 @@ public class GroupCommitBenchmarks : IDisposable
     public void DurableCommits()
     {
         // Every invocation commits the same total regardless of Callers, so per-op numbers
-        // compare across rows: 16 × 32 commits split over however many threads are contending.
+        // compare across rows: 16 × 32 commits split over however many callers are contending.
         var perCaller = 16 * CommitsPerCaller / Callers;
+        if (Callers >= PoolCallers)
+        {
+            var callers = new Task[Callers];
+            for (var c = 0; c < callers.Length; c++)
+                callers[c] = AsyncCommit ? Task.Run(() => CommitAsync(perCaller)) : Task.Run(() => Commit(perCaller));
+            Task.WaitAll(callers);
+            return;
+        }
+
         var threads = Enumerable.Range(0, Callers).Select(_ => new Thread(() =>
         {
-            for (var i = 0; i < perCaller; i++)
-            {
-                var id = (ulong)Interlocked.Increment(ref _next);
-                _engine.Invoke("bench", _caller, ctx => ctx.Db.Insert(new CommitRow { Id = id, Payload = [] }));
-            }
+            if (AsyncCommit)
+                CommitAsync(perCaller).GetAwaiter().GetResult();
+            else
+                Commit(perCaller);
         })).ToArray();
         foreach (var thread in threads)
             thread.Start();
         foreach (var thread in threads)
             thread.Join();
+    }
+
+    private void Commit(int count)
+    {
+        for (var i = 0; i < count; i++)
+        {
+            var id = (ulong)Interlocked.Increment(ref _next);
+            _engine.Invoke("bench", _caller, ctx => ctx.Db.Insert(new CommitRow { Id = id, Payload = [] }));
+        }
+    }
+
+    private async Task CommitAsync(int count)
+    {
+        for (var i = 0; i < count; i++)
+        {
+            var id = (ulong)Interlocked.Increment(ref _next);
+            await _engine.InvokeAsync("bench", _caller, ctx => ctx.Db.Insert(new CommitRow { Id = id, Payload = [] })).ConfigureAwait(false);
+        }
     }
 
     [GlobalCleanup]
