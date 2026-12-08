@@ -674,6 +674,29 @@ public sealed class FileCommitLog : ICommitLog
         return WaitForWatermarkAsync(lsn, cancellationToken);
     }
 
+    /// <summary>
+    /// <see cref="WaitDurableAsync"/> measured as <see cref="WaitDurable(ulong)"/> measures: the
+    /// milliseconds this caller waited, or null when the policy makes no on-commit promise. Allocates
+    /// nothing when the record is already durable.
+    /// </summary>
+    internal ValueTask<double?> WaitDurableTimedAsync(ulong lsn)
+    {
+        if (_options.FsyncPolicy != FsyncPolicy.OnCommit)
+            return new ValueTask<double?>((double?)null);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(lsn, HeadLsn);
+        var started = Stopwatch.GetTimestamp();
+        var wait = WaitForWatermarkAsync(lsn, CancellationToken.None);
+        return wait.IsCompletedSuccessfully
+            ? new ValueTask<double?>(Stopwatch.GetElapsedTime(started).TotalMilliseconds)
+            : Timed(wait, started);
+
+        static async ValueTask<double?> Timed(ValueTask wait, long started)
+        {
+            await wait.ConfigureAwait(false);
+            return Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        }
+    }
+
     /// <summary><see cref="ShipThrough"/> without holding a thread; see <see cref="WaitDurableAsync"/>.</summary>
     internal ValueTask ShipThroughAsync(ulong lsn, CancellationToken cancellationToken = default)
     {
