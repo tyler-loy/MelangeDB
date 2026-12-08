@@ -951,8 +951,8 @@ public sealed partial class MelangeEngine : IDisposable
         return WaitAndCompleteAsync(commit);
     }
 
-    /// <summary>Whether callers take the asynchronous commit path; see <see cref="CommitLogOptions.AsyncCommit"/>.</summary>
-    internal bool AsyncCommit => _options.CommitLog.AsyncCommit;
+    /// <summary>Whether callers take the asynchronous commit path: this engine's log decides; see <see cref="FileCommitLog.AsyncCommit"/>.</summary>
+    internal bool AsyncCommit => _log.AsyncCommit;
 
     /// <summary>The checks every reducer entry point makes before anything is staged.</summary>
     private void ThrowIfCannotInvoke(string reducerName, Action<ReducerContext> body)

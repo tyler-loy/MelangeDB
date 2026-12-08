@@ -5,8 +5,9 @@ namespace MelangeDB.Core.Tests;
 
 /// <summary>
 /// The commit log's awaitable durable watermark (road-to-0.7 phase 41, step 1), alone: a local log,
-/// whose waiters keep the elected flusher, and a shipped log under <c>CommitLog:AsyncCommit</c>,
-/// whose ship loop is the only thing that ships. The engine and its callers are
+/// whose waiters keep the elected flusher, and a shipped log, whose ship loop is the only thing that
+/// ships. Which logs take which path is pinned here too: a shipped log the async one, a local log
+/// the sync one, as the owner decided at the cost gate (2026-12-08). The engine and its callers are
 /// <see cref="InvokeAsyncTests"/> and <see cref="CommitThreadsTests"/>.
 /// </summary>
 public sealed class AsyncDurableWaitTests : IDisposable
@@ -28,16 +29,47 @@ public sealed class AsyncDurableWaitTests : IDisposable
     }
 
     private FileCommitLog OpenLocal(FsyncPolicy policy = FsyncPolicy.OnCommit) =>
-        new(new CommitLogOptions { Path = _root, FsyncPolicy = policy, AsyncCommit = true }, logger: null, telemetry: null);
+        new(new CommitLogOptions { Path = _root, FsyncPolicy = policy }, logger: null, telemetry: null);
 
     private FileCommitLog OpenShipped(LatencyShipper shipper, FsyncPolicy policy = FsyncPolicy.OnCommit, int intervalMs = 60_000, bool asyncCommit = true) =>
         new(
-            new CommitLogOptions { Path = _root, FsyncPolicy = policy, FsyncIntervalMs = intervalMs, AsyncCommit = asyncCommit },
+            new CommitLogOptions { Path = _root, FsyncPolicy = policy, FsyncIntervalMs = intervalMs, CommitPath = asyncCommit ? CommitPath.Auto : CommitPath.Sync },
             logger: null,
             telemetry: null,
             durableFloor: 0,
             shipper);
 
+    [Fact]
+    public void A_local_log_takes_the_sync_path_and_a_shipped_log_the_async_one()
+    {
+        // The owner's decision at the cost gate (2026-12-08): a local log keeps the synchronous
+        // path exactly as before the phase, and only a shipped log ships from a thread of its own.
+        using (var local = OpenLocal())
+        {
+            Assert.False(local.AsyncCommit);
+            Assert.Null(local.ShipLoopThread);
+        }
+
+        using (var shipped = OpenShipped(new LatencyShipper()))
+        {
+            Assert.True(shipped.AsyncCommit);
+            Assert.NotNull(shipped.ShipLoopThread);
+        }
+    }
+
+    [Fact]
+    public void Only_the_test_override_puts_a_log_on_the_other_path()
+    {
+        using (var local = new FileCommitLog(new CommitLogOptions { Path = _root, CommitPath = CommitPath.Async }, logger: null, telemetry: null))
+        {
+            Assert.True(local.AsyncCommit);
+            Assert.Null(local.ShipLoopThread); // Nothing to ship: the elected flusher serves its waiters.
+        }
+
+        using var shipped = OpenShipped(new LatencyShipper(), asyncCommit: false);
+        Assert.False(shipped.AsyncCommit);
+        Assert.Null(shipped.ShipLoopThread);
+    }
     private static CommitRequest Request(string reducer) =>
         new(
             new Timestamp(1),

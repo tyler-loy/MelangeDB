@@ -250,7 +250,8 @@ can be measured.
 
 Steps 1 to 3 are built behind an internal switch, `CommitLog:AsyncCommit` (default `false` while the
 phase is open, undocumented), which selects, per process, whether callers take the async path or
-today's sync one. Both run from one build, so A and B differ by nothing else. Nothing in steps 5 and 6
+today's sync one. Both run from one build, so A and B differ by nothing else. (The gate has
+ run, and the switch is gone: see [Gate results](#gate-results).) Nothing in steps 5 and 6
 starts until the owner has read the numbers.
 
 **What is measured,** each as interleaved pairs (A B B A), the switch off and on:
@@ -361,7 +362,23 @@ single caller, about half a kilobyte a commit under contention, and in the game'
 players a longer handoff tail. Handoffs are not on the async path yet (step 5), so that tail is the
 callers around them, and it is the row most worth a second look before deciding.
 
-**Outcome:** keep, keep Azure only, or drop. The owner decides.
+**Outcome: keep, Azure only (the owner, 2026-12-08).** Only a shipped log's callers take the async
+path; a local log keeps today's synchronous path, unchanged. Why:
+
+- On local disk the async path misses three of the gate's bounds: about 0.6 µs more per
+  single-caller commit under `Interval` (+10% at 1 row, +19% at 10), about half a kilobyte more per
+  contended commit, and a longer handoff tail in the game's shape at 1,600 players. Its one local
+  win, 256 pool callers, is not a shape a local server runs into.
+- On Azure it is what the phase was for: the reproduction fails without it and passes with it at 16
+  and 64 shards, and the real account passes at 16 shards where it failed before.
+- The real account at 64 shards still fails on its opening burst. That is pending #363 (the
+  driver's work on threads of its own), rerun after the frozen stack is unfrozen (step 6).
+
+So the per-process switch is gone. `FileCommitLog.AsyncCommit` decides per log, true when the log
+ships to a shard store, and every caller asks the engine whose log it commits to. The one way to put
+a log on the other path is `CommitLogOptions.CommitPath`, internal, unbound and not carried into a
+shard's options, for tests and the gate tools. The trade this accepts is the one the outcome
+described: two commit paths for good, chosen by the log's kind.
 
 ## The changes, in order
 
@@ -415,6 +432,9 @@ into the tool. Whether that ships as a beta, and in which release, is decision 7
    single-caller latency, no worse on contention and the game's shape, a pass on Azure where today
    fails), with keep, keep-Azure-only and drop as the three answers, and the owner choosing. The
    switch is internal and is removed whichever way it goes.
+   **Decided (the owner, 2026-12-08): keep, Azure only.** The gate ran and the owner chose from its
+   numbers; see [the outcome](#gate-results). Shipped logs take the async path, local logs the sync
+   one, and the switch became a per-log choice with a test-only override.
 
 ## Not in this phase
 

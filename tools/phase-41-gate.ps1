@@ -13,8 +13,10 @@
       2. Azure, reproduction: tools/MelangeDB.StorageThreads on the default pool with
          DOTNET_PROCESSOR_COUNT=4, at 16 and 64 shards, --async-commit false then true.
       3. The game's shape: the load tool's `all` at 1,200 and 1,600 players, phase 36's shape
-         (--nodes 4 --world-blocks 4x4 --block-chunks 8x8 --aoi 2), B through
-         MelangeDb__CommitLog__AsyncCommit=true. About ten minutes a run; -SkipLoad leaves it out.
+         (--nodes 4 --world-blocks 4x4 --block-chunks 8x8 --aoi 2). Its logs are local, and since the
+         owner kept the async path for shipped logs only (2026-12-08) a local log always takes the sync
+         path, so these runs are one arm, twice, as a regression check. About ten minutes a run;
+         -SkipLoad leaves it out. (The gate itself ran B through a configuration switch since removed.)
 
     Every run's whole output is kept beside results.md, which holds the tables. Fill the plan's
     "Gate results" section from it.
@@ -162,11 +164,11 @@ if (-not $SkipLoad) {
     Write-Results '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |'
     foreach ($playerCount in $Players) {
         $run = 0
-        foreach ($arm in $order) {
+        foreach ($arm in @('A', 'A')) {
             $run++
             $log = Join-Path $OutDir "load-$playerCount-$run-$arm.log"
             $csv = Join-Path $OutDir "load-$playerCount-$run-$arm.csv"
-            $null = Invoke-Logged $log @{ MelangeDb__CommitLog__AsyncCommit = $(if ($arm -eq 'B') { 'true' } else { 'false' }) } (@(
+            $null = Invoke-Logged $log @{} (@(
                 'dotnet', 'run', '--project', 'tools/MelangeDB.LoadTest', '-c', 'Release', '--no-build', '--',
                 'all', '--players', "$playerCount", '--out', $csv) + $LoadArgs)
             $summary = Find-Line $log '^LOADTEST RESULT='

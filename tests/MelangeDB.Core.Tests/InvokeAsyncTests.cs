@@ -9,7 +9,9 @@ namespace MelangeDB.Core.Tests;
 /// <c>Invoke</c>'s locked portion and completion and differs only in awaiting durability, so one
 /// table of cases runs through both and every case must come out the same: the result or the
 /// exception, the transaction counter's outcome, the reducer span's outcome, and the slow-reducer
-/// warning, for both isolation levels.
+/// warning, for both isolation levels, on a local log and on a shipped one. Since the cost gate only a
+/// shipped log's callers take the async path (the owner, 2026-12-08), but <c>InvokeAsync</c> is public
+/// and keeps its contract on either.
 /// </summary>
 public sealed class InvokeAsyncTests
 {
@@ -35,17 +37,27 @@ public sealed class InvokeAsyncTests
         }),
         new("rejection", static _ => { }, static _ => throw new RejectedException("not allowed")),
         new("guard", static harness => harness.Engine.AddCommitGuard(new Guard { RefuseWrite = true }), Insert),
-        new("durability", static harness => ((FileCommitLog)harness.Engine.Log).FlushFaultInjection = static () => throw new IOException("the disk is gone"), Insert),
+        new("durability", static harness =>
+        {
+            // A local log's fsync fails, or a shipped log's storage refuses the shipment.
+            if (harness.Shipper is { } shipper)
+                shipper.Fail = new IOException("the storage is gone");
+            else
+                ((FileCommitLog)harness.Engine.Log).FlushFaultInjection = static () => throw new IOException("the disk is gone");
+        }, Insert),
         new("outcome-unknown", static harness => harness.Engine.AddCommitGuard(new Guard { RefuseAcknowledgement = true }), Insert),
     ];
 
-    public static TheoryData<string, Isolation> CaseNames()
+    public static TheoryData<string, Isolation, bool> CaseNames()
     {
-        var data = new TheoryData<string, Isolation>();
+        var data = new TheoryData<string, Isolation, bool>();
         foreach (var @case in Cases)
         {
-            data.Add(@case.Name, Isolation.Serialized);
-            data.Add(@case.Name, Isolation.Snapshot);
+            foreach (var shipped in new[] { false, true })
+            {
+                data.Add(@case.Name, Isolation.Serialized, shipped);
+                data.Add(@case.Name, Isolation.Snapshot, shipped);
+            }
         }
 
         return data;
@@ -56,12 +68,12 @@ public sealed class InvokeAsyncTests
 
     [Theory]
     [MemberData(nameof(CaseNames))]
-    public async Task Both_entry_points_give_the_same_result_outcome_span_and_warning(string name, Isolation isolation)
+    public async Task Both_entry_points_give_the_same_result_outcome_span_and_warning(string name, Isolation isolation, bool shipped)
     {
         var @case = Cases.Single(c => c.Name == name);
 
-        var sync = await ObserveAsync(@case, isolation, Entry.Sync);
-        var async = await ObserveAsync(@case, isolation, Entry.Async);
+        var sync = await ObserveAsync(@case, isolation, Entry.Sync, shipped);
+        var async = await ObserveAsync(@case, isolation, Entry.Async, shipped);
 
         Assert.Equal(sync.Result, async.Result);
         Assert.Equal(sync.Outcomes, async.Outcomes);
@@ -82,11 +94,12 @@ public sealed class InvokeAsyncTests
 
     private sealed record Observation(string Result, string[] Outcomes, string? SpanOutcome, string[] Warnings);
 
-    private static async Task<Observation> ObserveAsync(Case @case, Isolation isolation, Entry entry)
+    private static async Task<Observation> ObserveAsync(Case @case, Isolation isolation, Entry entry, bool shipped)
     {
         var reducer = $"{@case.Name}-{isolation}-{entry}-{Guid.NewGuid():N}";
         using var logs = new LogCapture();
-        using var harness = new EngineHarness(loggerFactory: logs);
+        using var harness = new EngineHarness(loggerFactory: logs, shipper: shipped ? new LatencyShipper() : null);
+        Assert.Equal(shipped, harness.Engine.AsyncCommit);
         harness.Options.Telemetry.SlowReducerMs = 0;
         @case.Arrange(harness);
 
@@ -244,7 +257,7 @@ public sealed class InvokeAsyncTests
         var options = new MelangeDbOptions
         {
             HotStore = { Path = Path.Combine(root, "hot") },
-            CommitLog = { Path = Path.Combine(root, "log"), AsyncCommit = true },
+            CommitLog = { Path = Path.Combine(root, "log") },
             Snapshots = { Enabled = true, IntervalTransactions = 1, TruncateLog = false },
         };
         var engine = new MelangeEngine(
@@ -282,7 +295,7 @@ public sealed class InvokeAsyncTests
         var options = new MelangeDbOptions
         {
             HotStore = { Path = Path.Combine(root, "hot") },
-            CommitLog = { Path = Path.Combine(root, "log"), AsyncCommit = true, FsyncPolicy = FsyncPolicy.Interval, FsyncIntervalMs = 60_000 },
+            CommitLog = { Path = Path.Combine(root, "log"), FsyncPolicy = FsyncPolicy.Interval, FsyncIntervalMs = 60_000 },
         };
         var engine = new MelangeEngine(
             options, EngineHarness.GeneratedRegistry(typeof(TerrainChunk)), null, null, null, 0, null, warmStartSource: null,

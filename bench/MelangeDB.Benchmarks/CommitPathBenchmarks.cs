@@ -70,7 +70,7 @@ public class CommitPathBenchmarks : IDisposable
         var options = new MelangeDbOptions
         {
             HotStore = { Path = Path.Combine(_root, "hot"), MemoryBudgetBytes = 64 * 1024 * 1024 },
-            CommitLog = { Path = Path.Combine(_root, "log"), FsyncPolicy = Fsync, AsyncCommit = AsyncCommit },
+            CommitLog = { Path = Path.Combine(_root, "log"), FsyncPolicy = Fsync, CommitPath = AsyncCommit ? CommitPath.Async : CommitPath.Sync },
             Snapshots = { Enabled = false },
         };
         Directory.CreateDirectory(options.HotStore.Path);

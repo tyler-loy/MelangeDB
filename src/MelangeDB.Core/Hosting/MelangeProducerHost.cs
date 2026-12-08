@@ -223,7 +223,7 @@ public sealed class MelangeProducerHost
         var log = _engine.Log;
         if (lsn > log.DurableLsn)
         {
-            // Under CommitLog:AsyncCommit awaited without a thread (road-to-0.7 phase 41).
+            // On a shipped log awaited without a thread (road-to-0.7 phase 41).
             if (_engine.AsyncCommit)
                 await log.WaitDurableAsync(lsn).ConfigureAwait(false);
             else
