@@ -1,4 +1,3 @@
-using MelangeDB.Cli;
 using MelangeDB.Core;
 using MelangeDB.Storage.AzureBlob;
 using Xunit;
@@ -6,28 +5,23 @@ using Xunit;
 namespace MelangeDB.Cluster.Tests;
 
 /// <summary>
-/// <c>melange shards push|pull</c> (road-to-0.6 phase 39 step 4), run as the command against Azurite:
-/// a filesystem cluster moves to Azure Blob shard storage and back, a restored backup reaches Azure,
-/// and the command refuses what would lose or mix data, or put a secret on its command line.
+/// The Azure Blob driver's push and pull (road-to-0.6 phase 39 step 4) between real clusters, against
+/// Azurite: a filesystem cluster moves to Azure Blob shard storage and back, and a restored backup
+/// reaches Azure. The driver's refusals are TransferTests' (MelangeDB.Storage.AzureBlob.Tests). There
+/// is no <c>melange shards push|pull</c> in the 0.6.0 tool: the driver package is not published.
 /// </summary>
 [Collection(AzureClusterCollection.Name)]
 public sealed class ShardTransferClusterTests : IAsyncLifetime
 {
     private const string BackupOwnerRole = "melange-backup-owner";
     private readonly string _root = Directory.CreateTempSubdirectory("melange-transfer-").FullName;
-    private readonly string _variable = "MELANGE_TEST_SHARD_BLOBS_" + Guid.NewGuid().ToString("N")[..8].ToUpperInvariant();
     private string _connectionString = "";
 
     /// <summary>Skips every test here when Azurite cannot run.</summary>
-    public async ValueTask InitializeAsync()
-    {
-        _connectionString = await AzuriteForClusters.ConnectionStringAsync();
-        Environment.SetEnvironmentVariable(_variable, _connectionString);
-    }
+    public async ValueTask InitializeAsync() => _connectionString = await AzuriteForClusters.ConnectionStringAsync();
 
     public ValueTask DisposeAsync()
     {
-        Environment.SetEnvironmentVariable(_variable, null);
         try
         {
             Directory.Delete(_root, recursive: true);
@@ -38,9 +32,6 @@ public sealed class ShardTransferClusterTests : IAsyncLifetime
 
         return ValueTask.CompletedTask;
     }
-
-    /// <summary>What <c>--azure-blob</c> is given: the connection string's variable, or a real account's endpoint.</summary>
-    private string Account => AzuriteForClusters.Endpoint ?? $"env:{_variable}";
 
     [Fact]
     public async Task A_filesystem_cluster_moves_to_azure_by_push_and_back_by_pull_with_every_row_epoch_and_originator()
@@ -67,9 +58,9 @@ public sealed class ShardTransferClusterTests : IAsyncLifetime
             Assert.NotNull(fs.ShardOf(12).Engine.TakeSnapshot());
         }
 
-        var (pushed, pushOutput) = Run("push", Path.Combine(world, "shards"), "--azure-blob", Account, "--container", container, "--prefix", "world");
-        Assert.True(pushed == 0, pushOutput);
-        Assert.Contains("Pushed 3 shard(s)", pushOutput);
+        var pushed = Storage(container, "world").Push(Path.Combine(world, "shards"));
+        Assert.Equal([11UL, 12UL, 13UL], pushed.Shards.Select(s => s.Shard).Order());
+        Assert.Empty(pushed.Skipped);
 
         // The same hub, its nodes now on Azure storage: each shard is served with what it had.
         await using (var azure = await StartAzureAsync(world, container))
@@ -91,9 +82,8 @@ public sealed class ShardTransferClusterTests : IAsyncLifetime
 
         // And back, to a filesystem cluster under the same hub's history.
         var back = Path.Combine(_root, "back");
-        var (pulled, pullOutput) = Run("pull", "--azure-blob", Account, "--container", container, "--prefix", "world", "-o", Path.Combine(back, "shards"));
-        Assert.True(pulled == 0, pullOutput);
-        Assert.Contains("Pulled 3 shard(s)", pullOutput);
+        var pulled = Storage(container, "world").Pull(Path.Combine(back, "shards"));
+        Assert.Equal([11UL, 12UL, 13UL], pulled.Shards.Select(s => s.Shard).Order());
         CopyDirectory(Path.Combine(world, "hub"), Path.Combine(back, "hub"));
         await using var again = await ClusterFixture.StartAsync(shardNodes: 2, dataRoot: back);
         foreach (var (shard, count) in mobs)
@@ -135,8 +125,8 @@ public sealed class ShardTransferClusterTests : IAsyncLifetime
         var restored = Path.Combine(_root, "restored");
         var summary = MelangeBackup.Restore(archive, restored);
         var container = NewContainer();
-        var (pushed, output) = Run("push", Path.Combine(restored, "shards"), "--azure-blob", Account, "--container", container);
-        Assert.True(pushed == 0, output);
+        var pushed = Storage(container).Push(Path.Combine(restored, "shards"));
+        Assert.Equal([21UL, 22UL], pushed.Shards.Select(s => s.Shard).Order());
 
         var reborn = Path.Combine(_root, "reborn");
         Directory.CreateDirectory(Path.Combine(reborn, "hub"));
@@ -153,62 +143,22 @@ public sealed class ShardTransferClusterTests : IAsyncLifetime
         azure.ShardOf(21).ReducerHost.Call("SpawnMob", ClusterFixture.Caller, 21u, 9);
     }
 
-    [Fact]
-    public void The_command_refuses_a_missing_directory_a_container_that_holds_a_shard_and_a_secret_on_its_command_line()
+    /// <summary>
+    /// The storage a push or a pull reaches: Azurite's connection string, or a real account's endpoint
+    /// signed in with DefaultAzureCredential. Requests are retried for 30 s, as a tool nothing waits on can.
+    /// </summary>
+    private AzureBlobShardStorage Storage(string container, string prefix = "") => new(new ClusterOptions
     {
-        var container = NewContainer();
-        var (missing, missingOutput) = Run("push", Path.Combine(_root, "missing"), "--azure-blob", Account, "--container", container);
-        Assert.Equal(1, missing);
-        Assert.Contains("does not exist", missingOutput);
-
-        // A shard of the container's own, and one to push: the container is not overwritten.
-        var storage = new AzureBlobShardStorage(new ClusterOptions
+        ShardStorage = ShardStorageKind.AzureBlob,
+        FailureTimeoutMs = 30_000,
+        AzureBlob =
         {
-            ShardStorage = ShardStorageKind.AzureBlob,
-            AzureBlob =
-            {
-                ConnectionString = AzuriteForClusters.Endpoint is null ? _connectionString : "",
-                ServiceUri = AzuriteForClusters.Endpoint ?? "",
-                Container = container,
-            },
-        });
-        storage.Open(new ShardStoreRequest
-        {
-            Shard = 7,
-            Term = 1,
-            Options = new MelangeDbOptions { Cluster = { ShardDataPath = Path.Combine(_root, "direct") } },
-        }).Dispose();
-        var source = Path.Combine(_root, "source");
-        Directory.CreateDirectory(Path.Combine(source, "shard-1", "log"));
-        File.WriteAllBytes(Path.Combine(source, "shard-1", "log", "melange.log"), []);
-        var (held, heldOutput) = Run("push", source, "--azure-blob", Account, "--container", container);
-        Assert.Equal(1, held);
-        Assert.Contains("already holds shard(s) 7", heldOutput);
-        Assert.Equal([7UL], storage.ListShards());
-
-        // A connection string or a SAS token never goes on the command line; an unset variable is named.
-        var (inline, inlineOutput) = Run("push", source, "--azure-blob", "DefaultEndpointsProtocol=https;AccountName=a;AccountKey=b", "--container", container);
-        Assert.Equal(2, inline);
-        Assert.Contains("never goes on the command line", inlineOutput);
-        var (sas, sasOutput) = Run("pull", "--azure-blob", "https://a.blob.core.windows.net/?sv=1&sig=2", "-o", Path.Combine(_root, "pulled"));
-        Assert.Equal(2, sas);
-        Assert.Contains("SAS token", sasOutput);
-        var (unset, unsetOutput) = Run("pull", "--azure-blob", "env:MELANGE_TEST_NOT_SET_" + Guid.NewGuid().ToString("N"), "-o", Path.Combine(_root, "pulled"));
-        Assert.Equal(2, unset);
-        Assert.Contains("is not set", unsetOutput);
-        Assert.False(Directory.Exists(Path.Combine(_root, "pulled")));
-
-        Assert.Equal(2, Run("push", "--azure-blob", Account).Code);
-        Assert.Equal(2, Run("pull", source, "--azure-blob", Account).Code);
-    }
-
-    private static (int Code, string Output) Run(params string[] args)
-    {
-        using var output = new StringWriter();
-        using var error = new StringWriter();
-        var code = ShardsCommand.Run(args, output, error);
-        return (code, output + error.ToString());
-    }
+            ConnectionString = AzuriteForClusters.Endpoint is null ? _connectionString : "",
+            ServiceUri = AzuriteForClusters.Endpoint ?? "",
+            Container = container,
+            Prefix = prefix,
+        },
+    });
 
     private Task<ClusterFixture> StartAzureAsync(string dataRoot, string container, string prefix = "world") =>
         ClusterFixture.StartAsync(

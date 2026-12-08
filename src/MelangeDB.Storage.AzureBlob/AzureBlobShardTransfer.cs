@@ -51,7 +51,7 @@ public sealed partial class AzureBlobShardStorage
 
     private string PushUnfinished(PushMarker marker) =>
         $"A push of shard(s) {string.Join(", ", marker.Shards)} into the {Where}, started {marker.Started:u}, has not finished, so " +
-        "the storage may hold only some of them. Run `melange shards push` again from the same directory to finish it.";
+        "the storage may hold only some of them. Run the push again from the same directory to finish it.";
 
     /// <summary>
     /// Beta. Writes a stopped filesystem cluster's shards into this storage, which must hold no shard:

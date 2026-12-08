@@ -1,6 +1,6 @@
 {
   "format": 2,
-  "generator": "0.5.4.0",
+  "generator": "0.6.1.0",
   "schemaHash": "a3fd3b02a0d85421d622cd06d48ba72a214bc24c9891893a0ced72deb614ecf9",
   "module": "MelangeDB.Conformance",
   "enums": [

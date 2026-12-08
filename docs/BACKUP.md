@@ -289,7 +289,11 @@ hub's whole-cluster form covers every shard engine without either.
 `--check` walks a restored cluster directory engine by engine, in the layout the restore wrote.
 `--at-lsn` does not apply to it, for the reason above: one LSN names no cross-shard moment.
 
-### A cluster whose shards are in Azure Blob storage (beta)
+### A cluster whose shards are in Azure Blob storage (not shipped in 0.6.0)
+
+> The Azure Blob shard storage driver is not published in 0.6.0, and the 0.6.0 tool has no
+> `melange shards push` or `pull` ([CLUSTERING.md](CLUSTERING.md#shards-on-azure-blob-storage-not-shipped-in-060)).
+> This and the next section describe it as built on `main`, for a cluster built from source.
 
 With `Cluster:ShardStorage = AzureBlob` the shards are in the storage account, not in a directory the
 hub reaches, so the hub reads the account. **Register the storage on the hub as well**
@@ -297,7 +301,7 @@ hub reaches, so the hub reads the account. **Register the storage on the hub as 
 refused rather than leaving every shard out.
 
 **A cluster backup is refused while the hub is refusing a node for its shard storage**
-([CLUSTERING.md](CLUSTERING.md#shards-on-azure-blob-storage-beta)), on either kind: a hub left on
+([CLUSTERING.md](CLUSTERING.md#shards-on-azure-blob-storage-not-shipped-in-060)), on either kind: a hub left on
 `FileSystem` beside `AzureBlob` nodes would otherwise archive its own empty shard directory and report
 success. The refusal clears when the node is accepted, or once it has not asked for six failure
 timeouts (at least 30 s). The hub only knows what nodes have told it, so in the moment after a hub
@@ -318,13 +322,22 @@ the time the hub spends fetching.
 
 ### Restoring into Azure Blob storage: restore, then push
 
-A restore writes directories, and `melange shards push` (beta) writes shard directories into an account.
+A restore writes directories, and the driver's push (`AzureBlobShardStorage.Push`; the
+`melange shards push` command is not in the 0.6.0 tool) writes shard directories into an account.
 Together they put a cluster archive, from either kind of cluster, back into Azure Blob storage:
 
 ```bash
 melange restore cluster.mbak -o ./restored
-export MELANGE_SHARD_BLOBS='<connection string>'   # or give the endpoint and use DefaultAzureCredential
-melange shards push ./restored/shards --azure-blob env:MELANGE_SHARD_BLOBS --container world-restored
+```
+
+```csharp
+// MelangeDB.Storage.AzureBlob, built from source: it is not published in 0.6.0.
+var storage = new AzureBlobShardStorage(new ClusterOptions
+{
+    ShardStorage = ShardStorageKind.AzureBlob,
+    AzureBlob = { ServiceUri = "https://<account>.blob.core.windows.net", Container = "world-restored" },
+});
+storage.Push("./restored/shards", Console.WriteLine);
 ```
 
 Then point the hub's `CommitLog:Path` at `restored/hub/` as for any cluster restore, set
@@ -335,16 +348,15 @@ what the archive held for it: its restored rows, the fresh epoch the restore gav
 originator, which the push also reserves in the account.
 
 - **The push needs a container, or a prefix, that holds no shard.** It refuses one that does rather
-  than mix two worlds: restore next to production, not over it. Use a new container or `--prefix`.
+  than mix two worlds: restore next to production, not over it. Use a new container or prefix.
 - **A push that stops part way leaves the account marked unfinished.** No node registers against it and
-  `melange shards pull` refuses it, so no cluster runs with some shards missing. Run the same command
+  a pull refuses it, so no cluster runs with some shards missing. Run the same push
   again: shards that arrived whole are kept, after checking them against the directory, and the rest
   are written. Nothing is overwritten, since every blob is created only if it is absent.
-- `--azure-blob` takes the account's endpoint (`https://<account>.blob.core.windows.net`, signed in with
-  `DefaultAzureCredential`) or `env:NAME`, an environment variable holding a connection string. A
-  connection string or a SAS token on the command line is refused. `--container` defaults to
-  `melange-shards`, as `Cluster:AzureBlob:Container` does.
+- The account is named by the `Cluster:AzureBlob:*` settings: `ServiceUri`
+  (`https://<account>.blob.core.windows.net`, signed in with `DefaultAzureCredential`) or
+  `ConnectionString`. `Container` defaults to `melange-shards`.
 
-The reverse, `melange shards pull`, writes what an account holds into a directory a filesystem cluster
+The reverse, the driver's `Pull`, writes what an account holds into a directory a filesystem cluster
 boots from. It is not a backup: it carries no hub, and a cluster archive from the hub is still the way
 to capture a whole world ([CLUSTERING.md](CLUSTERING.md#moving-a-cluster-between-a-filesystem-and-azure-blob-storage)).
