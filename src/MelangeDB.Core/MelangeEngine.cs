@@ -1250,7 +1250,8 @@ public sealed partial class MelangeEngine : IDisposable
     /// <see cref="ShipThrough"/> without holding a thread: completes when the storage has accepted
     /// <paramref name="lsn"/>. See <see cref="FileCommitLog.ShipThroughAsync"/>.
     /// </summary>
-    internal ValueTask ShipThroughAsync(ulong lsn) => _log.ShipThroughAsync(lsn);
+    internal ValueTask ShipThroughAsync(ulong lsn, CancellationToken cancellationToken = default) =>
+        _log.ShipThroughAsync(lsn, cancellationToken);
 
     /// <summary>The locked portion of <see cref="ApplyInternal"/>; null when nothing was appended.</summary>
     private CommitRecord? CommitInternal(
