@@ -38,6 +38,14 @@ public static class ServiceCollectionExtensions
         services.AddOptions<MelangeDbOptions>().Configure<Microsoft.Extensions.Configuration.IConfiguration>(
             static (_, configuration) => RefuseRemovedPagedEngine(configuration));
 
+        // Phase 41's switch is internal, so the binder above does not see it; see CommitLogOptions.AsyncCommit.
+        services.AddOptions<MelangeDbOptions>().Configure<Microsoft.Extensions.Configuration.IConfiguration>(
+            static (options, configuration) =>
+            {
+                if (bool.TryParse(configuration[$"{ConfigurationSection}:CommitLog:AsyncCommit"], out var asyncCommit))
+                    options.CommitLog.AsyncCommit = asyncCommit;
+            });
+
         var builder = new MelangeDbBuilder(services);
         configure(builder);
 
