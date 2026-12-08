@@ -42,7 +42,7 @@ internal sealed class MelangeSocketConnection : IDeltaSink
     private ConflatedDelta? _openDelta; // Under the engine's write lock: the queue's tail while it may still merge (phase 37).
     private byte[]? _heldDelta; // Sender-loop only: a delta held back behind a fresh stream's first chunk.
 
-    // Sender-loop only, under CommitLog:AsyncCommit: a delta taken from the lane and held at the
+    // Sender-loop only, on a shipped log: a delta taken from the lane and held at the
     // durability gate while the loop awaits its LSN (road-to-0.7 phase 41).
     private (TransactionUpdateFrame Frame, int Length)? _gatedDelta;
     private long _lastReceivedTicks;
@@ -589,7 +589,7 @@ internal sealed class MelangeSocketConnection : IDeltaSink
     }
 
     /// <summary>
-    /// <see cref="HandleCallReducer"/> under <c>CommitLog:AsyncCommit</c> (road-to-0.7 phase 41):
+    /// <see cref="HandleCallReducer"/> on a shipped log (road-to-0.7 phase 41):
     /// the same call, reply and error mapping, with the durability wait awaited rather than held.
     /// </summary>
     private async Task HandleCallReducerAsync(CallReducerFrame call)
@@ -880,7 +880,7 @@ internal sealed class MelangeSocketConnection : IDeltaSink
 
     /// <summary>
     /// An egress gate on the receive loop (a subscription's anchor, a resume's head): blocks as it
-    /// always did, or under <c>CommitLog:AsyncCommit</c> awaits without holding the thread
+    /// always did, or on a shipped log awaits without holding the thread
     /// (road-to-0.7 phase 41).
     /// </summary>
     private ValueTask WaitEgressDurableAsync(ulong lsn)
@@ -1185,7 +1185,7 @@ internal sealed class MelangeSocketConnection : IDeltaSink
             // minting an epoch, re-mints the same LSNs for different records, and a cursor acked
             // on the untold record would then silently diverge. The wait is bounded by one flush:
             // the record's own committer is parked on the same fsync. Synthetic re-scope frames
-            // carry LSN 0 and gate on nothing. Under CommitLog:AsyncCommit the frame is held here
+            // carry LSN 0 and gate on nothing. On a shipped log the frame is held here
             // and the send loop awaits its durability instead of this thread blocking on it.
             if (frame.Lsn > 0)
             {

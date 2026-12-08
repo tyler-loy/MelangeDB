@@ -39,7 +39,7 @@ public sealed class CommitThreadsTests
         var options = new MelangeDbOptions
         {
             HotStore = { Path = Path.Combine(root, "hot") },
-            CommitLog = { Path = Path.Combine(root, "log"), AsyncCommit = true },
+            CommitLog = { Path = Path.Combine(root, "log") },
             Telemetry = { Enabled = false },
         };
         var engine = new MelangeEngine(

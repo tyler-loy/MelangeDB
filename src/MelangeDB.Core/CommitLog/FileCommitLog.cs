@@ -131,10 +131,10 @@ public sealed class FileCommitLog : ICommitLog
     // Phase 41: callers that await durability rather than park in Monitor.Wait. Ordered by LSN and
     // guarded by _flushGate; whoever advances _durableLsn completes the covered ones, and whatever
     // fails the log fails the rest. Empty unless something calls WaitDurableAsync, which the
-    // engine and the transports do only under CommitLog:AsyncCommit.
+    // engine and the transports do only where AsyncCommit is true: on a shipped log.
     private readonly PriorityQueue<TaskCompletionSource, ulong> _waiters = new();
 
-    // A shipped log's own shipping thread, under CommitLog:AsyncCommit; null otherwise, and then
+    // A shipped log's own shipping thread, where AsyncCommit is true; null otherwise, and then
     // the elected flusher and the Interval timer ship as they always did. Signals are guarded by
     // _flushGate, and the loop sleeps in Monitor.Wait on it.
     private readonly Thread? _shipLoop;
@@ -214,7 +214,13 @@ public sealed class FileCommitLog : ICommitLog
             throw;
         }
 
-        if (shipper is not null && options.AsyncCommit)
+        AsyncCommit = options.CommitPath switch
+        {
+            CommitPath.Sync => false,
+            CommitPath.Async => true,
+            _ => shipper is not null,
+        };
+        if (shipper is not null && AsyncCommit)
         {
             _shipLoop = new Thread(ShipLoop) { IsBackground = true, Name = "MelangeDB log shipper" };
             _shipLoop.Start();
@@ -232,6 +238,14 @@ public sealed class FileCommitLog : ICommitLog
 
     /// <summary>Whether durability is a shard store's, rather than this file's fsync.</summary>
     internal bool IsShipped => _shipper is not null;
+
+    /// <summary>
+    /// Whether this log's callers await durability rather than block a thread on it (road-to-0.7
+    /// phase 41, kept for shipped logs only by the owner on 2026-12-08): true for a shipped log, whose
+    /// durable wait is a network round trip, and false for a local one, which keeps the synchronous
+    /// path unchanged. Only <see cref="CommitLogOptions.CommitPath"/>, for tests, changes it.
+    /// </summary>
+    internal bool AsyncCommit { get; }
 
     /// <summary>
     /// The newest LSN that may be told to anything that keeps it and can outlive this process: a

@@ -1,4 +1,5 @@
 using MelangeDB.Core;
+using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
 namespace MelangeDB.Transport.Tests;
@@ -14,8 +15,10 @@ namespace MelangeDB.Transport.Tests;
 public class DurabilityGateTests
 {
     /// <remarks>
-    /// Run both ways round <c>CommitLog:AsyncCommit</c> (road-to-0.7 phase 41): under the switch the
-    /// send loop awaits the watermark instead of blocking on it, and a socket call awaits its commit.
+    /// Run on both commit paths (road-to-0.7 phase 41). This host's log is local, so it takes the
+    /// synchronous path, as every local log does since the owner kept the async path for shipped
+    /// logs (2026-12-08); the async case forces it through the test-only override, so the send
+    /// loop's awaited gate and a socket call's awaited commit are covered on a real socket.
     /// </remarks>
     [Theory]
     [InlineData(false)]
@@ -23,7 +26,8 @@ public class DurabilityGateTests
     public async Task A_subscriber_receives_no_delta_before_its_record_is_durable(bool asyncCommit)
     {
         var ct = TestContext.Current.CancellationToken;
-        await using var host = await TransportTestHost.StartAsync(new() { ["MelangeDb:CommitLog:AsyncCommit"] = asyncCommit ? "true" : "false" });
+        await using var host = await TransportTestHost.StartAsync(services: services => services.PostConfigure<MelangeDbOptions>(
+            options => options.CommitLog.CommitPath = asyncCommit ? CommitPath.Async : CommitPath.Auto));
         Assert.Equal(asyncCommit, host.Engine.AsyncCommit);
         await using var client = host.CreateClient();
         await client.ConnectAsync(ct);

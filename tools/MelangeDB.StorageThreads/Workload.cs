@@ -75,7 +75,7 @@ internal sealed class Workload
             var options = new MelangeDbOptions
             {
                 HotStore = { Path = Path.Combine(_root, "hot", $"shard-{shardKey}") },
-                CommitLog = { FsyncPolicy = FsyncPolicy.OnCommit, AsyncCommit = _settings.AsyncCommit },
+                CommitLog = { FsyncPolicy = FsyncPolicy.OnCommit, CommitPath = _settings.AsyncCommit switch { true => CommitPath.Async, false => CommitPath.Sync, null => CommitPath.Auto } },
                 Resume = { RetentionWindowSeconds = 0 },
                 Telemetry = { Enabled = false },
                 Cluster = { ShardDataPath = ShardDataPath(node) },
@@ -165,9 +165,10 @@ internal sealed class Workload
             var started = Stopwatch.GetTimestamp();
             try
             {
-                // Phase 41's two arms: under the switch the caller awaits its commit and gives its
-                // thread back while the log ships; without it the thread waits the shipment out.
-                if (_settings.AsyncCommit)
+                // Phase 41's two paths, as the engine's log decides: on the async one the caller awaits
+                // its commit and gives its thread back while the log ships; on the sync one the thread
+                // waits the shipment out.
+                if (shard.Engine.AsyncCommit)
                     await shard.Engine.InvokeAsync("move", caller, ctx => ctx.Db.Move.Insert(new Move { Caller = id, At = started })).ConfigureAwait(false);
                 else
                     shard.Engine.Invoke("move", caller, ctx => ctx.Db.Move.Insert(new Move { Caller = id, At = started }));

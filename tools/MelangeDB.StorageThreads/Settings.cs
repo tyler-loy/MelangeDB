@@ -39,7 +39,8 @@ internal sealed class Settings
 
     public bool CallersOnThreads { get; private set; }
 
-    public bool AsyncCommit { get; private set; }
+    /// <summary>Null: the log decides (a shipped log, which every shard here is, takes the async path).</summary>
+    public bool? AsyncCommit { get; private set; }
 
     public string? BlobConnectionString { get; private set; }
 
@@ -51,8 +52,9 @@ internal sealed class Settings
 
           --driver memory|blob       an in-memory store with the latency below (default), or the
                                      blob driver on Azurite in Docker (or --blob-connection-string)
-          --async-commit true|false  CommitLog:AsyncCommit, road-to-0.7 phase 41: callers await the
-                                     commit instead of holding their thread through it (false)
+          --async-commit true|false  force road-to-0.7 phase 41's commit path: true, callers await the
+                                     commit; false, they hold their thread through it, as before the
+                                     phase (default: the log decides, and a shipped log is async)
           --blob-connection-string S the blob driver against this account or emulator, not Docker
           --blob-uri U               the blob driver against this account's blob endpoint, signed
                                      in with DefaultAzureCredential (a VM's managed identity);
@@ -145,7 +147,7 @@ internal sealed class Settings
         CultureInfo.InvariantCulture,
         $"driver {Driver}, {Shards} shards on {Nodes} nodes, {Rate} calls/s from {Connections} callers, {DurationSeconds}s; " +
         $"callers on {(CallersOnThreads ? "threads of their own" : "pool threads")}; " +
-        $"commit {(AsyncCommit ? "async" : "sync")}; storage latency {LatencyMs} ms ({TailPercent}% at ~{TailMs} ms), min append {MinAppendMs} ms, deadline {FailureTimeoutMs} ms; " +
+        $"commit {AsyncCommit switch { true => "async (forced)", false => "sync (forced)", null => "as the log decides" }}; storage latency {LatencyMs} ms ({TailPercent}% at ~{TailMs} ms), min append {MinAppendMs} ms, deadline {FailureTimeoutMs} ms; " +
         $"{Cursors} saved files/shard every {CursorMs} ms; replicas {(Replicas ? "on" : "off")}; " +
         $"min threads {(MinThreads > 0 ? MinThreads.ToString(CultureInfo.InvariantCulture) : "default")}");
 }

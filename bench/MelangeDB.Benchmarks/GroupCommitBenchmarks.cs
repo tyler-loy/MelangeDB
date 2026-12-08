@@ -19,8 +19,8 @@ namespace MelangeDB.Benchmarks;
 /// </para>
 /// <para>
 /// Road-to-0.7 phase 41's cost gate adds two things. <see cref="AsyncCommit"/> runs every row both
-/// ways round the internal <c>CommitLog:AsyncCommit</c> switch: off, callers block in <c>Invoke</c>
-/// as today; on, they await <c>InvokeAsync</c>. And a 256-caller row whose callers are pool
+/// ways round the commit path, forced on this local log (<c>CommitLogOptions.CommitPath</c>, internal):
+/// sync, callers block in <c>Invoke</c> as today; async, they await <c>InvokeAsync</c>. And a 256-caller row whose callers are pool
 /// work items rather than threads of their own, as a server's connections are: there a blocked
 /// caller holds a pool thread, which is the cost the phase exists to remove.
 /// </para>
@@ -56,7 +56,7 @@ public class GroupCommitBenchmarks : IDisposable
         var options = new MelangeDbOptions
         {
             HotStore = { Path = Path.Combine(_root, "hot"), MemoryBudgetBytes = 64 * 1024 * 1024 },
-            CommitLog = { Path = Path.Combine(_root, "log"), FsyncPolicy = FsyncPolicy.OnCommit, AsyncCommit = AsyncCommit },
+            CommitLog = { Path = Path.Combine(_root, "log"), FsyncPolicy = FsyncPolicy.OnCommit, CommitPath = AsyncCommit ? CommitPath.Async : CommitPath.Sync },
             Snapshots = { Enabled = false },
         };
         Directory.CreateDirectory(options.HotStore.Path);

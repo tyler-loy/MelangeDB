@@ -43,7 +43,7 @@ internal static class MelangeHttpEndpoints
             var encoded = ReducerArguments.Encode(arguments);
             var source = CallSource.Client(session.IsGuest);
 
-            // Under CommitLog:AsyncCommit the durability wait is awaited, not held (road-to-0.7 phase 41).
+            // On a shipped log the durability wait is awaited, not held (road-to-0.7 phase 41).
             var lsn = transport.Engine.AsyncCommit
                 ? await transport.Reducers.CallAsync(
                     reducer, session.Identity, ConnectionId.None, encoded, source: source, claims: session.CapturedClaims).ConfigureAwait(false)

@@ -924,15 +924,26 @@ public sealed class CommitLogOptions
     internal long? Term { get; set; }
 
     /// <summary>
-    /// Road-to-0.7 phase 41's switch, internal and undocumented while the phase's cost gate is open:
-    /// whether a commit's caller awaits durability (<see cref="ICommitLog.WaitDurableAsync"/>) rather
-    /// than blocking a thread on it, and whether a shipped log ships from a thread of its own. Bound
-    /// from <c>MelangeDb:CommitLog:AsyncCommit</c> by <see cref="ServiceCollectionExtensions.AddMelangeDb"/>,
-    /// read once when a log opens, and carried into every shard's copy of the options. Off is
-    /// exactly the behaviour before the phase. Removed whichever way the gate goes.
+    /// For tests and road-to-0.7 phase 41's gate tools only: forces a log's commit path, so the two
+    /// can be compared on one kind of log. <see cref="CommitPath.Auto"/>, the only value a host ever
+    /// has, gives a shipped log the asynchronous path and a local log the synchronous one (see
+    /// <see cref="FileCommitLog.AsyncCommit"/>). Nothing binds it from configuration, and a shard's
+    /// copy of the options does not carry it (internal properties are not serialized).
     /// </summary>
-    [System.Text.Json.Serialization.JsonInclude]
-    internal bool AsyncCommit { get; set; }
+    internal CommitPath CommitPath { get; set; }
+}
+
+/// <summary>A log's commit path; see <see cref="CommitLogOptions.CommitPath"/>.</summary>
+internal enum CommitPath
+{
+    /// <summary>Asynchronous for a shipped log, synchronous for a local one.</summary>
+    Auto,
+
+    /// <summary>Callers block on durability, and a shipped log ships from the flusher, as before phase 41.</summary>
+    Sync,
+
+    /// <summary>Callers await durability, and a shipped log ships from a thread of its own.</summary>
+    Async,
 }
 
 /// <summary>Options for what MelangeDB emits (<c>MelangeDb:Telemetry:*</c>). Exporters are the host's business.</summary>
