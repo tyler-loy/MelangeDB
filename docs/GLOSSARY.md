@@ -842,7 +842,7 @@ reducers. Originally "daughter node."
 **Shard storage (`Cluster:ShardStorage`, `IShardStorage`)** — Where a cluster's shards live, and what fences
 a shard's former owner. `FileSystem`, the default, is a directory per shard on a filesystem every shard node
 reaches; there the directory is the system of record and the fence is the term-segmented log. `AzureBlob`
-(beta, road-to-0.6 phase 39) keeps the shard in a storage account, and each node works in a **working copy**:
+(road-to-0.6 phase 39; its driver is not published in 0.6.0, only built from source) keeps the shard in a storage account, and each node works in a **working copy**:
 a directory of its own under `{ShardDataPath}/shard-{key}` (marked `melange.workingcopy`) for every open of
 a shard and every replica of one, materialized from the account, never shared. The interface is unstable
 before 1.0. Every node of a cluster, the hub included, must keep its shards in the same place: a hub

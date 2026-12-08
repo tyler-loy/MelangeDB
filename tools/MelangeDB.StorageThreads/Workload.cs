@@ -77,7 +77,7 @@ internal sealed class Workload
             var options = new MelangeDbOptions
             {
                 HotStore = { Path = Path.Combine(_root, "hot", $"shard-{shardKey}") },
-                CommitLog = { FsyncPolicy = FsyncPolicy.OnCommit },
+                CommitLog = { FsyncPolicy = FsyncPolicy.OnCommit, CommitPath = _settings.AsyncCommit switch { true => CommitPath.Async, false => CommitPath.Sync, null => CommitPath.Auto } },
                 Resume = { RetentionWindowSeconds = 0 },
                 Telemetry = { Enabled = false },
                 Cluster = { ShardDataPath = ShardDataPath(node) },
@@ -167,7 +167,13 @@ internal sealed class Workload
             var started = Stopwatch.GetTimestamp();
             try
             {
-                shard.Engine.Invoke("move", caller, ctx => ctx.Db.Move.Insert(new Move { Caller = id, At = started }));
+                // Road-to-0.7 phase 41's two paths, as the engine's log decides: on the async one the caller
+                // awaits its commit and gives its thread back while the log ships; on the sync one the
+                // thread waits the shipment out.
+                if (shard.Engine.AsyncCommit)
+                    await shard.Engine.InvokeAsync("move", caller, ctx => ctx.Db.Move.Insert(new Move { Caller = id, At = started })).ConfigureAwait(false);
+                else
+                    shard.Engine.Invoke("move", caller, ctx => ctx.Db.Move.Insert(new Move { Caller = id, At = started }));
                 Calls.Record(Stopwatch.GetElapsedTime(started).TotalMilliseconds);
             }
             catch (Exception exception)

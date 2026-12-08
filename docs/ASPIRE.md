@@ -125,7 +125,7 @@ cluster.WithAzureFilesShardStorage(storage, share: null, prefix: null);
 ```
 
 Beta. Keeps the shards in Azure Blob Storage or an Azure Files share
-([CLUSTERING.md](CLUSTERING.md#shards-on-azure-blob-storage-beta)) instead of a directory the shard
+([CLUSTERING.md](CLUSTERING.md#shards-on-azure-blob-storage-not-shipped-in-060)) instead of a directory the shard
 nodes share. `storage` is any resource with a connection string, so the package has no Azure
 dependency. Every node, those added before the call and after it, gets:
 
@@ -239,8 +239,8 @@ why.
 
 ## Shards in Azure storage
 
-Beta. With [Azure Blob](CLUSTERING.md#shards-on-azure-blob-storage-beta) or
-[Azure Files](CLUSTERING.md#shards-on-azure-files-beta) shard storage, each shard node needs only a
+Not shipped: both drivers are built from source, not published. With [Azure Blob](CLUSTERING.md#shards-on-azure-blob-storage-not-shipped-in-060) or
+[Azure Files](CLUSTERING.md#shards-on-azure-files-not-shipped) shard storage, each shard node needs only a
 directory of its own, and the storage fences a former owner. It takes a call in the AppHost and a
 registration in the node project.
 
@@ -265,7 +265,7 @@ Without `RunAsEmulator()`, `AddAzureStorage` provisions an account in your subsc
 AppHost runs (Aspire's Azure provisioning settings), and the nodes sign in with
 `DefaultAzureCredential`, which needs **Storage Blob Data Contributor** on it. Files with an identity
 needs **Storage File Data Privileged Contributor** on the share
-([CLUSTERING.md](CLUSTERING.md#shards-on-azure-files-beta)).
+([CLUSTERING.md](CLUSTERING.md#shards-on-azure-files-not-shipped)).
 
 **In the node project**, the driver, on the hub and on every shard node. The integration sets
 configuration only; it cannot register a service in another process, and a node asked for

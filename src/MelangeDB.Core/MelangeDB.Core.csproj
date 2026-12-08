@@ -42,7 +42,9 @@
          without its attribute, so one build measures both arms. -->
     <InternalsVisibleTo Include="MelangeDB.LoadTest" />
     <!-- The storage-threads reproduction (road-to-0.6 phase 40) opens engines over a shard store and
-         announces saved files, as a shard node does, without a cluster around them. -->
+         announces saved files, as a shard node does, without a cluster around them; road-to-0.7
+         phase 41's cost gate sets the internal CommitLog:CommitPath there, so one build measures
+         both arms. -->
     <InternalsVisibleTo Include="MelangeDB.StorageThreads" />
   </ItemGroup>
 

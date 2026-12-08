@@ -8,8 +8,10 @@ using MelangeDB.StorageThreads;
 using Testcontainers.Azurite;
 
 // Road-to-0.6 phase 40: the thread-pool starvation a real Azure account showed (2026-11-30),
-// reproduced on an in-memory share or Azurite with the account's latency. See
-// docs/road-to-0.6/plan-phase-40.md, "Measured (2026-11-30): the thread pool starved".
+// reproduced on an in-memory share, an in-memory store or Azurite with the account's latency, or
+// run on an account itself. See docs/road-to-0.6/plan-phase-40.md, "Measured (2026-11-30): the
+// thread pool starved". Road-to-0.7 phase 41's gate runs it with --async-commit false and true:
+// see docs/road-to-0.7/plan-phase-41.md, "The cost gate".
 Settings settings;
 try
 {
@@ -31,6 +33,8 @@ var latency = new Latency(settings.LatencyMs, settings.TailMs, settings.TailPerc
 using var meters = new StorageMeters();
 var workload = new Workload(settings, root, loggers);
 AzuriteContainer? azurite = null;
+Azure.Storage.Blobs.BlobContainerClient? runContainer = null;
+Azure.Storage.Files.Shares.ShareDirectoryClient? runDirectory = null;
 var connections = new List<Connections>();
 
 Console.WriteLine($"melange storage threads: {settings}");
@@ -41,28 +45,62 @@ Console.WriteLine(string.Create(
 try
 {
     var cluster = new ClusterOptions { FailureTimeoutMs = settings.FailureTimeoutMs };
-    if (settings.Driver == "files")
+    if (settings.Driver == "memory")
+    {
+        for (var node = 0; node < settings.Nodes; node++)
+            workload.AddStorage(new MemoryShardStorage(latency, settings.MinAppendMs));
+    }
+    else if (settings.Driver == "files")
     {
         cluster.ShardStorage = ShardStorageKind.AzureFiles;
         cluster.AzureFiles.MinAppendIntervalMs = settings.MinAppendMs;
         cluster.AzureFiles.SegmentBytes = settings.SegmentBytes;
-        var share = new FakeShare();
-        for (var node = 0; node < settings.Nodes; node++)
+        if (settings.FilesUri is null && settings.FilesConnectionString is null)
         {
-            var pool = new Connections(TimeSpan.FromMilliseconds(settings.ConnectMs), TimeSpan.FromMinutes(1));
-            connections.Add(pool);
-            workload.AddStorage(new AzureFilesShardStorage(cluster, loggers, new SlowShare(share, latency, pool)));
+            var share = new FakeShare();
+            for (var node = 0; node < settings.Nodes; node++)
+            {
+                var pool = new Connections(TimeSpan.FromMilliseconds(settings.ConnectMs), TimeSpan.FromMinutes(1));
+                connections.Add(pool);
+                workload.AddStorage(new AzureFilesShardStorage(cluster, loggers, new SlowShare(share, latency, pool)));
+            }
+        }
+        else
+        {
+            // A real share, which must exist: this run works in a directory of its own and deletes it.
+            if (settings.FilesConnectionString is { } connection)
+                cluster.AzureFiles.ConnectionString = connection;
+            else
+                cluster.AzureFiles.ServiceUri = settings.FilesUri!;
+            cluster.AzureFiles.Share = settings.Share;
+            cluster.AzureFiles.Prefix = "m" + Guid.NewGuid().ToString("N")[..16];
+            runDirectory = Cleanup.ShareDirectory(settings, cluster.AzureFiles.Prefix);
+            for (var node = 0; node < settings.Nodes; node++)
+                workload.AddStorage(new AzureFilesShardStorage(cluster, loggers));
         }
     }
     else
     {
-        Console.WriteLine("  starting Azurite in Docker...");
-        azurite = new AzuriteBuilder("mcr.microsoft.com/azure-storage/azurite:3.38.0").Build();
-        await azurite.StartAsync();
+        var connectionString = settings.BlobConnectionString;
+        if (connectionString is null && settings.BlobUri is null)
+        {
+            Console.WriteLine("  starting Azurite in Docker...");
+            azurite = new AzuriteBuilder("mcr.microsoft.com/azure-storage/azurite:3.38.0").Build();
+            await azurite.StartAsync();
+            connectionString = azurite.GetConnectionString();
+        }
+
         cluster.ShardStorage = ShardStorageKind.AzureBlob;
-        cluster.AzureBlob.ConnectionString = azurite.GetConnectionString();
+        if (connectionString is not null)
+            cluster.AzureBlob.ConnectionString = connectionString;
+        else
+            cluster.AzureBlob.ServiceUri = settings.BlobUri!;
         cluster.AzureBlob.Container = "m" + Guid.NewGuid().ToString("N")[..16];
         cluster.AzureBlob.MinAppendIntervalMs = settings.MinAppendMs;
+
+        // On an account, this run's own container, removed when the run ends, so it leaves nothing.
+        if (settings.OnAccount)
+            runContainer = Cleanup.Container(settings, cluster.AzureBlob.Container);
         var policy = new SlowPolicy(latency);
         for (var node = 0; node < settings.Nodes; node++)
             workload.AddStorage(new AzureBlobShardStorage(cluster, loggers, client => client.AddPolicy(policy, HttpPipelinePosition.PerRetry)));
@@ -174,6 +212,20 @@ finally
 {
     if (azurite is not null)
         await azurite.DisposeAsync();
+    try
+    {
+        if (runContainer is not null)
+            Console.WriteLine($"  deleted the run's container {runContainer.Name}: {(await runContainer.DeleteIfExistsAsync()).Value}");
+        if (runDirectory is not null)
+        {
+            await Cleanup.DeleteTreeAsync(runDirectory);
+            Console.WriteLine($"  deleted the run's directory {runDirectory.Path} in the share");
+        }
+    }
+    catch (Exception exception)
+    {
+        Console.WriteLine($"  WARNING: the run's storage was not deleted: {exception.Message}");
+    }
     try
     {
         Directory.Delete(root, recursive: true);

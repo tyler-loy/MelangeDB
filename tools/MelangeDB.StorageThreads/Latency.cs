@@ -153,7 +153,7 @@ internal sealed class SlowShare(IShareFiles inner, Latency latency, Connections 
     public void ReleaseLease(string path, string leaseId, CancellationToken ct) => Call(ct, () => inner.ReleaseLease(path, leaseId, ct));
 }
 
-/// <summary>Delays every request to Azurite as <see cref="Latency"/> says: the blob driver's equivalent of <see cref="SlowShare"/>.</summary>
+/// <summary>Delays every request to Azurite as <see cref="Latency"/> says: the blob driver's equivalent of <see cref="SlowShare"/>, and as <see cref="MemoryShardStorage"/> delays its own.</summary>
 internal sealed class SlowPolicy(Latency latency) : HttpPipelinePolicy
 {
     private static bool IsLogAppend(HttpMessage message) =>

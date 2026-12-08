@@ -1505,8 +1505,8 @@ internal sealed partial class ShardNodeRuntime : IShardLogHealth, IDisposable
         var storage = _services.GetServices<IShardStorage>().FirstOrDefault(s => s.Kind == cluster.ShardStorage)
             ?? throw new InvalidOperationException(
                 $"Cluster:ShardStorage is {cluster.ShardStorage} but no shard storage for it is registered. Reference " +
-                "the storage package (MelangeDB.Storage.Azure) and register it on the builder " +
-                $"({RegistrationFor(cluster.ShardStorage)}), or set Cluster:ShardStorage to FileSystem.");
+                "the storage package (MelangeDB.Storage.Azure, which is not published: it is built from source) and " +
+                $"register it on the builder ({RegistrationFor(cluster.ShardStorage)}), or set Cluster:ShardStorage to FileSystem.");
         LogShardStorageBeta(_logger, NodeName, cluster.ShardStorage);
         return storage;
     }
@@ -1516,7 +1516,7 @@ internal sealed partial class ShardNodeRuntime : IShardLogHealth, IDisposable
         kind == ShardStorageKind.AzureFiles ? "UseAzureFilesShardStorage()" : "UseAzureBlobShardStorage()";
 
     [LoggerMessage(EventId = 1776, EventName = "ShardStorageBeta", Level = LogLevel.Warning,
-        Message = "Node '{NodeName}' keeps its shards in Cluster:ShardStorage = {ShardStorage}, which is a beta feature in this release.")]
+        Message = "Node '{NodeName}' keeps its shards in Cluster:ShardStorage = {ShardStorage}, which is not shipped in this release: its driver is built from source, not published (docs/CLUSTERING.md).")]
     private static partial void LogShardStorageBeta(ILogger logger, string nodeName, ShardStorageKind shardStorage);
 
     /// <summary>
@@ -2052,6 +2052,17 @@ internal sealed partial class ShardNodeRuntime : IShardLogHealth, IDisposable
         runtime.Engine.NotifyFileSaved(path);
     }
 
+    /// <summary>A freeze on the async path, answered with its rows.</summary>
+    private static async Task<object?> FreezeAsync(ShardRuntime runtime, string handoffId, Identity player, ShardKey toShard) =>
+        new HandoffFrozenRows(await runtime.FreezeAndCollectAsync(handoffId, player, toShard).ConfigureAwait(false));
+
+    /// <summary>A step on the async path whose reply has no body.</summary>
+    private static async Task<object?> Answered(ValueTask step)
+    {
+        await step.ConfigureAwait(false);
+        return null;
+    }
+
     private Task<object?> HandleAsync(NodeLink link, string type, LinkBody? body, TaskCompletionSource<string> challenge)
     {
         if (BeforeHandoffStep is { } beforeStep && HandoffStepTypes.Contains(type))
@@ -2071,8 +2082,13 @@ internal sealed partial class ShardNodeRuntime : IShardLogHealth, IDisposable
             {
                 var freeze = body!.Value.Read<HandoffFreeze>()!;
                 var runtime = RequireShard(new ShardKey(freeze.FromShard), freeze.FencingToken);
-                var rows = runtime.FreezeAndCollect(
-                    freeze.HandoffId, new Identity(Convert.FromHexString(freeze.PlayerHex)), new ShardKey(freeze.ToShard));
+                var player = new Identity(Convert.FromHexString(freeze.PlayerHex));
+
+                // On a shipped log the step awaits the storage instead of holding a handoff thread
+                // through it, and resumes on the pool to reply (road-to-0.7 phase 41, decision 5).
+                if (runtime.Engine.AsyncCommit)
+                    return FreezeAsync(runtime, freeze.HandoffId, player, new ShardKey(freeze.ToShard));
+                var rows = runtime.FreezeAndCollect(freeze.HandoffId, player, new ShardKey(freeze.ToShard));
                 return Task.FromResult<object?>(new HandoffFrozenRows(rows));
             }
 
@@ -2080,6 +2096,8 @@ internal sealed partial class ShardNodeRuntime : IShardLogHealth, IDisposable
             {
                 var import = body!.Value.Read<HandoffImport>()!;
                 var runtime = RequireShard(new ShardKey(import.ToShard), import.FencingToken);
+                if (runtime.Engine.AsyncCommit)
+                    return Answered(runtime.ImportAsync(import.HandoffId, import.PlayerHex, import.FromShard, import.Rows));
                 runtime.Import(import.HandoffId, import.PlayerHex, import.FromShard, import.Rows);
                 return Task.FromResult<object?>(null);
             }
@@ -2087,14 +2105,20 @@ internal sealed partial class ShardNodeRuntime : IShardLogHealth, IDisposable
             case "handoff-release":
             {
                 var release = body!.Value.Read<HandoffRelease>()!;
-                RequireShard(new ShardKey(release.FromShard), release.FencingToken).Release(release.HandoffId);
+                var runtime = RequireShard(new ShardKey(release.FromShard), release.FencingToken);
+                if (runtime.Engine.AsyncCommit)
+                    return Answered(runtime.ReleaseAsync(release.HandoffId));
+                runtime.Release(release.HandoffId);
                 return Task.FromResult<object?>(null);
             }
 
             case "handoff-abort":
             {
                 var abort = body!.Value.Read<HandoffRelease>()!;
-                RequireShard(new ShardKey(abort.FromShard), abort.FencingToken).Abort(abort.HandoffId);
+                var runtime = RequireShard(new ShardKey(abort.FromShard), abort.FencingToken);
+                if (runtime.Engine.AsyncCommit)
+                    return Answered(runtime.AbortAsync(abort.HandoffId));
+                runtime.Abort(abort.HandoffId);
                 return Task.FromResult<object?>(null);
             }
 
@@ -2173,14 +2197,24 @@ internal sealed partial class ShardNodeRuntime : IShardLogHealth, IDisposable
                     throw new TransientRejectionException(exception.Message);
                 }
 
+                var executeCaller = new Identity(Convert.FromHexString(execute.CallerHex));
+                var executeArgs = Convert.FromBase64String(execute.ArgsB64);
+                var executeSource = new CallSource(execute.ClientOriginated, execute.CallerIsGuest);
+                var executeClaims = execute.Claims is { Count: > 0 } claims ? CallerClaims.From(claims) : CallerClaims.Empty;
+                if (runtime.Engine.AsyncCommit)
+                {
+                    // The durability wait awaited, not held (road-to-0.7 phase 41); the link's
+                    // dispatch already awaits a handler's task.
+                    return ExecuteAsync(runtime.ReducerHost.CallAsync(
+                        execute.Reducer, executeCaller, ConnectionId.None, executeArgs, source: executeSource, claims: executeClaims));
+                }
+
                 var lsn = runtime.ReducerHost.Call(
-                    execute.Reducer,
-                    new Identity(Convert.FromHexString(execute.CallerHex)),
-                    ConnectionId.None,
-                    Convert.FromBase64String(execute.ArgsB64),
-                    source: new CallSource(execute.ClientOriginated, execute.CallerIsGuest),
-                    claims: execute.Claims is { Count: > 0 } claims ? CallerClaims.From(claims) : CallerClaims.Empty);
+                    execute.Reducer, executeCaller, ConnectionId.None, executeArgs, source: executeSource, claims: executeClaims);
                 return Task.FromResult<object?>(new ShardExecuteReply(lsn));
+
+                static async Task<object?> ExecuteAsync(ValueTask<ulong> call) =>
+                    new ShardExecuteReply(await call.ConfigureAwait(false));
             }
 
             case "shard-bulk":
@@ -2440,7 +2474,9 @@ internal sealed partial class ShardNodeRuntime : IShardLogHealth, IDisposable
                         var reply = await link.RequestAsync(
                             "handoff-query", new HandoffQuery(pending.HandoffId, pending.ToShard), ct).ConfigureAwait(false);
                         var imported = reply!.Value.Read<HandoffQueryReply>()!.Imported;
-                        if (imported)
+                        if (runtime.Engine.AsyncCommit)
+                            await (imported ? runtime.ReleaseAsync(pending.HandoffId) : runtime.AbortAsync(pending.HandoffId)).ConfigureAwait(false);
+                        else if (imported)
                             runtime.Release(pending.HandoffId);
                         else
                             runtime.Abort(pending.HandoffId);
@@ -2466,14 +2502,14 @@ internal sealed partial class ShardNodeRuntime : IShardLogHealth, IDisposable
                     {
                         if (import.FromShard == HandoffMarker.NoOrigin)
                         {
-                            runtime.Settle(import.HandoffId); // First entry: no origin to wait on.
+                            await SettleAsync(runtime, import.HandoffId).ConfigureAwait(false); // First entry: no origin to wait on.
                             continue;
                         }
 
                         var reply = await link.RequestAsync(
                             "handoff-freeze-query", new HandoffFreezeQuery(import.HandoffId, import.FromShard), ct).ConfigureAwait(false);
                         if (!reply!.Value.Read<HandoffFreezeQueryReply>()!.Pending)
-                            runtime.Settle(import.HandoffId);
+                            await SettleAsync(runtime, import.HandoffId).ConfigureAwait(false);
                     }
                     catch (Exception) when (!ct.IsCancellationRequested)
                     {
@@ -2482,6 +2518,15 @@ internal sealed partial class ShardNodeRuntime : IShardLogHealth, IDisposable
                 }
             }
         }
+    }
+
+    /// <summary>Settles an import, awaiting the marker on a shipped log (road-to-0.7 phase 41) and holding the thread on a local one, as before.</summary>
+    private static ValueTask SettleAsync(ShardRuntime runtime, string handoffId)
+    {
+        if (runtime.Engine.AsyncCommit)
+            return runtime.SettleAsync(handoffId);
+        runtime.Settle(handoffId);
+        return ValueTask.CompletedTask;
     }
 
     private const int HandoffReconcileIntervalMs = 1_000;
