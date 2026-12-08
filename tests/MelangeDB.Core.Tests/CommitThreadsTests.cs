@@ -109,11 +109,15 @@ public sealed class CommitThreadsTests
             // through the shipment would batch only as many as the pool has threads.
             Assert.True(ships <= CallsEach * 4, $"{ships} shipments for {calls} calls from {Callers} callers");
 
-            // And the pool did not have to grow past its minimum to get there. It creates threads up
-            // to the minimum on demand, at once; past it, only by injection, which is the stall.
+            // And the pool did not have to grow far past its minimum to get there. It creates threads
+            // up to the minimum on demand, at once; past it, only by injection, which is the stall.
+            // Some injection is expected: 300 callers contend for the engine's write lock, a monitor
+            // the pool counts as blocking, and on a 4-core CI runner that alone grew it by 9. A
+            // caller holding its thread through the shipment grows it by tens (32 to 104 measured),
+            // and the shipment count above already fails that case on its own.
             var ceiling = Math.Max(startThreads, Environment.ProcessorCount);
             Assert.True(
-                peakThreads - ceiling <= Math.Max(8, Environment.ProcessorCount / 2),
+                peakThreads - ceiling <= Math.Max(16, Environment.ProcessorCount),
                 $"the pool grew from {startThreads} to {peakThreads} threads (minimum {Environment.ProcessorCount})");
         }
         finally
