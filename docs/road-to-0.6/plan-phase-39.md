@@ -1,10 +1,14 @@
 # Phase 39: shard storage on Azure Blob
 
-**Status:** building; steps 1 and 2 are [built](#built-steps-1-and-2) (2026-11-28),
+**Status:** built through step 4, and **not shipped in 0.6.0**, not even as a beta (the owner's
+decision, 2026-11-30): under the game load the commit wait starves the .NET thread pool
+([measured](#measured-2026-11-30-thread-pool-starvation-and-not-shipped-in-060)). The code stays on `main`, built and tested in CI, and unpublished until the
+commit path is asynchronous. Steps 1 and 2 are [built](#built-steps-1-and-2) (2026-11-28),
 [step 3](#built-step-3-the-cluster) (2026-11-29) and [step 4](#built-step-4-the-clis-push-and-pull)
-(2026-11-29). Steps 5 and 6 remain. The
+(2026-11-29; its CLI command was taken out of the tool again before 0.6.0, the driver's push and pull
+stay). Steps 5 and 6 are frozen. The
 [decisions](#decisions) were taken as leaned when the owner asked for the build, and are the owner's
-to change. The owner asked for
+to change; decision 1 was changed on 2026-11-30. The owner asked for
 it once phase 38 made a local cluster one command, so an emulated storage account is one more line
 in an AppHost. This moves the Azure half of
 [idea-bin/object-storage-driver.md](../idea-bin/object-storage-driver.md) into a phase. That entry's
@@ -302,7 +306,8 @@ called production-ready until step 0's numbers are in.**
 
 ## Decisions
 
-1. *Where this goes.* Ships in 0.6, marked beta (owner, 2026-11-28). First taken as 0.7, since 0.6
+1. *Where this goes.* **Changed 2026-11-30: not shipped in 0.6.0**, not even as a beta
+   ([why](#measured-2026-11-30-thread-pool-starvation-and-not-shipped-in-060)). As first taken: ships in 0.6, marked beta (owner, 2026-11-28). First taken as 0.7, since 0.6
    was built and waiting to be released and step 1 refactors the commit log's flush path; so step 1
    has to be behaviour-neutral and cheap on the filesystem path, which every 0.6 user gets. Beta
    means the package and docs say so, `IShardStorage` is documented as unstable, and a node logs one
@@ -311,7 +316,7 @@ called production-ready until step 0's numbers are in.**
    step 0 hasn't run. Without it there are no latency claims at all.
 3. *Package and visibility.* Taken: `MelangeDB.Storage.Azure`, with `IShardStorage` public
    but documented as unstable before 1.0, rather than internals shared with one package. It was
-   built as `MelangeDB.Storage.AzureBlob` and renamed before 0.6.0, once phase 40 added Azure Files.
+   built as `MelangeDB.Storage.AzureBlob`, unpublished in 0.6.0, and renamed after it, once phase 40 added Azure Files.
 4. *Cost control.* Taken: `Cluster:AzureBlob:MinAppendIntervalMs`, defaulting to 50 ms (at most
    20 appends a second per shard). It adds up to that long to a commit; step 0's latency figures may
    move the default.
@@ -551,6 +556,14 @@ figures say nothing about Azure and none is recorded; the real-account figures a
 
 ## Built: step 4, the CLI's push and pull
 
+> **The command is not in the 0.6.0 tool.** With the driver unshipped
+> ([2026-11-30](#measured-2026-11-30-thread-pool-starvation-and-not-shipped-in-060)), `melange shards push|pull` and the CLI's reference to
+> `MelangeDB.Storage.AzureBlob` were removed, so the published tool carries no Azure SDK. What it
+> called stays on `main`: the driver's `Push` and `Pull` and Core's `ShardDirectoryReader`, with
+> their tests. `ShardTransferClusterTests` now calls the driver directly; the command-line refusals
+> (a connection string, a SAS token, an unset variable) went with the command. What follows records
+> the command as it was built, to return with the driver.
+
 2026-11-29, against Azurite 3.38.0, on Windows. Not run against a real account or on Linux.
 
 ```bash
@@ -585,8 +598,8 @@ Documented in [CLUSTERING.md](../CLUSTERING.md#moving-a-cluster-between-a-filesy
 - **Choice: not in `IShardStorage`.** The filesystem storage's import would be the directory itself,
   and no other driver exists yet; an interface method waits for a second implementation, as the
   interface itself waited in phase 30.
-- **`MelangeDB.Cli` references `MelangeDB.Storage.Azure`**, so the tool carries the Azure SDK.
-  Library users never install the tool.
+- **`MelangeDB.Cli` references `MelangeDB.Storage.Azure`** again on the phase 40 stack, so the tool carries the Azure SDK.
+  Library users never install the tool. It and the command were removed before 0.6.0, so that tool carries none.
 
 ### Push
 
@@ -642,7 +655,7 @@ Documented in [CLUSTERING.md](../CLUSTERING.md#moving-a-cluster-between-a-filesy
 
 Against Azurite, in `MelangeDB.Storage.Azure.Tests` (`TransferTests`, through the driver with the
 fault policy, which also fails any unconditional create) and `MelangeDB.Cluster.Tests`
-(`ShardTransferClusterTests`, through the command):
+(`ShardTransferClusterTests`, through the command; through the driver since the command was removed):
 
 - A filesystem cluster of three shards, pushed: an Azure cluster under the same hub serves each with
   every row, the same epoch and the same originator; pulled back, a filesystem cluster under that hub
@@ -684,6 +697,55 @@ pull's empty-target check.
 - Deploying to Azure from Aspire (decision 5).
 - Reusing a restarted node's local copy instead of downloading again. Takeover times are now
   measured (below): a cold one is mostly the download, so this is where a restart would save.
+
+## Measured (2026-11-30): thread-pool starvation, and not shipped in 0.6.0
+
+**Decision (the owner's, 2026-11-30): Azure shard storage does not ship in 0.6.0, not even as a
+beta.** The code stays on `main`, built and tested in CI, and unpublished: `MelangeDB.Storage.AzureBlob`
+is out of both `PACKABLE` lists in `ci.yml`, and `melange shards push|pull` came out of the tool so the
+tool carries no Azure SDK. The driver, its `Push` and `Pull`, Core's `ShardDirectoryReader`,
+`Cluster:ShardStorage` and the cluster's use of it all stay, with their tests.
+
+**What was run.** The load tool's normal game load, 16 shards at about 3,000 reducer calls/s with
+`--fsync commit`, from a 4-vCPU Linux VM against a real account. Most runs used the Azure Files driver
+(phase 40, unmerged), whose commit path is the same design as the blob driver's.
+
+| Run | Result |
+| --- | --- |
+| Default thread pool | **Failed**: 70 storage writes/s, p99 2 s, max 50 s; requests given up at the deadline |
+| Default pool, 20 ms append interval | Hung for 40 minutes |
+| 64 shards | Never served a call |
+| The blob driver | The load client crashed on a handshake timeout |
+| `DOTNET_ThreadPool_ForceMinWorkerThreads=256` | **Passed**: 465 storage writes/s, p99 19 ms |
+
+**Why: three things wanted the pool at once.**
+
+- Each reducer call runs synchronously on a pool thread and holds it until its commit is durable. On
+  local disk that is a group-commit fsync; on Azure it is a network round trip. At this rate that is
+  about 100 pool threads held.
+- The Azure SDK needs the pool to open connections, so the round trips those threads wait for queue
+  behind them.
+- The driver's background work (uploads, segment preparation, seals, replica refreshes) also ran on
+  the pool.
+
+**A fix tried, on an unmerged branch.** Moving the drivers' background work onto threads they own
+helps: with it a 64-thread pool minimum held 1,700 calls/s. The default pool still fails, because the
+commit wait itself holds pool threads.
+
+**The real fix is in Core and the server:** a durable wait that is asynchronous, so a call gives its
+thread back while its commit is in flight, or calls on a shard with a remote log running on threads of
+their own, as phase 36 moved handoffs off the shared pool. That is future work, and the driver ships
+after it.
+
+**Not affected by the starvation, and measured fine on the real account:**
+
+- Takeover and failover: median 0.6 s, 0.9 s and 3.4 s at 10k, 100k and 1M rows; about 5.5 to 6 s
+  of server window with a warm replica.
+- Push and pull of 151 MiB: 8 s and 4 s.
+
+**Frozen until the commit path is fixed**, on unmerged branches (PR #359 and a stack on it): the
+phase 40 Azure Files driver, a rename of the package to `MelangeDB.Storage.Azure`, the CLI and
+load-tool support for them, and the Aspire methods (step 5).
 
 ## Measured (2026-11-29): the driver on a real account
 

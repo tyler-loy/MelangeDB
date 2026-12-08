@@ -128,6 +128,20 @@ public sealed class FileCommitLog : ICommitLog
     // neither.
     private readonly IShardLogShipper? _shipper;
 
+    // Phase 41: callers that await durability rather than park in Monitor.Wait. Ordered by LSN and
+    // guarded by _flushGate; whoever advances _durableLsn completes the covered ones, and whatever
+    // fails the log fails the rest. Empty unless something calls WaitDurableAsync, which the
+    // engine and the transports do only where AsyncCommit is true: on a shipped log.
+    private readonly PriorityQueue<TaskCompletionSource, ulong> _waiters = new();
+
+    // A shipped log's own shipping thread, where AsyncCommit is true; null otherwise, and then
+    // the elected flusher and the Interval timer ship as they always did. Signals are guarded by
+    // _flushGate, and the loop sleeps in Monitor.Wait on it.
+    private readonly Thread? _shipLoop;
+    private bool _shipRequested;
+    private bool _shipLoopStopping;
+    private bool _shipLoopStopped;
+
     public FileCommitLog(CommitLogOptions options, ILogger<FileCommitLog>? logger = null)
         : this(options, (ILogger?)logger, null)
     {
@@ -199,6 +213,18 @@ public sealed class FileCommitLog : ICommitLog
             _lockFile.Dispose();
             throw;
         }
+
+        AsyncCommit = options.CommitPath switch
+        {
+            CommitPath.Sync => false,
+            CommitPath.Async => true,
+            _ => shipper is not null,
+        };
+        if (shipper is not null && AsyncCommit)
+        {
+            _shipLoop = new Thread(ShipLoop) { IsBackground = true, Name = "MelangeDB log shipper" };
+            _shipLoop.Start();
+        }
     }
 
     private SafeFileHandle OpenFlushHandle() =>
@@ -212,6 +238,14 @@ public sealed class FileCommitLog : ICommitLog
 
     /// <summary>Whether durability is a shard store's, rather than this file's fsync.</summary>
     internal bool IsShipped => _shipper is not null;
+
+    /// <summary>
+    /// Whether this log's callers await durability rather than block a thread on it (road-to-0.7
+    /// phase 41, kept for shipped logs only by the owner on 2026-12-08): true for a shipped log, whose
+    /// durable wait is a network round trip, and false for a local one, which keeps the synchronous
+    /// path unchanged. Only <see cref="CommitLogOptions.CommitPath"/>, for tests, changes it.
+    /// </summary>
+    internal bool AsyncCommit { get; }
 
     /// <summary>
     /// The newest LSN that may be told to anything that keeps it and can outlive this process: a
@@ -542,7 +576,9 @@ public sealed class FileCommitLog : ICommitLog
                     _stream.Flush();
                     if (_options.FsyncPolicy == FsyncPolicy.Interval)
                     {
-                        EnsureFlushTimer();
+                        // A ship loop is its own timer.
+                        if (_shipLoop is null)
+                            EnsureFlushTimer();
                     }
                     else if (_options.FsyncPolicy == FsyncPolicy.OnCommit && !_options.GroupCommit)
                     {
@@ -636,8 +672,115 @@ public sealed class FileCommitLog : ICommitLog
         WaitForWatermark(lsn);
     }
 
+    /// <summary>
+    /// <see cref="WaitDurable(ulong)"/> without holding a thread while a flush or a shipment that
+    /// covers <paramref name="lsn"/> is in flight (road-to-0.7 phase 41). Completes synchronously
+    /// when the record is already durable or the policy makes no on-commit promise. On a local log
+    /// a caller that finds no flush in flight fsyncs inline, as a sync caller does, so a lone
+    /// caller pays no thread hop; one that finds a flush in flight registers and is completed by
+    /// whoever advances the watermark. On a shipped log with a ship loop, no caller ships.
+    /// </summary>
+    public ValueTask WaitDurableAsync(ulong lsn, CancellationToken cancellationToken = default)
+    {
+        if (_options.FsyncPolicy != FsyncPolicy.OnCommit)
+            return default;
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(lsn, HeadLsn);
+        return WaitForWatermarkAsync(lsn, cancellationToken);
+    }
+
+    /// <summary>
+    /// <see cref="WaitDurableAsync"/> measured as <see cref="WaitDurable(ulong)"/> measures: the
+    /// milliseconds this caller waited, or null when the policy makes no on-commit promise. Allocates
+    /// nothing when the record is already durable.
+    /// </summary>
+    internal ValueTask<double?> WaitDurableTimedAsync(ulong lsn)
+    {
+        if (_options.FsyncPolicy != FsyncPolicy.OnCommit)
+            return new ValueTask<double?>((double?)null);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(lsn, HeadLsn);
+        var started = Stopwatch.GetTimestamp();
+        var wait = WaitForWatermarkAsync(lsn, CancellationToken.None);
+        return wait.IsCompletedSuccessfully
+            ? new ValueTask<double?>(Stopwatch.GetElapsedTime(started).TotalMilliseconds)
+            : Timed(wait, started);
+
+        static async ValueTask<double?> Timed(ValueTask wait, long started)
+        {
+            await wait.ConfigureAwait(false);
+            return Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        }
+    }
+
+    /// <summary><see cref="ShipThrough"/> without holding a thread; see <see cref="WaitDurableAsync"/>.</summary>
+    internal ValueTask ShipThroughAsync(ulong lsn, CancellationToken cancellationToken = default)
+    {
+        if (_shipper is null)
+            return default;
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(lsn, HeadLsn);
+        return WaitForWatermarkAsync(lsn, cancellationToken, shipNow: true);
+    }
+
+    /// <summary>The ship loop's thread, for the tests that prove no continuation runs on it.</summary>
+    internal Thread? ShipLoopThread => _shipLoop;
+
+    private ValueTask WaitForWatermarkAsync(ulong lsn, CancellationToken cancellationToken, bool shipNow = false)
+    {
+        while (true)
+        {
+            TaskCompletionSource? waiter = null;
+            var elected = false;
+            var closed = false;
+            lock (_flushGate)
+            {
+                if (_durableLsn >= lsn)
+                    return default;
+                if (_shipLoopStopped)
+                {
+                    // Closed: nothing will ship this. The unwritable check below says why.
+                    closed = true;
+                }
+                else if (_shipLoop is not null || _flusherActive)
+                {
+                    waiter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    _waiters.Enqueue(waiter, lsn);
+                    if (shipNow)
+                        _shipRequested = true;
+                    if (_shipLoop is not null)
+                        Monitor.PulseAll(_flushGate);
+                }
+                else
+                {
+                    _flusherActive = true;
+                    elected = true;
+                }
+            }
+
+            if (waiter is not null)
+            {
+                return cancellationToken.CanBeCanceled
+                    ? new ValueTask(waiter.Task.WaitAsync(cancellationToken))
+                    : new ValueTask(waiter.Task);
+            }
+
+            // The elected flusher, inline (a local log, or a shipped one with no loop): exactly the
+            // sync path's flush, after which this record is covered or the log has failed.
+            if (elected)
+                FlushBatch();
+            if (UnwritableError() is { } error)
+                return ValueTask.FromException(error);
+            if (closed)
+                return ValueTask.FromException(new ObjectDisposedException(GetType().FullName));
+        }
+    }
+
     private void WaitForWatermark(ulong lsn)
     {
+        if (_shipLoop is not null)
+        {
+            WaitForShipLoop(lsn);
+            return;
+        }
+
         while (true)
         {
             var flush = false;
@@ -661,6 +804,105 @@ public sealed class FileCommitLog : ICommitLog
             // pass returns, or the batch failed and this throw is how every covered commit fails.
             ThrowIfUnwritable();
         }
+    }
+
+    /// <summary>
+    /// The sync wait on a log with a ship loop: ask the loop to ship now and park until it has, as
+    /// a sync waiter parks behind an elected flusher. The loop is a running thread, never a pool
+    /// work item, so this is not sync-over-async.
+    /// </summary>
+    private void WaitForShipLoop(ulong lsn)
+    {
+        while (true)
+        {
+            var closed = false;
+            lock (_flushGate)
+            {
+                if (_durableLsn >= lsn)
+                    return;
+                if (_shipLoopStopped)
+                {
+                    closed = true;
+                }
+                else
+                {
+                    _shipRequested = true;
+                    Monitor.PulseAll(_flushGate);
+                    Monitor.Wait(_flushGate);
+                }
+            }
+
+            ThrowIfUnwritable();
+            if (closed)
+                throw new ObjectDisposedException(GetType().FullName);
+        }
+    }
+
+    /// <summary>
+    /// The ship loop (road-to-0.7 phase 41): sleeps until something above the watermark is wanted,
+    /// by a waiter, by <see cref="ShipThrough"/>, or by the interval elapsing under
+    /// <see cref="FsyncPolicy.Interval"/>, then runs the same <see cref="ShipBatch"/> an elected
+    /// flusher runs. One ship in flight per log, and what is appended meanwhile goes in the next.
+    /// </summary>
+    private void ShipLoop()
+    {
+        var lastShip = Stopwatch.GetTimestamp();
+        while (true)
+        {
+            lock (_flushGate)
+            {
+                while (true)
+                {
+                    if (_shipLoopStopping)
+                    {
+                        _shipLoopStopped = true;
+                        Monitor.PulseAll(_flushGate);
+                        return;
+                    }
+
+                    var interval = Math.Max(1, _options.FsyncIntervalMs);
+                    var above = Volatile.Read(ref _headLsn) > _durableLsn;
+                    var due = _options.FsyncPolicy == FsyncPolicy.Interval
+                        && Stopwatch.GetElapsedTime(lastShip).TotalMilliseconds >= interval;
+                    if (!_flusherActive && (_waiters.Count > 0 || _shipRequested || (above && due)))
+                    {
+                        _shipRequested = false;
+                        _flusherActive = true;
+                        break;
+                    }
+
+                    // Bounded, so a policy changed to Interval is noticed without an append's nudge.
+                    var remaining = interval - (int)Stopwatch.GetElapsedTime(lastShip).TotalMilliseconds;
+                    Monitor.Wait(_flushGate, Math.Clamp(remaining, 1, interval));
+                }
+            }
+
+            lastShip = Stopwatch.GetTimestamp();
+            try
+            {
+                ShipBatch();
+            }
+            catch (Exception failure)
+            {
+                // ShipBatch poisons rather than throws; anything here is a bug, and a loop that
+                // died would hang every waiter, so it is logged and the loop carries on.
+                LogMessages.ShipFailed(_logger, FilePath, failure);
+            }
+        }
+    }
+
+    /// <summary>Stops the ship loop after the shipment in flight, if there is a loop. Not from the loop's own thread.</summary>
+    private void StopShipLoop()
+    {
+        if (_shipLoop is null)
+            return;
+        lock (_flushGate)
+        {
+            _shipLoopStopping = true;
+            Monitor.PulseAll(_flushGate);
+        }
+
+        _shipLoop.Join();
     }
 
     /// <summary>
@@ -722,10 +964,10 @@ public sealed class FileCommitLog : ICommitLog
         catch (Exception failure)
         {
             PoisonBatch(failure);
+            var error = Unwritable();
             lock (_flushGate)
             {
-                _flusherActive = false;
-                Monitor.PulseAll(_flushGate);
+                ReleaseFlusherLocked(error);
             }
 
             return;
@@ -738,6 +980,9 @@ public sealed class FileCommitLog : ICommitLog
             _telemetry?.RecordGroupCommitBatch((long)covered);
         }
 
+        // Nothing flushed: covered already, or the log is failed or closed, which async waiters
+        // have to hear from here. Checked only then, so a flush costs no extra lock.
+        var unwritable = flushed ? null : Unwritable();
         lock (_flushGate)
         {
             if (flushed && target > _durableLsn)
@@ -746,8 +991,7 @@ public sealed class FileCommitLog : ICommitLog
                 _durableLength = targetLength;
             }
 
-            _flusherActive = false;
-            Monitor.PulseAll(_flushGate);
+            ReleaseFlusherLocked(unwritable);
         }
     }
 
@@ -773,10 +1017,13 @@ public sealed class FileCommitLog : ICommitLog
         }
         finally
         {
+            // Checked after every shipment, failed or not: a log failed or closed by something
+            // else ships nothing, and its async waiters have to hear it from here. A shipment is
+            // a network request, so the lock costs nothing that shows.
+            var unwritable = Unwritable();
             lock (_flushGate)
             {
-                _flusherActive = false;
-                Monitor.PulseAll(_flushGate);
+                ReleaseFlusherLocked(unwritable);
             }
         }
     }
@@ -818,6 +1065,7 @@ public sealed class FileCommitLog : ICommitLog
         {
             _durableLsn = target;
             _durableLength = targetLength;
+            CompleteCoveredWaitersLocked();
             Monitor.PulseAll(_flushGate);
         }
     }
@@ -899,28 +1147,100 @@ public sealed class FileCommitLog : ICommitLog
 
     private void ThrowIfUnwritable()
     {
+        if (UnwritableError() is { } error)
+            throw error;
+    }
+
+    /// <summary>The exception <see cref="ThrowIfUnwritable"/> throws, or null while the log is writable.</summary>
+    private Exception? UnwritableError() => Unwritable()?.Invoke();
+
+    /// <summary>
+    /// Makes the exceptions a failed or closed log answers waiters with, one per waiter (a waiter
+    /// that rethrows one shared instance would mangle the others' stack traces); null while the
+    /// log is writable. Takes <c>_lock</c>, so never call it holding <c>_flushGate</c>.
+    /// </summary>
+    private Func<Exception>? Unwritable()
+    {
+        Exception? failure;
+        bool disposed;
         lock (_lock)
         {
-            if (_failure is not null)
-            {
-                if (_shipper is not null)
-                {
-                    // Part of the batch may have arrived, or all of it with the answer lost.
-                    throw new CommitOutcomeUnknownException(
-                        "The shard storage did not accept the commit log's records, so whether they are part of the " +
-                        "shard's history is unknown, and this log rejects further appends. See the inner exception.",
-                        _failure);
-                }
+            failure = _failure;
+            disposed = _disposed;
+        }
 
-                throw new InvalidOperationException(
-                    "The commit log could not make appended records durable: a batch fsync failed, " +
-                    "so every commit it covered has been failed and rolled back, and the log rejects " +
-                    "further appends until restart. See the inner exception for the original failure.",
-                    _failure);
+        if (failure is not null)
+        {
+            if (_shipper is not null)
+            {
+                // Part of the batch may have arrived, or all of it with the answer lost.
+                return () => new CommitOutcomeUnknownException(
+                    "The shard storage did not accept the commit log's records, so whether they are part of the " +
+                    "shard's history is unknown, and this log rejects further appends. See the inner exception.",
+                    failure);
             }
 
-            ObjectDisposedException.ThrowIf(_disposed, this);
+            return () => new InvalidOperationException(
+                "The commit log could not make appended records durable: a batch fsync failed, " +
+                "so every commit it covered has been failed and rolled back, and the log rejects " +
+                "further appends until restart. See the inner exception for the original failure.",
+                failure);
         }
+
+        var name = GetType().FullName;
+        return disposed ? () => new ObjectDisposedException(name) : null;
+    }
+
+    /// <summary>Under <c>_flushGate</c>: completes every async waiter the watermark covers.</summary>
+    private void CompleteCoveredWaitersLocked()
+    {
+        while (_waiters.TryPeek(out var waiter, out var lsn) && lsn <= _durableLsn)
+        {
+            _waiters.Dequeue();
+            waiter.TrySetResult();
+        }
+    }
+
+    /// <summary>Under <c>_flushGate</c>: fails every async waiter still queued.</summary>
+    private void FailWaitersLocked(Func<Exception> error)
+    {
+        while (_waiters.TryDequeue(out var waiter, out _))
+            waiter.TrySetException(error());
+    }
+
+    /// <summary>
+    /// Under <c>_flushGate</c>, the end of a flush or a shipment: complete the covered waiters, fail
+    /// the rest if the log is unwritable, and release the election and wake parked sync waiters.
+    /// Async waiters do not re-elect themselves the way sync ones do, so when some are still above
+    /// the watermark and there is no ship loop to serve them, the election is kept and the next
+    /// flush runs on the pool, covering them and whatever was appended meanwhile.
+    /// </summary>
+    private void ReleaseFlusherLocked(Func<Exception>? error)
+    {
+        CompleteCoveredWaitersLocked();
+        if (error is not null)
+            FailWaitersLocked(error);
+        if (_waiters.Count > 0 && _shipLoop is null)
+            ThreadPool.UnsafeQueueUserWorkItem(static log => log.FollowUpFlush(), this, preferLocal: false);
+        else
+            _flusherActive = false;
+        Monitor.PulseAll(_flushGate);
+    }
+
+    /// <summary>A flush for async waiters left uncovered by the last one. Holds the election <see cref="ReleaseFlusherLocked"/> kept.</summary>
+    private void FollowUpFlush()
+    {
+        if (Unwritable() is { } error)
+        {
+            lock (_flushGate)
+            {
+                ReleaseFlusherLocked(error);
+            }
+
+            return;
+        }
+
+        FlushBatch();
     }
 
     /// <summary>Advances the durable watermark (never backwards) and wakes parked waiters.</summary>
@@ -934,6 +1254,7 @@ public sealed class FileCommitLog : ICommitLog
                 _durableLength = length;
             }
 
+            CompleteCoveredWaitersLocked();
             Monitor.PulseAll(_flushGate);
         }
     }
@@ -1411,6 +1732,10 @@ public sealed class FileCommitLog : ICommitLog
         if (_shipper is not null)
             ShipTail();
 
+        // Then the loop stops, after the shipment in flight; a waiter that came in after the tail
+        // shipped is failed below with the closed error, as a parked sync waiter is.
+        StopShipLoop();
+
         ulong head = 0;
         long length = 0;
         var flushed = false;
@@ -1438,16 +1763,16 @@ public sealed class FileCommitLog : ICommitLog
         }
 
         if (flushed)
-        {
             AdvanceDurable(head, length);
-        }
-        else
+
+        // A poisoned close still wakes parked waiters, whose unwritable check fails them; async
+        // waiters the close did not cover are failed with the same error.
+        var unwritable = Unwritable();
+        lock (_flushGate)
         {
-            // A poisoned close still wakes parked waiters, whose unwritable check fails them.
-            lock (_flushGate)
-            {
-                Monitor.PulseAll(_flushGate);
-            }
+            if (unwritable is not null)
+                FailWaitersLocked(unwritable);
+            Monitor.PulseAll(_flushGate);
         }
     }
 
@@ -1749,8 +2074,11 @@ public sealed class FileCommitLog : ICommitLog
         else if (outcome == SwapOutcome.Poisoned)
         {
             // Parked durability waiters wake to find the log failed, as after a failed fsync.
+            var unwritable = Unwritable();
             lock (_flushGate)
             {
+                if (unwritable is not null)
+                    FailWaitersLocked(unwritable);
                 Monitor.PulseAll(_flushGate);
             }
         }

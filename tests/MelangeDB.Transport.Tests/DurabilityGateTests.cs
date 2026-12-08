@@ -1,4 +1,5 @@
 using MelangeDB.Core;
+using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
 namespace MelangeDB.Transport.Tests;
@@ -13,11 +14,21 @@ namespace MelangeDB.Transport.Tests;
 /// </summary>
 public class DurabilityGateTests
 {
-    [Fact]
-    public async Task A_subscriber_receives_no_delta_before_its_record_is_durable()
+    /// <remarks>
+    /// Run on both commit paths (road-to-0.7 phase 41). This host's log is local, so it takes the
+    /// synchronous path, as every local log does since the owner kept the async path for shipped
+    /// logs (2026-12-08); the async case forces it through the test-only override, so the send
+    /// loop's awaited gate and a socket call's awaited commit are covered on a real socket.
+    /// </remarks>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_subscriber_receives_no_delta_before_its_record_is_durable(bool asyncCommit)
     {
         var ct = TestContext.Current.CancellationToken;
-        await using var host = await TransportTestHost.StartAsync();
+        await using var host = await TransportTestHost.StartAsync(services: services => services.PostConfigure<MelangeDbOptions>(
+            options => options.CommitLog.CommitPath = asyncCommit ? CommitPath.Async : CommitPath.Auto));
+        Assert.Equal(asyncCommit, host.Engine.AsyncCommit);
         await using var client = host.CreateClient();
         await client.ConnectAsync(ct);
         var subscription = await client.SubscribeAsync("SELECT * FROM Skill", cancellationToken: ct);
@@ -46,5 +57,11 @@ public class DurabilityGateTests
         await TransportTestHost.WaitUntilAsync(() => subscription.Count == 1, "the released delta to arrive");
         Assert.Equal(0, subscription.Inconsistencies);
         Assert.True(client.LastAckedLsn >= head, "the client acked the now-durable record");
+
+        // A client's own call, through the socket's call path (awaited under the switch).
+        log.FlushFaultInjection = null;
+        await client.CallReducerAsync("AddSkill", [8L, "smithing", 1000L, 3], ct);
+        await TransportTestHost.WaitUntilAsync(() => subscription.Count == 2, "the client's own delta to arrive");
+        Assert.Equal(0, subscription.Inconsistencies);
     }
 }

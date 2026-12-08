@@ -116,8 +116,8 @@ noted.
 | `--row-bytes` | 256 | `failover`, and serve/all with `--ballast-rows`: payload bytes per ballast row (minimum 8; 16 under churn). |
 | `--tail` | 10000 | `failover`: records committed after the pre-kill snapshot, which recovery replays. |
 | `--replicas` | 1 | `failover`: `Cluster:ShardReplicas`. With 1 the survivor promotes its warm replica, and the run reports how many kills promoted and how far behind the replica was; 0 measures the cold reopen. A list such as `0,1` times each size both ways. |
-| `--azure-blob` | — | `failover`, `serve` and `all`: keeps the shards in Azure Blob storage (`Cluster:ShardStorage = AzureBlob`, beta), each node a working directory of its own. `env:NAME` reads a connection string from that environment variable; anything else is an account's blob endpoint, used with `DefaultAzureCredential`. See [on Azure Blob storage](#the-window-with-shards-on-azure-blob-storage). |
-| `--azure-files` | — | The same on an Azure Files share (`Cluster:ShardStorage = AzureFiles`, beta). `env:NAME` reads a connection string; anything else is an account's file endpoint (`https://<account>.file.core.windows.net`), used with `DefaultAzureCredential` and the backup intent (`ShareTokenIntent.Backup`), exactly as `UseAzureFilesShardStorage()` does, so the identity needs Storage File Data Privileged Contributor on the share. Refused together with `--azure-blob`. See [on Azure Files](#shards-on-azure-files). |
+| `--azure-blob` | — | `failover`, `serve` and `all`: keeps the shards in Azure Blob storage (`Cluster:ShardStorage = AzureBlob`; the driver is not published, and the load tool builds it from source), each node a working directory of its own. `env:NAME` reads a connection string from that environment variable; anything else is an account's blob endpoint, used with `DefaultAzureCredential`. See [on Azure Blob storage](#the-window-with-shards-on-azure-blob-storage). |
+| `--azure-files` | — | The same on an Azure Files share (`Cluster:ShardStorage = AzureFiles`, likewise unpublished). `env:NAME` reads a connection string; anything else is an account's file endpoint (`https://<account>.file.core.windows.net`), used with `DefaultAzureCredential` and the backup intent (`ShareTokenIntent.Backup`), exactly as `UseAzureFilesShardStorage()` does, so the identity needs Storage File Data Privileged Contributor on the share. Refused together with `--azure-blob`. See [on Azure Files](#shards-on-azure-files). |
 | `--azure-share` | the library's `melange-shards` | With `--azure-files`: `Cluster:AzureFiles:Share`, an SMB share that exists. The tool never creates one. |
 | `--azure-files-segment-bytes` | the library's 16777216 | With `--azure-files`: `Cluster:AzureFiles:SegmentBytes`, 1048576 (1 MiB) to 1073741824 (1 GiB), refused otherwise. |
 | `--azure-min-append-ms` | the library's (50 blob, 20 Files) | With `--azure-blob` or `--azure-files`: `Cluster:AzureBlob:MinAppendIntervalMs` or `Cluster:AzureFiles:MinAppendIntervalMs`, whichever storage is named. It paces log writes only under `--fsync commit` (`OnCommit`). |
@@ -926,8 +926,14 @@ reader thread) and synchronous link sends under a plain lock, the same sweep:
 
 #### The window with shards on Azure Blob storage
 
+> The Azure Blob driver is **not shipped in 0.6.0**
+> ([CLUSTERING.md](CLUSTERING.md#shards-on-azure-blob-storage-not-shipped-in-060)). The load tool is never published and builds the driver from source, so `--azure-blob` works from a
+> checkout. The failover figures below were unaffected by the reason it did not ship: under the
+> normal game load, the commit wait starved the thread pool
+> ([plan-phase-39.md](road-to-0.6/plan-phase-39.md#measured-2026-11-30-thread-pool-starvation-and-not-shipped-in-060)).
+
 With `--azure-blob`, `failover` runs the same measurement with the shard in an account, each node a
-working directory of its own (phase 39, beta). Each size and `--replicas` value makes a container of
+working directory of its own (phase 39). Each size and `--replicas` value makes a container of
 its own and removes it afterwards. Rows are seeded through the shard's reducers, so a big size takes
 a while to append. It adds:
 

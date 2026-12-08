@@ -164,13 +164,23 @@ where the alternative is a subscription that works. So `/bulk` on the **hub** fa
 see [Bulk ingestion in a cluster](#bulk-ingestion-in-a-cluster). On a shard node it is still the
 wrong engine, and now says so at the commit point rather than accepting the rows.
 
-## Shards on Azure Blob storage (beta)
+## Shards on Azure Blob storage (not shipped in 0.6.0)
+
+> **Not shipped in 0.6.0, not even as a beta.** The driver, `MelangeDB.Storage.Azure`, is on
+> `main` and tested in CI, but no feed publishes it, and the 0.6.0 `melange` tool has no
+> `shards push` or `pull`. Under the load tool's game load on a real account (16 shards, about 3,000
+> reducer calls/s) each call holds a thread-pool thread until its commit is durable in the account,
+> and the pool starves: the run failed with the default pool and passed only with 256 threads forced.
+> It ships once a commit can wait for durability without holding a thread
+> ([plan-phase-39.md](road-to-0.6/plan-phase-39.md#measured-2026-11-30-thread-pool-starvation-and-not-shipped-in-060)).
+> What follows describes the design as built, which is accurate; using it means building the package
+> from source.
 
 Shard reassignment needs the new owner to read what the old one wrote. By default that is a
 filesystem every shard node reaches (`Cluster:ShardStorage = FileSystem`). With `AzureBlob` the
-shard lives in a storage account instead and every node needs only local disk. **It is beta**
-(road-to-0.6 [phase 39](road-to-0.6/plan-phase-39.md)): built against the Azurite emulator, its tests
-passed against a real Standard and a real Premium account once (2026-11-29), and the `IShardStorage`
+shard lives in a storage account instead and every node needs only local disk (road-to-0.6
+[phase 39](road-to-0.6/plan-phase-39.md)). It was built against the Azurite emulator, its tests
+passed against a real Standard and a real Premium account (2026-11-29), and the `IShardStorage`
 interface behind it is unstable before 1.0.
 
 **Give `Cluster:ShardDataPath` a disk that can take a whole shard quickly.** A cold takeover
@@ -179,8 +189,9 @@ downloads the shard's snapshot and log there before it opens. From a VM in the a
 Premium SSD, whose 25 MB/s limit was the bottleneck. Warm replicas (`Cluster:ShardReplicas`) avoid
 the download on failover.
 
-**Setting it up.** Reference `MelangeDB.Storage.Azure`, register it on every shard node and on the
-hub, and set the same storage on every node:
+**Setting it up.** Reference `MelangeDB.Storage.Azure` (a project reference: the package is not
+published in 0.6.0), register it on every shard node and on the hub, and set the same storage on every
+node:
 
 ```csharp
 builder.Services.AddMelangeDb(melange => melange
@@ -242,7 +253,7 @@ it returns. An idle shard writes nothing and is not noticed until something writ
 opened, and a new one is reserved with a create-if-absent blob
 ([below](#what-holds-regardless-of-strategy)). **Reaping** deletes the shard from the account and
 leaves a tombstone ([above](#reaping-a-shard-that-holds-nothing)). **Backups** are taken by the hub
-from the account ([BACKUP.md](BACKUP.md#a-cluster-whose-shards-are-in-azure-blob-storage-beta)).
+from the account ([BACKUP.md](BACKUP.md#a-cluster-whose-shards-are-in-azure-blob-storage-not-shipped-in-060)).
 
 **Who can write the container controls the data.** Anyone with write access can forge or roll
 back a shard's stored history, and anyone with read access reads the whole world past every policy.
@@ -257,9 +268,14 @@ interval, none when idle. Replicas and backups read, and a replica in another re
 
 ### Moving a cluster between a filesystem and Azure Blob storage
 
-`melange shards push` and `melange shards pull` (beta) move a cluster's shards between a directory
-laid out as `Cluster:ShardDataPath` and an account. The hub does not move: its data directory stays
-where it is, on either kind of storage.
+> **The `melange shards push` and `pull` commands are not in the 0.6.0 tool**, so that the tool
+> carries no Azure SDK while the driver is unshipped. The driver's own `AzureBlobShardStorage.Push`
+> and `Pull`, which the commands called, are what this section describes; call them from code built
+> against the driver.
+
+The driver's push and pull move a cluster's shards between a directory laid out as
+`Cluster:ShardDataPath` and an account. The hub does not move: its data directory stays where it is,
+on either kind of storage.
 
 **From a filesystem cluster to Azure:**
 
@@ -267,13 +283,19 @@ where it is, on either kind of storage.
    refuses a shard an engine has open, since what a running owner wrote meanwhile would be left behind.
 2. Push the shared `ShardDataPath` into a container, or a prefix, that holds no shard:
 
-   ```bash
-   melange shards push /mnt/shared/shards --azure-blob https://<account>.blob.core.windows.net --container world
+   ```csharp
+   // MelangeDB.Storage.Azure, built from source: it is not published in 0.6.0.
+   var storage = new AzureBlobShardStorage(new ClusterOptions
+   {
+       ShardStorage = ShardStorageKind.AzureBlob,
+       AzureBlob = { ServiceUri = "https://<account>.blob.core.windows.net", Container = "world" },
+   });
+   var pushed = storage.Push("/mnt/shared/shards", Console.WriteLine);
    ```
 
-3. Change the configuration as in [setting it up](#shards-on-azure-blob-storage-beta), on the hub and
-   every shard node: `Cluster:ShardStorage = AzureBlob`, the same `Cluster:AzureBlob:*` the push was
-   given, `UseAzureBlobShardStorage()`, and a `Cluster:ShardDataPath` that is each node's own empty
+3. Change the configuration as in [setting it up](#shards-on-azure-blob-storage-not-shipped-in-060), on
+   the hub and every shard node: `Cluster:ShardStorage = AzureBlob`, the same `Cluster:AzureBlob:*` the
+   push was given, `UseAzureBlobShardStorage()`, and a `Cluster:ShardDataPath` that is each node's own empty
    directory. Not the old shared one: the driver refuses to open over a filesystem shard's files rather
    than delete them.
 4. Start the hub, then the nodes. The hub keeps its membership, so each shard opens under a later
@@ -292,18 +314,24 @@ otherwise, so nodes that register afterwards agree with each other.
   included. Another prefix in the same container is a separate place, with an identity of its own.
 - **From its start to its end the account is marked unfinished** (`{Prefix}/push.json`). Meanwhile a
   node cannot read the storage's identity, so it does not register (EventId 1784), and a pull refuses.
-  A push that stopped part way is run again with the same command: it keeps the shards that arrived
+  A push that stopped part way is run again with the same arguments: it keeps the shards that arrived
   whole, after checking them against the directory, removes what a stopped attempt left, and writes the
   rest. Run from a different directory, or after a shard in it has changed, it refuses. To start over
   instead, empty the container or prefix.
-- `--azure-blob` takes the account's endpoint, signed in with `DefaultAzureCredential`, or `env:NAME`,
-  an environment variable holding a connection string. A connection string or SAS token on the command
-  line is refused. `--container` defaults to `melange-shards` and `--prefix` to none, as the settings do.
+- The account is named by the same `Cluster:AzureBlob:*` settings the nodes use: `ServiceUri`, signed
+  in with `DefaultAzureCredential`, or `ConnectionString`. `Container` defaults to `melange-shards` and
+  `Prefix` to none.
 
 **Back to a filesystem:**
 
-```bash
-melange shards pull --azure-blob https://<account>.blob.core.windows.net --container world -o /mnt/shared/shards
+```csharp
+// MelangeDB.Storage.Azure, built from source: it is not published in 0.6.0.
+var storage = new AzureBlobShardStorage(new ClusterOptions
+{
+    ShardStorage = ShardStorageKind.AzureBlob,
+    AzureBlob = { ServiceUri = "https://<account>.blob.core.windows.net", Container = "world" },
+});
+var pulled = storage.Pull("/mnt/shared/shards", Console.WriteLine);
 ```
 
 The target must be new or empty. Each shard is read as the hub's backup reads it, without opening or
@@ -625,7 +653,7 @@ error:
   the events, and they would go with the directory.
 - **Not mid-drain.** A drain and a reap both decide where the shard ends up, so they cannot overlap.
 
-**With `Cluster:ShardStorage = AzureBlob`** (beta) the third step deletes the shard from the account
+**With `Cluster:ShardStorage = AzureBlob`** (not shipped in 0.6.0) the third step deletes the shard from the account
 rather than a directory, and the account refuses late owners, which a filesystem cannot. The shard's
 manifest is not removed but replaced by a tombstone carrying a term above the one the shard was reaped
 under; every owner of that term or earlier is refused, whether it has the shard open, is opening it,
@@ -860,7 +888,7 @@ from its key on the first transfer. The shard id is its own column.
   backup) learns every recorded originator from each node's registration, and from any open a record
   refused, instead of minting them again in first-visit order. The cost is a heartbeat's delay before such
   a shard first opens after the hub forgot.
-  With `Cluster:ShardStorage = AzureBlob` (beta) the records are in the storage account, not in any one
+  With `Cluster:ShardStorage = AzureBlob` (not shipped in 0.6.0) the records are in the storage account, not in any one
   node's directories, so both reads go there: a node reads every shard's manifest as it registers and as a
   new shard first opens. A new record is stored before the shard's engine opens, and the originator is also
   reserved with a create-if-absent blob (`originator/{n}`), so two new shards cannot pass the check at once.
@@ -961,7 +989,7 @@ bigger term and needs no coordination layer at all.
 - **Shard assignment and rebalancing.** Static assignment shipped in phase 09: shards are created at
   runtime, assigned least-loaded-first by the hub's membership store, and reassigned only on node death
   (fencing tokens bumped; the new owner recovers the shard from the shard's own log, on shared storage or
-  from the [storage account](#shards-on-azure-blob-storage-beta)).
+  from the [storage account](#shards-on-azure-blob-storage-not-shipped-in-060)).
   **The assignment half is design-settled, not built:** load-following ships as *fixed shard boundaries,
   dynamic shard → node assignment* — heartbeat-carried load metrics, a hub-side rebalance loop, a graceful
   drain (the node-death path minus the death), and a provisioner seam for obtaining capacity — see
