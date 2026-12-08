@@ -265,7 +265,7 @@ IOPS are a deployment's choice.
 5. **Package: in `MelangeDB.Storage.Azure`, as a second storage kind.** The code is cleaner shared:
    the retry engine, metrics, manifest record, working copies, source reading and summaries are one
    copy. A second package would have had to make those public or duplicate them. The package was
-   built as `MelangeDB.Storage.AzureBlob` and renamed before 0.6.0, while its id was still
+   built as `MelangeDB.Storage.AzureBlob` and renamed after 0.6.0, while its id was still
    unpublished. The public types both drivers' `Push` and `Pull` return were renamed with it:
    `AzureShardPushSummary`, `AzureShardPullSummary` and `AzureShardTransfer`.
 6. **Push and pull for Files: built**, because they fell out of the pieces the driver already had:

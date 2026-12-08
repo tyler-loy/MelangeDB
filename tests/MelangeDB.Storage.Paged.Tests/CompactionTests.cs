@@ -36,7 +36,8 @@ public sealed class CompactionTests
         Assert.Equal((long)Rows * Rounds, blob.InPlaceWrites + blob.AppendedWrites);
         Assert.True(blob.CompactionSteps > 0);
         Assert.True(blob.CompactionLockTime > TimeSpan.Zero);
-        Assert.Equal(DiskBytes(harness) / SegmentBytes, store.Statistics().Logs.Sum(static l => l.SegmentFiles));
+        var (diskSegments, listedSegments) = SegmentCounts(harness);
+        Assert.Equal(diskSegments, listedSegments);
         Assert.Equal(Rows, blob.IndexEntries);
         Assert.True(blob.IndexCapacity > blob.IndexEntries);
         Assert.Equal(0, blob.IntegrityFailures);
@@ -213,6 +214,25 @@ public sealed class CompactionTests
             var log = store.Statistics().Logs.Single(l => l.Space == space);
             if (done(log) || clock.Elapsed > TimeSpan.FromSeconds(30))
                 return log;
+            Thread.Sleep(20);
+        }
+    }
+
+    /// <summary>
+    /// The segments on disk against the segments the statistics list, once the two agree or 30 s
+    /// pass. They are two snapshots, and compaction can still be running when the log first meets
+    /// its bound: a drop takes the segment out of the table before it deletes the file, so for a
+    /// moment the disk holds one segment more than the statistics list.
+    /// </summary>
+    private static (long Disk, long Listed) SegmentCounts(StoreHarness harness)
+    {
+        var clock = Stopwatch.StartNew();
+        while (true)
+        {
+            var disk = DiskBytes(harness) / SegmentBytes;
+            var listed = harness.Engine.HotStore.Statistics().Logs.Sum(static l => l.SegmentFiles);
+            if (disk == listed || clock.Elapsed > TimeSpan.FromSeconds(30))
+                return (disk, listed);
             Thread.Sleep(20);
         }
     }

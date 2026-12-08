@@ -89,6 +89,74 @@ public sealed class MelangeReducerHost
         CallSource source = default,
         CallerClaims? claims = null)
     {
+        var (descriptor, options) = Admit(reducerName, caller, encodedArguments, source);
+        using var scope = _scopes.CreateScope();
+        if (source.ClientOriginated)
+            Authorize(descriptor, caller, source, options.Policies, scope.ServiceProvider);
+        var instance = scope.ServiceProvider.GetRequiredService(descriptor.ReducerClass);
+        var validation = options.Validation;
+        return _engine.Invoke(
+            descriptor.Name,
+            caller,
+            encodedArguments,
+            context =>
+            {
+                var reader = new ReducerArgsReader(encodedArguments.Span, validation);
+                descriptor.Invoke(instance, context, ref reader);
+            },
+            connectionId,
+            parentContext,
+            descriptor.Isolation,
+            claims);
+    }
+
+    /// <summary>
+    /// <see cref="Call(string, Identity, ConnectionId, ReadOnlyMemory{byte}, System.Diagnostics.ActivityContext, CallSource, CallerClaims?)"/>
+    /// without holding a thread while the commit becomes durable (road-to-0.7 phase 41): the same
+    /// validation, rate limit, policy and body, run synchronously on the calling thread, then the
+    /// durability wait awaited. The DI scope is disposed after the await, so scoped services live
+    /// exactly as long as the call, as they do for the synchronous overload.
+    /// </summary>
+    public async ValueTask<ulong> CallAsync(
+        string reducerName,
+        Identity caller,
+        ConnectionId connectionId,
+        ReadOnlyMemory<byte> encodedArguments,
+        System.Diagnostics.ActivityContext parentContext = default,
+        CallSource source = default,
+        CallerClaims? claims = null)
+    {
+        var (descriptor, options) = Admit(reducerName, caller, encodedArguments, source);
+        await using var scope = _scopes.CreateAsyncScope();
+        if (source.ClientOriginated)
+            Authorize(descriptor, caller, source, options.Policies, scope.ServiceProvider);
+        var instance = scope.ServiceProvider.GetRequiredService(descriptor.ReducerClass);
+        var validation = options.Validation;
+        return await _engine.InvokeAsync(
+            descriptor.Name,
+            caller,
+            encodedArguments,
+            context =>
+            {
+                var reader = new ReducerArgsReader(encodedArguments.Span, validation);
+                descriptor.Invoke(instance, context, ref reader);
+            },
+            connectionId,
+            parentContext,
+            descriptor.Isolation,
+            claims).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Everything a call passes before a scope or a transaction exists: shutdown, the reducer's
+    /// name and kind, the rate limit, and the arguments' validation.
+    /// </summary>
+    private (ReducerDescriptor Descriptor, MelangeDbOptions Options) Admit(
+        string reducerName,
+        Identity caller,
+        ReadOnlyMemory<byte> encodedArguments,
+        CallSource source)
+    {
         if (_stopping)
             throw new InvalidOperationException("MelangeDB is shutting down; no further reducer calls are accepted.");
 
@@ -116,24 +184,7 @@ public sealed class MelangeReducerHost
         // or out of range is rejected here, before a scope, a transaction, or a log record exists.
         var validator = new ReducerArgsReader(encodedArguments.Span, validation);
         descriptor.Validate(ref validator);
-
-        using var scope = _scopes.CreateScope();
-        if (source.ClientOriginated)
-            Authorize(descriptor, caller, source, options.Policies, scope.ServiceProvider);
-        var instance = scope.ServiceProvider.GetRequiredService(descriptor.ReducerClass);
-        return _engine.Invoke(
-            descriptor.Name,
-            caller,
-            encodedArguments,
-            context =>
-            {
-                var reader = new ReducerArgsReader(encodedArguments.Span, validation);
-                descriptor.Invoke(instance, context, ref reader);
-            },
-            connectionId,
-            parentContext,
-            descriptor.Isolation,
-            claims);
+        return (descriptor, options);
     }
 
     internal void SignalStopping() => _stopping = true;
@@ -169,6 +220,35 @@ public sealed class MelangeReducerHost
             ConnectionId.None,
             parentContext: default,
             descriptor.Isolation);
+    }
+
+    /// <summary>
+    /// <see cref="CallScheduled"/> without holding the scheduler's thread while the commit becomes
+    /// durable: the scheduler takes it on a shipped log (road-to-0.7 phase 41, decision 6). The same
+    /// body and one-shot consumption; the DI scope lives until the commit is durable.
+    /// </summary>
+    internal async ValueTask<ulong> CallScheduledAsync(TableSchema timerTable, RowKey timerKey, byte[] timerRow, bool deleteOnFire)
+    {
+        if (_stopping)
+            return 0;
+        var descriptor = _registry.Get(timerTable.Scheduled!);
+        var encodedArguments = ArgsCodec.Encode([timerRow]);
+        await using var scope = _scopes.CreateAsyncScope();
+        var instance = scope.ServiceProvider.GetRequiredService(descriptor.ReducerClass);
+        return await _engine.InvokeAsync(
+            descriptor.Name,
+            MelangeScheduler.Caller,
+            encodedArguments,
+            context =>
+            {
+                var reader = new ReducerArgsReader(encodedArguments, ScheduledValidation);
+                descriptor.Invoke(instance, context, ref reader);
+                if (deleteOnFire)
+                    ((TransactionDb)context.Db).DeleteExisting(timerTable, timerKey);
+            },
+            ConnectionId.None,
+            parentContext: default,
+            descriptor.Isolation).ConfigureAwait(false);
     }
 
     private void Authorize(

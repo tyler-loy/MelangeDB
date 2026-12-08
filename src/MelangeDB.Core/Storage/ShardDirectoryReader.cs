@@ -5,7 +5,7 @@ namespace MelangeDB.Core;
 /// <summary>
 /// A stopped filesystem shard directory (<c>{Cluster:ShardDataPath}/shard-{k}</c>), read as the parts a
 /// shard storage keeps: the inverse of <see cref="ShardLogMaterializer"/>, for moving a shard into a
-/// storage whose system of record is not a directory (<c>melange shards push</c>). <b>Unstable before
+/// storage whose system of record is not a directory (the Azure Blob driver's push). <b>Unstable before
 /// 1.0.</b>
 /// <para>
 /// The log is read as recovery would read it, and nothing is written: each sealed segment up to its
