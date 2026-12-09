@@ -103,9 +103,10 @@ internal static class FilesForClusters
 /// <summary>
 /// Shards on Azure Files (road-to-0.6 phase 40), on an in-memory share unless a real one is configured:
 /// every node a working directory of its own, and one share (or directory) for each cluster data root,
-/// so that a second cluster over the same root finds the first one's shards.
+/// so that a second cluster over the same root finds the first one's shards. <paramref name="wrap"/>, if
+/// given, sees each node's share first, as <see cref="InterceptedShare"/> does.
 /// </summary>
-internal sealed class FilesClusterStorage : IClusterStorage
+internal sealed class FilesClusterStorage(Func<IShareFiles, IShareFiles>? wrap = null) : IClusterStorage
 {
     private string _root = "";
 
@@ -122,7 +123,11 @@ internal sealed class FilesClusterStorage : IClusterStorage
         settings["MelangeDb:Cluster:ShardDataPath"] = Path.Combine(root, "work", nodeName);
     }
 
-    public void Register(MelangeDbBuilder melange) => FilesForClusters.Register(melange, FilesForClusters.ShareFor(_root));
+    public void Register(MelangeDbBuilder melange)
+    {
+        var share = FilesForClusters.ShareFor(_root);
+        FilesForClusters.Register(melange, wrap is null ? share : wrap(share));
+    }
 
     /// <summary>The fixture that owns the root is done with it, and no cluster starts over it again.</summary>
     public void Cleanup(string root) => FilesForClusters.Cleanup(root);

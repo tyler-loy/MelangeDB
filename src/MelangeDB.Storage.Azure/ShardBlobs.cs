@@ -28,14 +28,22 @@ internal sealed partial class ShardBlobs
     private readonly ILogger _logger;
     private readonly StorageRequests _requests;
 
-    public ShardBlobs(BlobContainerClient container, TimeSpan deadline, ILogger logger)
+    /// <param name="workers">The storage's threads, for ranged downloads' helpers; a set of its own when null.</param>
+    public ShardBlobs(BlobContainerClient container, TimeSpan deadline, ILogger logger, StorageWorkers? workers = null)
     {
         Container = container;
         _logger = logger;
         _requests = new StorageRequests("Azure Blob storage", deadline, logger);
+        Workers = workers ?? new StorageWorkers("Azure Blob");
     }
 
     public BlobContainerClient Container { get; }
+
+    /// <summary>The storage's own threads, which every store and mirror on this container does its background work on.</summary>
+    public StorageWorkers Workers { get; }
+
+    /// <summary>The size of each ranged download: <see cref="DownloadRangeBytes"/>; tests shrink it, so that a small blob is read in many ranges.</summary>
+    internal int RangeBytes { get; set; } = DownloadRangeBytes;
 
     /// <summary>How long a request is retried before it fails: <c>Cluster:FailureTimeoutMs</c>.</summary>
     public TimeSpan Deadline => _requests.Deadline;
@@ -243,20 +251,24 @@ internal sealed partial class ShardBlobs
     /// <summary>
     /// Writes bytes <c>[from, to)</c> of a blob to a new local file, fetching up to
     /// <see cref="DownloadConcurrency"/> ranges at once on the synchronous client, as every other
-    /// request is made. A failed range fails the whole download, which the caller retries from the
-    /// start.
+    /// request is made: on the calling thread and the storage's own, never the thread pool's. A failed
+    /// range fails the whole download, which the caller retries from the start.
     /// </summary>
-    private static long DownloadRanges(BlobClient blob, long from, long to, string path, CancellationToken ct)
+    private long DownloadRanges(BlobClient blob, long from, long to, string path, CancellationToken ct)
     {
         var length = to - from;
         using var file = File.OpenHandle(path, FileMode.Create, FileAccess.Write, FileShare.None);
         if (length <= 0)
             return 0;
-        var ranges = (int)((length + DownloadRangeBytes - 1) / DownloadRangeBytes);
-        var options = new ParallelOptions { MaxDegreeOfParallelism = DownloadConcurrency, CancellationToken = ct };
+        var rangeBytes = RangeBytes;
+        var ranges = (int)((length + rangeBytes - 1) / rangeBytes);
         try
         {
-            Parallel.For(0, ranges, options, index => DownloadRange(blob, from, length, index, file, ct));
+            Workers.ForEach(ranges, DownloadConcurrency, index =>
+            {
+                ct.ThrowIfCancellationRequested();
+                DownloadRange(blob, from, length, rangeBytes, index, file, ct);
+            });
         }
         catch (AggregateException failed)
         {
@@ -268,10 +280,10 @@ internal sealed partial class ShardBlobs
         return length;
     }
 
-    private static void DownloadRange(BlobClient blob, long from, long length, int index, SafeFileHandle file, CancellationToken ct)
+    private static void DownloadRange(BlobClient blob, long from, long length, int rangeBytes, int index, SafeFileHandle file, CancellationToken ct)
     {
-        var offset = (long)index * DownloadRangeBytes;
-        var count = Math.Min(DownloadRangeBytes, length - offset);
+        var offset = (long)index * rangeBytes;
+        var count = Math.Min(rangeBytes, length - offset);
         using var content = blob.DownloadStreaming(new BlobDownloadOptions { Range = new HttpRange(from + offset, count) }, ct).Value.Content;
         var buffer = ArrayPool<byte>.Shared.Rent(81_920);
         try

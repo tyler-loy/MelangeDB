@@ -73,8 +73,8 @@ internal sealed partial class AzureBlobShardStore : IShardStore, IShardLogShippe
     private ShardManifest _manifest;
     private ETag _etag;
 
-    // The live segment, written by the log's one shipping thread, and the next one, prepared on a
-    // task so that a roll does not stall commits.
+    // The live segment, written by the log's one shipping thread, and the next one, prepared on one
+    // of the storage's threads so that a roll does not stall commits.
     private volatile WritableBlob _current;
     private volatile WritableBlob? _next;
     private readonly Lock _prepareLock = new();
@@ -104,8 +104,11 @@ internal sealed partial class AzureBlobShardStore : IShardStore, IShardLogShippe
     private readonly Dictionary<string, long> _uploadedAt = new(StringComparer.Ordinal);
     private readonly Dictionary<string, WritableBlob> _appendBlobs = new(StringComparer.Ordinal);
     private int _appendBlobCount;
-    private readonly Timer _uploadTimer;
+    private readonly StorageWorkers.Periodic _uploads;
     private int _uploadActive;
+
+    /// <summary>The longest a close waits for an upload or a preparation in flight.</summary>
+    internal static readonly TimeSpan CloseBound = TimeSpan.FromSeconds(30);
 
     public AzureBlobShardStore(Opened opened)
     {
@@ -126,9 +129,8 @@ internal sealed partial class AzureBlobShardStore : IShardStore, IShardLogShippe
         _stored = new(opened.StoredFiles, StringComparer.Ordinal);
         Directory = opened.Directory;
         // Ticks well inside the interval, which the per-file check holds each file to; a file waiting
-        // for the log goes soon after the log reaches it.
-        var tick = _tuning.FileUploadInterval / 5;
-        _uploadTimer = new Timer(static state => ((AzureBlobShardStore)state!).UploadTick(), this, tick, tick);
+        // for the log goes soon after the log reaches it. On the storage's threads, never the pool's.
+        _uploads = _blobs.Workers.Every(_tuning.FileUploadInterval / 5, UploadTick);
     }
 
     /// <summary>What a takeover leaves the store to start from.</summary>
@@ -172,8 +174,8 @@ internal sealed partial class AzureBlobShardStore : IShardStore, IShardLogShippe
         }
     }
 
-    /// <summary>Waits for a segment preparation in flight, whatever it came to.</summary>
-    internal void AwaitPreparation()
+    /// <summary>Waits for a segment preparation in flight, whatever it came to, up to <paramref name="bound"/>; true when none is left running.</summary>
+    internal bool AwaitPreparation(TimeSpan? bound = null)
     {
         Task? preparing;
         lock (_prepareLock)
@@ -181,7 +183,7 @@ internal sealed partial class AzureBlobShardStore : IShardStore, IShardLogShippe
             preparing = _preparing;
         }
 
-        ((IAsyncResult?)preparing)?.AsyncWaitHandle.WaitOne();
+        return preparing is null || ((IAsyncResult)preparing).AsyncWaitHandle.WaitOne(bound ?? Timeout.InfiniteTimeSpan);
     }
 
     internal bool Fenced => _fenced;
@@ -330,7 +332,7 @@ internal sealed partial class AzureBlobShardStore : IShardStore, IShardLogShippe
         _rollRequested = false;
         LogRolled(_logger, _shard, next.Name, current.Appends, current.Length);
         var previous = current.Name;
-        _ = Task.Run(() => SealPrevious(previous));
+        _ = _blobs.Workers.Run(() => SealPrevious(previous), _blobs.Workers.Background);
     }
 
     private void SealPrevious(string name)
@@ -359,7 +361,7 @@ internal sealed partial class AzureBlobShardStore : IShardStore, IShardLogShippe
         _ = StartPreparation().ContinueWith(
             task => LogRollFailed(_logger, _shard, task.Exception!.GetBaseException().Message),
             CancellationToken.None,
-            TaskContinuationOptions.OnlyOnFaulted,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
             TaskScheduler.Default);
     }
 
@@ -367,14 +369,15 @@ internal sealed partial class AzureBlobShardStore : IShardStore, IShardLogShippe
     internal bool NextSegmentReady => _next is not null;
 
     /// <summary>
-    /// The preparation in flight, or a new one. One at a time: two would add two segments to the
-    /// manifest, and appending to the earlier after the later would put the log out of order.
+    /// The preparation in flight, or a new one, on the storage's threads in the lane a commit may
+    /// wait for. One at a time: two would add two segments to the manifest, and appending to the
+    /// earlier after the later would put the log out of order.
     /// </summary>
     private Task StartPreparation()
     {
         lock (_prepareLock)
         {
-            return _preparing is { IsCompleted: false } ? _preparing : _preparing = Task.Run(Prepare);
+            return _preparing is { IsCompleted: false } ? _preparing : _preparing = _blobs.Workers.Run(Prepare, _blobs.Workers.Urgent);
         }
     }
 
@@ -760,18 +763,12 @@ internal sealed partial class AzureBlobShardStore : IShardStore, IShardLogShippe
     {
         if (_disposed)
             return;
-        if (_unreachable)
-        {
-            // An upload may be waiting out the deadline. It writes where only this incarnation
-            // did, so it is left to fail, or to arrive where nobody reads.
-            _uploadTimer.Dispose();
-        }
-        else
-        {
-            using var stopped = new ManualResetEvent(false);
-            if (_uploadTimer.Dispose(stopped))
-                stopped.WaitOne(TimeSpan.FromSeconds(30));
-        }
+
+        // No tick starts from here. With the storage not answering, an upload may be waiting out the
+        // deadline; it writes where only this incarnation did, so it is left to fail, or to arrive
+        // where nobody reads. Otherwise one running is waited for. Each wait is bounded: a close never
+        // waits on storage work without end.
+        _uploads.Stop(_unreachable ? TimeSpan.Zero : CloseBound);
 
         try
         {
@@ -780,7 +777,8 @@ internal sealed partial class AzureBlobShardStore : IShardStore, IShardLogShippe
             if (!_fenced && !_unreachable)
             {
                 Upload(force: true);
-                AwaitPreparation();
+                if (!AwaitPreparation(CloseBound))
+                    LogCloseGaveUp(_logger, _shard, CloseBound.TotalSeconds);
             }
         }
         catch (Exception exception) when (exception is RequestFailedException or IOException or InvalidOperationException or AggregateException)
@@ -795,7 +793,7 @@ internal sealed partial class AzureBlobShardStore : IShardStore, IShardLogShippe
     internal void Abandon()
     {
         _disposed = true;
-        _uploadTimer.Dispose();
+        _uploads.Stop(TimeSpan.Zero);
     }
 
     private sealed record PendingFile(byte[] Content, ulong RequiredLsn);
@@ -811,6 +809,11 @@ internal sealed partial class AzureBlobShardStore : IShardStore, IShardLogShippe
     [LoggerMessage(EventId = 1906, EventName = "ShardStorageSegmentRolled", Level = LogLevel.Debug,
         Message = "Shard {Shard} rolled its log to '{Segment}' after {Appends} append(s), {Bytes} byte(s).")]
     private static partial void LogRolled(ILogger logger, ulong shard, string segment, int appends, long bytes);
+
+    [LoggerMessage(EventId = 1909, EventName = "ShardStorageCloseGaveUp", Level = LogLevel.Warning,
+        Message = "Shard {Shard} closed without waiting further for a log segment being prepared, after {Seconds:F0}s. " +
+            "It finishes or fails on its own; a later owner takes the shard from the manifest either way.")]
+    private static partial void LogCloseGaveUp(ILogger logger, ulong shard, double seconds);
 
     [LoggerMessage(EventId = 1907, EventName = "ShardStorageRollFailed", Level = LogLevel.Warning,
         Message = "Shard {Shard} could not prepare or seal a log segment; it is tried again: {Reason}")]

@@ -59,6 +59,14 @@ public sealed class AzureBlobShardStorageOptions
     /// appends on one shard: it bounds the request bill, and adds up to this long to a commit.
     /// </summary>
     public int MinAppendIntervalMs { get; set; } = 50;
+
+    /// <summary>
+    /// The most threads the storage keeps for its own requests: saved files' uploads, segment
+    /// preparations and seals, replicas' refreshes, and ranged reads' helpers, which then never wait
+    /// for or hold a thread of the .NET thread pool. 0, the default, is twice the logical processors,
+    /// from 16 to 64; at most 1024. Threads start as work arrives and end when idle.
+    /// </summary>
+    public int IoThreads { get; set; }
 }
 
 /// <summary>
@@ -99,6 +107,14 @@ public sealed class AzureFilesShardStorageOptions
     /// its own size.
     /// </summary>
     public long SegmentBytes { get; set; } = 16L * 1024 * 1024;
+
+    /// <summary>
+    /// The most threads the storage keeps for its own requests: saved files' uploads, segment
+    /// preparations, replicas' refreshes, and ranged reads' helpers, which then never wait for or hold
+    /// a thread of the .NET thread pool. 0, the default, is twice the logical processors, from 16 to
+    /// 64; at most 1024. Threads start as work arrives and end when idle.
+    /// </summary>
+    public int IoThreads { get; set; }
 }
 
 /// <summary>The role a node plays in a cluster (<c>Cluster:Role</c>).</summary>
