@@ -396,6 +396,30 @@ line counts 4 shards): **PASS**. 3,013 calls/s acked of 3,031, 0 transport error
 p50 8 ms, p99 30 ms, none retried or given up. Phase 39's run of the same command on the default pool
 failed (70 writes/s, p99 2 s, requests given up).
 
+**One more round (the owner, 2026-12-09), before deciding to publish.**
+
+- **The suites that need Docker,** on the owner's workstation at 798c3f1, Release: Storage.Azure 335 /
+  335 with none skipped (Azurite included); the whole Cluster suite 467 / 467 with none skipped, in
+  both gateway modes (the default and `GatewayUpstream = PerSession`), which includes every AzureBlob
+  variant and the 15 AzureBlob acceptance tests; Aspire.Hosting 45 / 45, both end-to-end tests
+  included (the sample on Azurite with a shard node killed under load).
+- **The load tool on Files at 16 shards,** `all --azure-files ... --fsync commit --world-blocks 4x4
+  --duration-seconds 120` (16 shards on 4 nodes, 200 players, default pool), probe-vm, the same share:
+  the tool's verdict is **PASS**, but the game's shape is much worse than at 4 shards. 2,787 calls/s
+  acked of 3,034 (26,208 rejected: 21,547 transient, 4,661 rate-limited), 0 transport errors, 0
+  disconnects, no node declared dead; call-to-delta p50 522 ms, p99 6,869 ms; 1,169 handoffs and
+  **247 aborted**. The share's log writes held up (555/s, p50 9 ms, p99 116 ms, none retried or
+  given up), and the pool did not starve; the time is in the handoffs' steps, each a run of share
+  round trips: freeze mean 1,250 ms (635 of 1,461 over 1 s), import mean 2,687 ms (111 over 5 s),
+  notify mean 201 ms. A shard mid-handoff turns calls away as transient, which is most of the
+  rejections. The share's directories after the run matched those before; the VM was deallocated.
+  A baseline on the VM's own disk was not usable: its OS disk (25 MB/s) failed the same command
+  outright (216 calls/s acked, p99 29 s).
+
+So the drivers' correctness suites pass in full, and the commit path holds on both drivers. What is
+left before publishing is the cost of a handoff on Azure Files: seconds a step at 16 shards, where the
+game's shape hands players across shard borders all the time.
+
 **Read so far.** The Azure reproduction is decisive both ways, and the 256-caller row shows what the
 switch is for on local disk too. Against that, B costs about 0.6 µs a commit under `Interval` on a
 single caller, about half a kilobyte a commit under contention, and in the game's shape at 1,600
