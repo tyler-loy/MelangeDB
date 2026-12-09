@@ -373,6 +373,29 @@ directories in it (the tests leave theirs by design). The load tool's run did no
 its built dll its `all` cannot start its `serve` child, which it runs through `dotnet`; it needs
 `dotnet run --project`, as LOAD-TESTING.md says. Both are for a second run.
 
+**The second run (Files),** 2026-12-08/09, the same VM at 8f29094, after deleting (the owner's
+decision) the 87 directories one earlier real-share test run had left in the share; 151 other
+leftover directories stay. The share then held 26.1 GiB of its 32. Settings as above,
+`--driver files --files-uri ... --share probe`, the tool's 1 MiB segments. Each run deleted its
+directory; the share's directories after matched those before. The VM was deallocated after.
+
+| Files, real share | A (sync, forced) | B (default: async) | Holds |
+| --- | --- | --- | --- |
+| 16 shards | 6 / 9 calls/s; 379 / 265 calls failed, 76 / 60 requests given up; pool up to 101 / 67 threads: FAIL | 3,000 / 3,000 calls/s, p50 12 ms, p99 125 ms, none failed or given up, pool up to 12 / 9 threads, replica staleness p99 1 s: PASS | Yes |
+| 64 shards | 34 / 18 calls/s; 63 / 141 calls failed, 38 / 35 given up; pool up to 107 / 99: FAIL | 2,936 / 2,938 calls/s, p50 25 / 30 ms, p99 400 ms, none failed or given up, pool up to 18 / 12 threads, staleness p99 2 s: PASS | Yes |
+
+(The tool counts storage requests and their threads only on its in-memory share, so the Files runs
+show none.) A third Blob run at 64 shards, B: 2,991 calls/s, p99 150 ms, none failed or given up,
+0.1% on the pool, pool up to 8 threads: PASS. So Blob's B at 64 shards passed two of three runs, and
+the one that did not lost nothing and failed on a 20 s slowdown at the account.
+
+**The load tool on Files**, `all --azure-files ... --azure-share probe --fsync commit
+--duration-seconds 120` through `dotnet run --project`, its default shape (200 players; its lock
+line counts 4 shards): **PASS**. 3,013 calls/s acked of 3,031, 0 transport errors, 0 disconnects,
+1,642 handoffs and none aborted; call-to-delta p50 32 ms, p99 1,155 ms; the share's log writes 286/s,
+p50 8 ms, p99 30 ms, none retried or given up. Phase 39's run of the same command on the default pool
+failed (70 writes/s, p99 2 s, requests given up).
+
 **Read so far.** The Azure reproduction is decisive both ways, and the 256-caller row shows what the
 switch is for on local disk too. Against that, B costs about 0.6 µs a commit under `Interval` on a
 single caller, about half a kilobyte a commit under contention, and in the game's shape at 1,600
