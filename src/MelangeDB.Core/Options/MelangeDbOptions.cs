@@ -922,6 +922,28 @@ public sealed class CommitLogOptions
     /// non-cluster engine, and offline tools) adopts whichever term the directory is already at.
     /// </summary>
     internal long? Term { get; set; }
+
+    /// <summary>
+    /// For tests and road-to-0.7 phase 41's gate tools only: forces a log's commit path, so the two
+    /// can be compared on one kind of log. <see cref="CommitPath.Auto"/>, the only value a host ever
+    /// has, gives a shipped log the asynchronous path and a local log the synchronous one (see
+    /// <see cref="FileCommitLog.AsyncCommit"/>). Nothing binds it from configuration, and a shard's
+    /// copy of the options does not carry it (internal properties are not serialized).
+    /// </summary>
+    internal CommitPath CommitPath { get; set; }
+}
+
+/// <summary>A log's commit path; see <see cref="CommitLogOptions.CommitPath"/>.</summary>
+internal enum CommitPath
+{
+    /// <summary>Asynchronous for a shipped log, synchronous for a local one.</summary>
+    Auto,
+
+    /// <summary>Callers block on durability, and a shipped log ships from the flusher, as before phase 41.</summary>
+    Sync,
+
+    /// <summary>Callers await durability, and a shipped log ships from a thread of its own.</summary>
+    Async,
 }
 
 /// <summary>Options for what MelangeDB emits (<c>MelangeDb:Telemetry:*</c>). Exporters are the host's business.</summary>

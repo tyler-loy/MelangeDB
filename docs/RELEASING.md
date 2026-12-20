@@ -11,12 +11,18 @@ Every library under `src/` but one is a NuGet package, fourteen of them:
 `MelangeDB.Cluster`, `MelangeDB.OpenTelemetry`, `MelangeDB.Aspire.Hosting`, `MelangeDB.Cli`,
 `MelangeDB.Mcp`, `MelangeDB.Testing`.
 
-**`MelangeDB.Storage.AzureBlob` is not published in 0.6.0** (road-to-0.6 phase 39): cluster shard
-storage on Azure Blob. It stays in the solution, built and tested in CI (`CI_TEST_PROJECTS`), but is
-left out of both `PACKABLE` lists in `ci.yml`, so no feed carries it. Under the load tool's game load
-its commit wait starves the .NET thread pool, and it ships once the commit path is asynchronous
-([plan-phase-39.md](road-to-0.6/plan-phase-39.md#measured-2026-11-30-thread-pool-starvation-and-not-shipped-in-060)).
-No published package depends on it: `MelangeDB.Cli` carries no Azure SDK in 0.6.0.
+**`MelangeDB.Storage.AzureBlob` is not published in 0.6.0** (road-to-0.6 phases 39 and 40): cluster
+shard storage on Azure Blob and, from phase 40, on Azure Files (through the Files REST API). It stays
+in the solution, built and tested in CI (`CI_TEST_PROJECTS`), but is left out of both `PACKABLE` lists
+in `ci.yml`, so no feed carries it. Under the load tool's game load its commit wait starved the .NET
+thread pool, and it ships once the commit path is asynchronous
+([plan-phase-39.md](road-to-0.6/plan-phase-39.md#measured-2026-11-30-thread-pool-starvation-and-not-shipped-in-060)),
+which road-to-0.7 phase 41 makes it for shipped logs. It is the only package that brings the Azure SDK
+(`Azure.Storage.Blobs`, `Azure.Storage.Files.Shares`, `Azure.Identity`). Its id names only blobs and,
+being unpublished, it can still be renamed (to `MelangeDB.Storage.Azure`, as
+[phase 40](road-to-0.6/plan-phase-40.md#decisions) recommends). In 0.6.0 no published package depends
+on it; with `melange shards push|pull` back in the source, `MelangeDB.Cli` references it again, so
+whether the published tool carries the Azure SDK is decided when the drivers ship.
 
 At 0.6 only, a fifteenth project packs beside them: **`MelangeDB.Storage.Faster`**, the paged
 store's package id before 0.6, as a forwarder. It is not a library. It carries no assembly (only an
@@ -432,3 +438,30 @@ run by hand from a VM in the account's region, never CI: the tests create a cont
 it, so use an account kept for testing and empty it afterwards. Phase 39's
 [real-account run](road-to-0.6/plan-phase-39.md#measured-2026-11-29-the-driver-on-a-real-account)
 used it.
+
+The Azure Files driver's suite and the cluster suite's Azure Files classes run on an in-memory share
+by default: Azure Files has no emulator, so they need no Docker, and CI runs them so.
+`MELANGE_TEST_AZURE_FILES_URI=https://<account>.file.core.windows.net` (signed in with
+`DefaultAzureCredential`, which needs **Storage File Data Privileged Contributor** on the share,
+because the driver uses the REST API's backup intent) or `MELANGE_TEST_AZURE_FILES_CONNECTION=<connection
+string>` runs them against a real share instead, named by `MELANGE_TEST_AZURE_FILES_SHARE` (default
+`melange-tests`). The share must exist and use SMB; the tests never create one. Each test works under
+a directory of its own in the share, with 1 MiB log segments, and removes the directory when it is done
+(a cluster test, once no second cluster will start over the same place); a removal that fails leaves
+litter and does not fail the test, so look for `t…`, `c…` and `probe-…` directories after an interrupted
+run. Size the share for the largest test running at once, not the whole run: about 32 GiB filled up
+before the cleanup existed, and 128 GiB passed. On a real share the tests that tear a write part way skip (only the in-memory share can),
+and the checks the in-memory share makes of every call (no create over a file, no change to a leased
+file without its lease) are made from the requests alone. A run by hand, from a VM in the account's
+region:
+
+```bash
+export MELANGE_TEST_AZURE_FILES_URI=https://<account>.file.core.windows.net
+export MELANGE_TEST_AZURE_FILES_SHARE=melange-tests
+export MELANGE_TEST_TIME_SCALE=4
+dotnet test tests/MelangeDB.Storage.AzureBlob.Tests -c Release --filter "FullyQualifiedName~.Files|FullyQualifiedName~AzureFiles|FullyQualifiedName~FakeShare"
+dotnet test tests/MelangeDB.Cluster.Tests -c Release --filter "FullyQualifiedName~AzureFiles"
+```
+
+`FakeShareTests` is the probe table of [phase 40](road-to-0.6/plan-phase-40.md#what-the-service-does-measured-before-designing):
+on a real share it checks the share, which is how the in-memory one is kept honest.

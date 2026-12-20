@@ -250,7 +250,8 @@ can be measured.
 
 Steps 1 to 3 are built behind an internal switch, `CommitLog:AsyncCommit` (default `false` while the
 phase is open, undocumented), which selects, per process, whether callers take the async path or
-today's sync one. Both run from one build, so A and B differ by nothing else. Nothing in steps 5 and 6
+today's sync one. Both run from one build, so A and B differ by nothing else. (The gate has
+ run, and the switch is gone: see [Gate results](#gate-results).) Nothing in steps 5 and 6
 starts until the owner has read the numbers.
 
 **What is measured,** each as interleaved pairs (A B B A), the switch off and on:
@@ -314,6 +315,71 @@ The measurements are [the cost gate's](#the-cost-gate). Bring `tools/MelangeDB.S
 the game-shape numbers in LOAD-TESTING.md beside phase 36's, whatever the outcome: a dropped phase
 keeps its numbers as the record of why.
 
+**How to run it.** `pwsh tools/phase-41-gate.ps1` builds Release once and runs the local rows A B B A,
+writing every run's output and a `results.md` of tables to `artifacts/phase-41-gate-<time>/`:
+
+- the benchmarks, one BenchmarkDotNet run per arm (`MELANGE_BENCH_ARM`), since a run orders its cases by parameter; `-InProcessBenchmarks` where a worktree under the repository holds another copy of the benchmark project, which the default toolchain refuses;
+- `MelangeDB.StorageThreads` at 16 and 64 shards with `DOTNET_PROCESSOR_COUNT=4`;
+- the load tool's `all` at 1,200 and 1,600 players in phase 36's shape.
+
+`-SkipLoad` leaves out the load runs, which take about ten minutes each. `-StorageDriver blob` puts the
+reproduction on the blob driver over Azurite rather than the in-memory store. `-Quick` checks the
+script in a few minutes and measures nothing. StorageThreads came over from phase 40's branch with
+its Files driver left behind: `main` has none. Its default driver is an in-memory store with the
+same injected latency (`--driver memory`); `--driver blob` is the blob driver on Azurite, or on an
+account with `--blob-connection-string`. `--async-commit true|false` is the switch.
+
+## Gate results
+
+Measured 2026-12-08 on the owner's workstation (32 logical processors, Windows 11), branch
+`phase-41/cost-gate` at 0e5e674, by `tools/phase-41-gate.ps1` (out-of-process BenchmarkDotNet, 60 s
+StorageThreads runs on the memory driver, 120 s load runs), A = switch off, B = on, A B B A. Each cell
+is the two runs of that arm. One B load run at 1,200 players died at connect with the driver out of
+socket buffers (`WSAENOBUFS`, as phase 36 saw) before measuring anything; it was rerun after the rest.
+
+| Measure | A (switch off) | B (switch on) | Keep if | Holds |
+| --- | --- | --- | --- | --- |
+| Single-caller commit, `OnCommit`, 1 row | 795 / 780 µs | 822 / 796 µs (+2.7%) | Within 3% of A, or within noise | Yes |
+| Single-caller commit, `Interval`, 1 row | 5.94 / 5.57 µs | 6.54 / 6.12 µs (+10%, ~0.6 µs) | Within 3% of A, or within noise | **No** |
+| Single-caller commit, 10 and 100 rows | `OnCommit` 818 / 801, 993 / 924 µs; `Interval` 17.4 / 17.4, 137 / 140 µs | `OnCommit` 875 / 801, median 995 / 966 µs (outliers in both runs); `Interval` 22.2 / 19.5, 174 / 141 µs | Within 3% of A, or within noise | `OnCommit` within noise; `Interval` **no** at 10 rows (+19%), mixed at 100 |
+| Contended commits, 1 / 4 / 16 threads | 807 / 782, 355 / 339, 121 / 109 µs per commit | 836 / 781, 377 / 350, 111 / 106 µs | Throughput no worse than A | Within noise (4 threads +5%, A's own runs differ 5%) |
+| Contended commits, 256 pool callers | 46.1 / 50.0 µs per commit | 15.6 / 14.8 µs (3.2× the throughput) | Throughput no worse than A | Yes |
+| Allocations per commit | 1 caller 3.1 KB; 4 / 16 / 256 callers 3.2 / 3.3–3.5 / 3.5 KB | 1 caller 3.0–3.2 KB; 4 / 16 / 256 callers 3.5–3.6 / 3.7–3.8 / 4.1 KB | At most one small object more | Single caller yes; contended **no** (+0.35–0.65 KB: the waiter's TCS, its Task and the continuation's state machine) |
+| Game's shape, 1,200 players | call-to-delta p50 51 / 48 ms, p99 1,688 / 1,257 ms; saga mean 149 / 165 ms, none over 1 s; 448k / 448k rows/s; pool queue mean 1,537 / 1,370, ≤ 53 threads | p50 52 / 64 ms, p99 2,018 / 1,472 ms; saga mean 133 / 140 ms, none over 1 s; 440k / 442k rows/s; queue mean 1,584 / 1,483, ≤ 53 threads | p50/p99, saga, call-to-delta no worse; pool no higher | Within the run-to-run spread; all pass, no disconnects |
+| Game's shape, 1,600 players | p50 232 / 166 ms, p99 6,141 / 5,034 ms; saga mean 182 / 203 ms, none over 1 s, no gateway hold over 5 s; 736k / 745k rows/s; queue mean 2,227 / 1,855 | p50 212 / 184 ms, p99 5,881 / 5,495 ms; saga mean 232 / 177 ms, **514 / 145 over 1 s**, 29 / 0 gateway holds over 5 s; 732k / 742k rows/s; queue mean 1,982 / 2,073 | As above | Latency and pool yes; the saga tail **no** (both B runs, one badly) |
+| Azure reproduction, 16 shards | 522 / 597 calls/s, pool up to 31 / 51 threads, 99.9% of storage on the pool: FAIL | 2,999 / 2,999 calls/s, pool up to 6 / 5 threads, 0% on the pool: PASS | B passes where A fails | Yes |
+| Azure reproduction, 64 shards | 1,199 / 1,044 calls/s, pool up to 70 / 55 threads: FAIL | 2,999 / 3,000 calls/s, pool up to 11 / 6 threads: PASS | B passes where A fails | Yes |
+| Azure, real account, 16 shards | 29 / 0 calls/s; 388 / 103 calls failed, 35 / 33 requests given up, pool up to 65 / 92 threads: FAIL | 2,938 / 2,996 calls/s, p99 500 / 50 ms, none failed or given up, log writes 0% on the pool, pool up to 40 / 32: PASS | B passes without `ForceMinWorkerThreads` | Yes |
+| Azure, real account, 64 shards | 1 / 0 calls/s; 24 / 124 requests given up, pool up to 133 threads, 4,100 queued: FAIL | 1,862 / 1,699 calls/s: FAIL. In the first 10 s, as 64 shards opened, 55 / 68 requests passed the 5 s deadline and 18 shards' logs stopped accepting appends, so every later call to them failed (43,956 / 47,466). From 20 s on, steady: about 2,050–2,170 calls/s, p99 20–35 ms, nothing given up, pool 37–67 threads, log writes 0% on the pool | B passes without `ForceMinWorkerThreads` | **No**: the opening burst |
+| Ship threads' CPU | | | A small fraction of a core in total | Not measured yet |
+| Lines touched outside tests; bugs the case table found | | 11 files, +988 / −203 in `src`; the case table found no bug (three of its own expectations were wrong) | For the owner's judgement | — |
+
+**The real-account run,** 2026-12-08: `probe-vm` (Standard_D4as_v7, 4 vCPUs, East US) against the Standard account, managed identity, `MelangeDB.StorageThreads --driver blob --latency-ms 0 --tail-percent 0` (the account's own latency), default pool, replicas on, 60 s a run, A B B A. Each run deleted its container; the VM was deallocated after. With the switch on, the steady state holds at both sizes. At 64 shards, though, the opening does not: the shards' first appends, uploads and replica copies start together, and the driver's own work still runs on the pool (27–30% of storage requests on pool threads, as the SDK opens its connections there). A request that misses the deadline stops that shard's log for good, which is the designed response. Phase 40's storage-threads branch (#363, the driver's work on threads of its own) is aimed at exactly this, so the 64-shard row is likely B plus #363, step 6's unfreeze. That is unmeasured.
+
+**Read so far.** The Azure reproduction is decisive both ways, and the 256-caller row shows what the
+switch is for on local disk too. Against that, B costs about 0.6 µs a commit under `Interval` on a
+single caller, about half a kilobyte a commit under contention, and in the game's shape at 1,600
+players a longer handoff tail. Handoffs are not on the async path yet (step 5), so that tail is the
+callers around them, and it is the row most worth a second look before deciding.
+
+**Outcome: keep, Azure only (the owner, 2026-12-08).** Only a shipped log's callers take the async
+path; a local log keeps today's synchronous path, unchanged. Why:
+
+- On local disk the async path misses three of the gate's bounds: about 0.6 µs more per
+  single-caller commit under `Interval` (+10% at 1 row, +19% at 10), about half a kilobyte more per
+  contended commit, and a longer handoff tail in the game's shape at 1,600 players. Its one local
+  win, 256 pool callers, is not a shape a local server runs into.
+- On Azure it is what the phase was for: the reproduction fails without it and passes with it at 16
+  and 64 shards, and the real account passes at 16 shards where it failed before.
+- The real account at 64 shards still fails on its opening burst. That is pending #363 (the
+  driver's work on threads of its own), rerun after the frozen stack is unfrozen (step 6).
+
+So the per-process switch is gone. `FileCommitLog.AsyncCommit` decides per log, true when the log
+ships to a shard store, and every caller asks the engine whose log it commits to. The one way to put
+a log on the other path is `CommitLogOptions.CommitPath`, internal, unbound and not carried into a
+shard's options, for tests and the gate tools. The trade this accepts is the one the outcome
+described: two commit paths for good, chosen by the log's kind.
+
 ## The changes, in order
 
 1. **The log:** `WaitDurableAsync`, the waiter queue, async waiters on the local flusher, the ship
@@ -327,7 +393,21 @@ keeps its numbers as the record of why.
    and on, record them here, and stop for the owner's keep, keep-Azure-only or drop. Steps 1 to 3
    land behind the switch; steps 5 and 6 wait for the answer.
 5. **Handoffs and the scheduler** on the async path (decisions 5 and 6), only if the gate
-   says keep.
+   says keep. **Done for shipped logs only**, as the outcome says (branch `phase-41/handoffs-async`):
+   - Each handoff step (freeze, import, release, abort, settle) has an async twin. A node takes
+     the twin when the shard's log ships, both on the link and in its reconciler. A local log's
+     shard runs the synchronous step, unchanged.
+   - Import and release decide and append under the ownership lock, exactly as before, and await
+     durability outside it (`MelangeEngine.AppendInternal` / `CompleteInternalAsync`).
+   - An async import saves its borrowed sidecar only once the import is durable. While it is in
+     flight, truncation's sidecar refresh keeps the last saved sidecar and holds the floor at its
+     LSN, so a sidecar never gets ahead of its log.
+   - The scheduler's drain is a `ValueTask` loop. On a shipped log a fire awaits
+     `CallScheduledAsync`; on a local log every step completes synchronously, so the drain runs
+     inline as before.
+   - The shipped-log tests run here without Azure: `ShippedClusterStorage` gives the filesystem
+     driver's stores a shipper. The acceptance, handoff-recovery, handoff-scheduling,
+     seamless-migration, cross-shard and border suites run on it.
 6. **Unfreeze the stack:** rebase #359 to #363 onto this, drop "frozen" from their bodies (and the
    stack #364 they cite, which does not exist), run the real-account Files measurement if the gate ran Blob only, then take the shipping
    decision.
@@ -353,8 +433,10 @@ into the tool. Whether that ships as a beta, and in which release, is decision 7
    large snapshot is on some caller's reply.
 5. *Handoff steps resume on the pool or on the handoff threads.* Leaning: the pool, since each
    continuation is a short reply, and phase 36's stall bound then never sees a waiting step.
+   **Done that way:** the steps run on the handoff threads with the scheduler hidden, so the first
+   await gives the thread back and the reply resumes on the pool.
 6. *The scheduler on a shipped log.* Leaning: await the fire. One drain per shard is bounded, but it
-   is one more held thread per shard for no reason.
+   is one more held thread per shard for no reason. **Done that way**, for shipped logs only.
 7. *When the Azure drivers ship.* Leaning: as a beta in the first release that has this phase, after
    measurement 3 passes. Where the plans live is part of it: this file starts `road-to-0.7/`, which
    then needs a README in the shape of `road-to-0.6/README.md`.
@@ -366,6 +448,9 @@ into the tool. Whether that ships as a beta, and in which release, is decision 7
    single-caller latency, no worse on contention and the game's shape, a pass on Azure where today
    fails), with keep, keep-Azure-only and drop as the three answers, and the owner choosing. The
    switch is internal and is removed whichever way it goes.
+   **Decided (the owner, 2026-12-08): keep, Azure only.** The gate ran and the owner chose from its
+   numbers; see [the outcome](#gate-results). Shipped logs take the async path, local logs the sync
+   one, and the switch became a per-log choice with a test-only override.
 
 ## Not in this phase
 

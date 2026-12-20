@@ -289,7 +289,7 @@ internal sealed partial class AzureBlobShardStore : IShardStore, IShardLogShippe
             {
                 // Refused for a reason retrying will not change, such as this node's credential.
                 _unreachable = true;
-                throw new ShardStorageUnavailableException($"Azure Blob storage refused an append to '{segment.Name}'.", exception);
+                throw new ShardStorageUnavailableException($"Azure Blob storage refused an append to '{segment.Name}'{StorageRequests.Describe(exception)}.", exception);
             }
         }
 

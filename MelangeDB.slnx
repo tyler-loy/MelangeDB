@@ -43,6 +43,7 @@
     <Project Path="tools/MelangeDB.Conformance.Adapter.CSharp/MelangeDB.Conformance.Adapter.CSharp.csproj" />
     <Project Path="tools/MelangeDB.Conformance/MelangeDB.Conformance.csproj" />
     <Project Path="tools/MelangeDB.LoadTest/MelangeDB.LoadTest.csproj" />
+    <Project Path="tools/MelangeDB.StorageThreads/MelangeDB.StorageThreads.csproj" />
   </Folder>
   <Folder Name="/samples/">
     <Project Path="samples/MelangeDB.Sample.AppHost/MelangeDB.Sample.AppHost.csproj" />

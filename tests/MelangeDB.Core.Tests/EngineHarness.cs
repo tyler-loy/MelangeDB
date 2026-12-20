@@ -32,8 +32,10 @@ internal sealed class EngineHarness : IDisposable
         ILoggerFactory? loggerFactory = null,
         IHotStoreProvider? storeProvider = null,
         TimeProvider? timeProvider = null,
-        IReducerRandomProvider? randomProvider = null)
+        IReducerRandomProvider? randomProvider = null,
+        LatencyShipper? shipper = null)
     {
+        Shipper = shipper;
         _storeProvider = storeProvider;
         _timeProvider = timeProvider;
         _randomProvider = randomProvider;
@@ -55,6 +57,9 @@ internal sealed class EngineHarness : IDisposable
     public MelangeDbOptions Options { get; }
 
     public MelangeEngine Engine { get; private set; }
+
+    /// <summary>The in-memory storage the log ships to, or null for a local log, the default.</summary>
+    public LatencyShipper? Shipper { get; }
 
     public string LogFilePath => Path.Combine(Options.CommitLog.Path, "melange.log");
 
@@ -132,5 +137,6 @@ internal sealed class EngineHarness : IDisposable
         new(new MelangeDB.Generated.MelangeModel().Tables().Where(t => tables.Contains(t.RowType)));
 
     private MelangeEngine CreateEngine() =>
-        new(Options, CreateRegistry(), _loggerFactory, _timeProvider, _storeProvider, randomProvider: _randomProvider);
+        new(Options, CreateRegistry(), _loggerFactory, _timeProvider, _storeProvider, 0, _randomProvider, warmStartSource: null,
+            Shipper is null ? null : new MemoryShardStore(Root, Shipper));
 }

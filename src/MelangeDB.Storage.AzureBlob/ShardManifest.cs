@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace MelangeDB.Storage.AzureBlob;
 
@@ -47,7 +48,22 @@ internal sealed record ShardManifest
     /// <summary>The append blobs holding the files that only grow (dead letters), in the order written.</summary>
     public List<AppendEntry> Appended { get; init; } = [];
 
-    internal sealed record Segment(string Name, long Term, bool Sealed, ulong? LastLsn);
+    /// <summary>
+    /// Azure Files only: a takeover that holds the manifest's lease and has not committed yet. A
+    /// takeover of a lower term that reads it stands down, so two long takeovers cannot keep breaking
+    /// each other's leases. Never written by the blob driver.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Claim? Taking { get; init; }
+
+    internal sealed record Segment(string Name, long Term, bool Sealed, ulong? LastLsn)
+    {
+        /// <summary>Azure Files only: the file's fixed size, set when it was created. Never written by the blob driver.</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public long? Size { get; init; }
+    }
+
+    internal sealed record Claim(long Term, string Owner);
 
     internal sealed record SnapshotEntry(string Name, ulong Lsn);
 

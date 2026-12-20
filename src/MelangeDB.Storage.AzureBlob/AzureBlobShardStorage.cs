@@ -112,7 +112,7 @@ public sealed partial class AzureBlobShardStorage : IShardStorage
             // A credential or a permission this node lacks, as far as the cluster is concerned the
             // same as not reaching the account: another node may.
             throw new ShardStorageUnavailableException(
-                $"Azure Blob storage refused this node while it opened shard {request.Shard}.", exception);
+                $"Azure Blob storage refused this node while it opened shard {request.Shard}{StorageRequests.Describe(exception)}.", exception);
         }
     }
 
@@ -344,7 +344,8 @@ public sealed partial class AzureBlobShardStorage : IShardStorage
         }
         catch (Exception exception) when (ShardBlobs.IsRefusal(exception))
         {
-            throw new ShardStorageUnavailableException("Azure Blob storage refused this node while it read the storage's identity.", exception);
+            throw new ShardStorageUnavailableException(
+                $"Azure Blob storage refused this node while it read the storage's identity{StorageRequests.Describe(exception)}.", exception);
         }
     }
 
@@ -463,7 +464,7 @@ public sealed partial class AzureBlobShardStorage : IShardStorage
         ArgumentException.ThrowIfNullOrEmpty(scratchDirectory);
         EnsureContainer();
         var directory = Path.Combine(scratchDirectory, $"read-{shard.ToString(CultureInfo.InvariantCulture)}-{Guid.NewGuid():N}");
-        return ReadInto(shard, directory) is null ? null : new ShardCopy(directory);
+        return ReadInto(shard, directory) is null ? null : new ScratchShardCopy(directory);
     }
 
     /// <summary>
@@ -482,10 +483,10 @@ public sealed partial class AzureBlobShardStorage : IShardStorage
                 case Copied.Yes:
                     return read;
                 case Copied.NoSuchShard:
-                    ShardCopy.Remove(directory);
+                    ScratchShardCopy.Remove(directory);
                     return null;
                 default:
-                    ShardCopy.Remove(directory);
+                    ScratchShardCopy.Remove(directory);
                     break;
             }
         }
@@ -580,27 +581,6 @@ public sealed partial class AzureBlobShardStorage : IShardStorage
         return Copied.Yes;
     }
 
-    /// <summary>A shard read into a scratch directory, removed with it.</summary>
-    private sealed class ShardCopy(string directory) : IShardCopy
-    {
-        public string Directory => directory;
-
-        public static void Remove(string directory)
-        {
-            try
-            {
-                if (System.IO.Directory.Exists(directory))
-                    System.IO.Directory.Delete(directory, recursive: true);
-            }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-            {
-                // Scratch left behind; nothing reads it again.
-            }
-        }
-
-        public void Dispose() => Remove(directory);
-    }
-
     public bool Delete(ulong shard, long term)
     {
         EnsureContainer();
@@ -654,15 +634,7 @@ public sealed partial class AzureBlobShardStorage : IShardStorage
     }
 
     /// <summary>The term in a shard blob's name (<c>log/{term}/…</c>, <c>state/{term}-…</c>), or null for a name without one.</summary>
-    internal static long? TermOf(ReadOnlySpan<char> relativeName)
-    {
-        var slash = relativeName.IndexOf('/');
-        return slash > 0
-            && relativeName.Length >= slash + 21
-            && long.TryParse(relativeName.Slice(slash + 1, 20), NumberStyles.None, CultureInfo.InvariantCulture, out var term)
-                ? term
-                : null;
-    }
+    internal static long? TermOf(ReadOnlySpan<char> relativeName) => WorkingCopies.TermOf(relativeName);
 
     private void EnsureContainer()
     {
@@ -673,62 +645,16 @@ public sealed partial class AzureBlobShardStorage : IShardStorage
     }
 
     /// <summary>The shard's local folder: the marker, and one directory for each open or copy of it.</summary>
-    internal static string WorkingRoot(string shardDataPath, ulong shard) =>
-        Path.Combine(shardDataPath, $"shard-{shard.ToString(CultureInfo.InvariantCulture)}");
+    internal static string WorkingRoot(string shardDataPath, ulong shard) => WorkingCopies.Root(shardDataPath, shard);
 
     /// <summary>
     /// Makes the shard's local folder ready and removes what earlier opens left there: nothing local
-    /// is trusted. Only a folder this driver made is touched, so that pointing
-    /// <c>Cluster:ShardDataPath</c> at a filesystem cluster's shards refuses rather than deletes them.
-    /// <para>
-    /// What is still in use stays where the operating system says so, and is left to be removed by a
-    /// later open. Where it does not (Linux removes open files), whoever held it keeps writing to
-    /// paths under its own directory, which no later open reads.
-    /// </para>
+    /// is trusted. Only a folder this driver made is touched (<see cref="WorkingCopies.Prepare"/>).
     /// </summary>
-    internal static void PrepareWorkingRoot(string shardDataPath, ulong shard, params string?[] keep)
-    {
-        var root = WorkingRoot(shardDataPath, shard);
-        var marker = Path.Combine(root, WorkingCopyMarker);
-        if (Directory.Exists(root))
-        {
-            if (!File.Exists(marker) && Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).Any())
-            {
-                throw new InvalidOperationException(
-                    $"'{root}' holds files and is not a working copy of Azure Blob shard storage (it has no " +
-                    $"{WorkingCopyMarker}). It looks like a filesystem shard directory, and opening it would delete it. " +
-                    "Point Cluster:ShardDataPath at a node-local directory of its own.");
-            }
-        }
+    internal static void PrepareWorkingRoot(string shardDataPath, ulong shard, params string?[] keep) =>
+        WorkingCopies.Prepare(shardDataPath, shard, "Azure Blob shard storage", keep);
 
-        Directory.CreateDirectory(root);
-        File.WriteAllText(marker, "Azure Blob shard storage's working copies. Each open of the shard makes one of its own, from the account.\n");
-        var kept = keep.OfType<string>().Select(Path.GetFullPath).ToList();
-        foreach (var child in Directory.EnumerateDirectories(root))
-        {
-            if (!kept.Contains(Path.GetFullPath(child), StringComparer.OrdinalIgnoreCase))
-                TryRemove(child);
-        }
-
-        foreach (var file in Directory.EnumerateFiles(root))
-        {
-            if (Path.GetFileName(file) != WorkingCopyMarker)
-                File.Delete(file);
-        }
-    }
-
-    internal static void TryRemove(string directory)
-    {
-        try
-        {
-            if (Directory.Exists(directory))
-                Directory.Delete(directory, recursive: true);
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            // Still open by a former owner on this node; a later open removes it.
-        }
-    }
+    internal static void TryRemove(string directory) => WorkingCopies.TryRemove(directory);
 
     public IShardMirror? Follow(ulong shard, string shardDataPath)
     {
@@ -738,14 +664,8 @@ public sealed partial class AzureBlobShardStorage : IShardStorage
         return new AzureBlobShardMirror(this, _blobs, shard, ShardRoot(shard) + ManifestName, directory);
     }
 
-    internal static void WriteLocal(string directory, string relativePath, byte[] content)
-    {
-        var path = Path.GetFullPath(Path.Combine(directory, relativePath));
-        if (!path.StartsWith(Path.GetFullPath(directory) + Path.DirectorySeparatorChar, StringComparison.Ordinal))
-            throw new InvalidDataException($"The shard storage names a file outside the shard: '{relativePath}'.");
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllBytes(path, content);
-    }
+    internal static void WriteLocal(string directory, string relativePath, byte[] content) =>
+        WorkingCopies.WriteLocal(directory, relativePath, content);
 
     [LoggerMessage(EventId = 1903, EventName = "ShardStorageOpened", Level = LogLevel.Information,
         Message = "Shard {Shard} was taken from Azure Blob storage under term {Term} at LSN {Head}, {Segments} segment(s), in {Milliseconds:F0}ms.")]

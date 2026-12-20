@@ -41,6 +41,9 @@
     <!-- The load tool's A/B switch for conflation (road-to-0.6 phase 37) marks a table conflated
          without its attribute, so one build measures both arms. -->
     <InternalsVisibleTo Include="MelangeDB.LoadTest" />
+    <!-- Road-to-0.7 phase 41's cost gate sets the internal CommitLog:AsyncCommit switch, so one
+         build measures both arms; the gate's tools read no other internals. -->
+    <InternalsVisibleTo Include="MelangeDB.StorageThreads" />
   </ItemGroup>
 
   <ItemGroup>

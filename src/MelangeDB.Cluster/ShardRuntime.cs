@@ -162,6 +162,11 @@ internal sealed partial class ShardRuntime : IDisposable
         // sidecar, so truncation is held to that one's LSN.
         Engine.AddTruncationFloor(TruncationFloorNames.ShardSidecar, () =>
         {
+            // An import on the async path (ImportAsync) has retired its borrowed copies but may not
+            // be durable yet; a sidecar saved now would get ahead of the log. Keep the last one, and
+            // hold truncation to it, until the import has saved its own.
+            if (Volatile.Read(ref _importsInFlight) > 0)
+                return HeldSidecarFloor();
             WriteBorrowedSidecar();
             return StoredBorrowedFloor();
         });
@@ -648,10 +653,49 @@ internal sealed partial class ShardRuntime : IDisposable
     /// </summary>
     public WireOp[] FreezeAndCollect(string handoffId, Identity player, ShardKey toShard)
     {
+        if (PrepareFreeze(handoffId, player, toShard, out var rows) is not { } marker)
+            return rows;
+
+        var record = Engine.ApplyInternal(
+            ClusterRecordNames.HandoffFreeze, ClusterCaller, [],
+            arguments: JsonSerializer.SerializeToUtf8Bytes(marker), alwaysAppend: true);
+        ShipMarker(record);
+        RecordFreezeLsn(handoffId, marker, record);
+        return rows;
+    }
+
+    /// <summary>
+    /// <see cref="FreezeAndCollect"/> on a shipped log (road-to-0.7 phase 41): the same freeze, with
+    /// the marker's durability and its shipment awaited rather than held, so a handoff thread is
+    /// free while the storage answers. The engine's log decides which one a step takes.
+    /// </summary>
+    public async ValueTask<WireOp[]> FreezeAndCollectAsync(string handoffId, Identity player, ShardKey toShard)
+    {
+        if (PrepareFreeze(handoffId, player, toShard, out var rows) is not { } marker)
+            return rows;
+
+        var record = await Engine.ApplyInternalAsync(
+            ClusterRecordNames.HandoffFreeze, ClusterCaller, [],
+            arguments: JsonSerializer.SerializeToUtf8Bytes(marker), alwaysAppend: true).ConfigureAwait(false);
+        await ShipMarkerAsync(record).ConfigureAwait(false);
+        RecordFreezeLsn(handoffId, marker, record);
+        return rows;
+    }
+
+    /// <summary>
+    /// The freeze up to its marker's append: freezes and collects the rows and registers the freeze.
+    /// Returns the marker to append, or null with <paramref name="rows"/> already the answer (an
+    /// idempotent retry of a freeze that is already in place).
+    /// </summary>
+    private HandoffMarker? PrepareFreeze(string handoffId, Identity player, ShardKey toShard, out WireOp[] rows)
+    {
         lock (_handoffLock)
         {
             if (_pendingFreezes.TryGetValue(handoffId, out _))
-                return CollectFrozen(handoffId); // Idempotent retry of an already-frozen handoff.
+            {
+                rows = CollectFrozen(handoffId); // Idempotent retry of an already-frozen handoff.
+                return null;
+            }
         }
 
         if (_handoffSet is null)
@@ -698,7 +742,7 @@ internal sealed partial class ShardRuntime : IDisposable
             }
         });
 
-        var rows = collector.Rows
+        rows = collector.Rows
             .Select(static r => new WireOp((byte)RowOpKind.Insert, r.Table.Id.Value, r.Key.ToArray(), r.Bytes))
             .ToArray();
         var marker = new HandoffMarker(handoffId, player.ToString(), Shard.Value, toShard.Value, RowRefsOf(rows));
@@ -711,17 +755,17 @@ internal sealed partial class ShardRuntime : IDisposable
             _pendingFreezes[handoffId] = (marker, Engine.Log.HeadLsn + 1);
         }
 
-        var record = Engine.ApplyInternal(
-            ClusterRecordNames.HandoffFreeze, ClusterCaller, [],
-            arguments: JsonSerializer.SerializeToUtf8Bytes(marker), alwaysAppend: true);
-        ShipMarker(record);
+        return marker;
+    }
+
+    /// <summary>The freeze's last step: its marker's real LSN replaces the placeholder.</summary>
+    private void RecordFreezeLsn(string handoffId, HandoffMarker marker, CommitRecord? record)
+    {
         lock (_handoffLock)
         {
             if (_pendingFreezes.ContainsKey(handoffId))
                 _pendingFreezes[handoffId] = (marker, record!.Lsn);
         }
-
-        return rows;
     }
 
     private WireOp[] CollectFrozen(string handoffId)
@@ -753,25 +797,8 @@ internal sealed partial class ShardRuntime : IDisposable
     /// </summary>
     public void Import(string handoffId, string playerHex, ulong fromShard, WireOp[] rows)
     {
-        lock (_handoffLock)
-        {
-            if (_importedHandoffs.Contains(handoffId))
-                return;
-        }
-
-        var ops = new List<RowOp>(rows.Length);
-        foreach (var wire in rows)
-        {
-            var table = Engine.Schema.Get(new TableId(wire.Table));
-            ops.Add(new RowOp(RowOpKind.Insert, table.Id, new RowKey(wire.Key), RehomeRow(table, wire.Row!)));
-        }
-
-        var marker = new HandoffMarker(handoffId, playerHex, fromShard, Shard.Value, null);
-        lock (_handoffLock)
-        {
-            // Placeholder-then-real LSN, same reason as the freeze: the append below may snapshot.
-            _unsettledImports[handoffId] = (marker, Engine.Log.HeadLsn + 1);
-        }
+        if (PrepareImport(handoffId, playerHex, fromShard, rows, out var ops) is not { } marker)
+            return;
 
         // Under the ownership lock: the import is what turns a borrowed border copy into an
         // authoritative row, and a border op racing this decision must observe either the copy or
@@ -788,6 +815,83 @@ internal sealed partial class ShardRuntime : IDisposable
         }
 
         ShipMarker(record);
+        RecordImported(handoffId, marker, record);
+    }
+
+    /// <summary>
+    /// <see cref="Import"/> on a shipped log (road-to-0.7 phase 41). The append and the ownership
+    /// decision are made under the ownership lock exactly as there, so a racing border op still sees
+    /// either the copy or the ownership; only the durability wait moves out of the lock, where it can
+    /// be awaited. Any border record a later op appends lands after the import in the log, so it is
+    /// never durable without it. The borrowed sidecar is captured under the lock but saved only once
+    /// the import is durable, as the synchronous path saves it: a sidecar must never get ahead of
+    /// what its log holds, or a crash would recover the rows as owned with no import behind them.
+    /// </summary>
+    public async ValueTask ImportAsync(string handoffId, string playerHex, ulong fromShard, WireOp[] rows)
+    {
+        if (PrepareImport(handoffId, playerHex, fromShard, rows, out var ops) is not { } marker)
+            return;
+
+        CommitRecord? record;
+        BorrowedSidecar sidecar;
+        Interlocked.Increment(ref _importsInFlight);
+        try
+        {
+            lock (_ownershipLock)
+            {
+                record = Engine.AppendInternal(
+                    ClusterRecordNames.HandoffImport, ClusterCaller, ops,
+                    arguments: JsonSerializer.SerializeToUtf8Bytes(marker), reconcile: true, alwaysAppend: true);
+                foreach (var op in ops)
+                    _borrowedRows.TryRemove((op.Table, op.Key), out _);
+                sidecar = CaptureBorrowedSidecar();
+            }
+
+            if (record is not null)
+                await Engine.CompleteInternalAsync(ClusterRecordNames.HandoffImport, record).ConfigureAwait(false);
+            SaveBorrowedSidecarIfNewest(sidecar);
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _importsInFlight);
+        }
+
+        await ShipMarkerAsync(record).ConfigureAwait(false);
+        RecordImported(handoffId, marker, record);
+    }
+
+    /// <summary>
+    /// The import up to its append: the rows rehomed to this shard and the import registered under a
+    /// placeholder LSN. Null when this handoff was already imported (an idempotent re-delivery).
+    /// </summary>
+    private HandoffMarker? PrepareImport(string handoffId, string playerHex, ulong fromShard, WireOp[] rows, out List<RowOp> ops)
+    {
+        ops = new List<RowOp>(rows.Length);
+        lock (_handoffLock)
+        {
+            if (_importedHandoffs.Contains(handoffId))
+                return null;
+        }
+
+        foreach (var wire in rows)
+        {
+            var table = Engine.Schema.Get(new TableId(wire.Table));
+            ops.Add(new RowOp(RowOpKind.Insert, table.Id, new RowKey(wire.Key), RehomeRow(table, wire.Row!)));
+        }
+
+        var marker = new HandoffMarker(handoffId, playerHex, fromShard, Shard.Value, null);
+        lock (_handoffLock)
+        {
+            // Placeholder-then-real LSN, same reason as the freeze: the append below may snapshot.
+            _unsettledImports[handoffId] = (marker, Engine.Log.HeadLsn + 1);
+        }
+
+        return marker;
+    }
+
+    /// <summary>The import's last step: the handoff is recorded as imported, at its marker's real LSN.</summary>
+    private void RecordImported(string handoffId, HandoffMarker marker, CommitRecord? record)
+    {
         lock (_handoffLock)
         {
             _importedHandoffs.Add(handoffId);
@@ -821,6 +925,26 @@ internal sealed partial class ShardRuntime : IDisposable
         }
     }
 
+    /// <summary><see cref="Settle"/> on a shipped log, with the marker's durability awaited (road-to-0.7 phase 41).</summary>
+    public async ValueTask SettleAsync(string handoffId)
+    {
+        HandoffMarker? marker;
+        lock (_handoffLock)
+        {
+            if (!_unsettledImports.TryGetValue(handoffId, out var pending))
+                return;
+            marker = pending.Marker;
+        }
+
+        await ShipMarkerAsync(await Engine.ApplyInternalAsync(
+            ClusterRecordNames.HandoffSettled, ClusterCaller, [],
+            arguments: JsonSerializer.SerializeToUtf8Bytes(marker), alwaysAppend: true).ConfigureAwait(false)).ConfigureAwait(false);
+        lock (_handoffLock)
+        {
+            _unsettledImports.Remove(handoffId);
+        }
+    }
+
     /// <summary>
     /// The origin half, last step: delete the transferred rows and unfreeze. Only called once the
     /// destination confirmed its import is durable — between import and release the player exists
@@ -841,17 +965,49 @@ internal sealed partial class ShardRuntime : IDisposable
 
         lock (_ownershipLock)
         {
-            var ops = (marker.Rows ?? [])
-                .Where(r => !_borrowedRows.ContainsKey((new TableId(r.Table), new RowKey(r.Key))))
-                .Select(static r => new RowOp(RowOpKind.Delete, new TableId(r.Table), new RowKey(r.Key)))
-                .ToList();
             ShipMarker(Engine.ApplyInternal(
-                ClusterRecordNames.HandoffRelease, ClusterCaller, ops,
+                ClusterRecordNames.HandoffRelease, ClusterCaller, ReleaseOps(marker),
                 arguments: JsonSerializer.SerializeToUtf8Bytes(marker), reconcile: true, alwaysAppend: true));
         }
 
         Unfreeze(handoffId, marker);
     }
+
+    /// <summary>
+    /// <see cref="Release"/> on a shipped log (road-to-0.7 phase 41): which rows to delete is decided
+    /// and the release appended under the ownership lock, as there, and the durability wait and the
+    /// shipment are awaited outside it. The rows unfreeze only once the release is in the storage.
+    /// </summary>
+    public async ValueTask ReleaseAsync(string handoffId)
+    {
+        HandoffMarker marker;
+        lock (_handoffLock)
+        {
+            if (!_pendingFreezes.TryGetValue(handoffId, out var pending))
+                return; // Already released or aborted.
+            marker = pending.Marker;
+        }
+
+        CommitRecord? record;
+        lock (_ownershipLock)
+        {
+            record = Engine.AppendInternal(
+                ClusterRecordNames.HandoffRelease, ClusterCaller, ReleaseOps(marker),
+                arguments: JsonSerializer.SerializeToUtf8Bytes(marker), reconcile: true, alwaysAppend: true);
+        }
+
+        if (record is not null)
+            await Engine.CompleteInternalAsync(ClusterRecordNames.HandoffRelease, record).ConfigureAwait(false);
+        await ShipMarkerAsync(record).ConfigureAwait(false);
+        Unfreeze(handoffId, marker);
+    }
+
+    /// <summary>The release's deletes: every transferred row except one the new owner's border stream already adopted. Under the ownership lock.</summary>
+    private List<RowOp> ReleaseOps(HandoffMarker marker) =>
+        (marker.Rows ?? [])
+            .Where(r => !_borrowedRows.ContainsKey((new TableId(r.Table), new RowKey(r.Key))))
+            .Select(static r => new RowOp(RowOpKind.Delete, new TableId(r.Table), new RowKey(r.Key)))
+            .ToList();
 
     /// <summary>The origin half's failure exit: the destination never imported, so the player stays here.</summary>
     public void Abort(string handoffId)
@@ -870,6 +1026,23 @@ internal sealed partial class ShardRuntime : IDisposable
         Unfreeze(handoffId, marker);
     }
 
+    /// <summary><see cref="Abort"/> on a shipped log, with the marker's durability awaited (road-to-0.7 phase 41).</summary>
+    public async ValueTask AbortAsync(string handoffId)
+    {
+        HandoffMarker marker;
+        lock (_handoffLock)
+        {
+            if (!_pendingFreezes.TryGetValue(handoffId, out var pending))
+                return;
+            marker = pending.Marker;
+        }
+
+        await ShipMarkerAsync(await Engine.ApplyInternalAsync(
+            ClusterRecordNames.HandoffAbort, ClusterCaller, [],
+            arguments: JsonSerializer.SerializeToUtf8Bytes(marker), alwaysAppend: true).ConfigureAwait(false)).ConfigureAwait(false);
+        Unfreeze(handoffId, marker);
+    }
+
     /// <summary>
     /// A handoff marker is a promise to the other half of the saga, so it waits for the storage even
     /// under <see cref="FsyncPolicy.Interval"/>, where a process crash on shard storage that is not
@@ -881,6 +1054,10 @@ internal sealed partial class ShardRuntime : IDisposable
         if (record is not null)
             Engine.ShipThrough(record.Lsn);
     }
+
+    /// <summary><see cref="ShipMarker"/> without holding a thread while the storage takes the marker.</summary>
+    private ValueTask ShipMarkerAsync(CommitRecord? record) =>
+        record is null ? ValueTask.CompletedTask : Engine.ShipThroughAsync(record.Lsn);
 
     private void Unfreeze(string handoffId, HandoffMarker marker)
     {
@@ -1032,16 +1209,57 @@ internal sealed partial class ShardRuntime : IDisposable
     /// <summary>Only file-write serialization: holders never take the engine or ownership lock inside it.</summary>
     private readonly Lock _sidecarLock = new();
 
-    private void WriteBorrowedSidecar()
+    // The epoch and LSN of the sidecar last saved; guarded by _sidecarLock. Read only on the async
+    // path: by ImportAsync, to keep a capture it saves late from replacing a newer one, and by the
+    // truncation refresh while an import is in flight.
+    private (Guid Epoch, ulong Lsn) _sidecarSaved;
+
+    // ImportAsync calls between their append and saving their sidecar; zero on the synchronous path.
+    private int _importsInFlight;
+
+    /// <summary>
+    /// The truncation floor while an async import is in flight: the last saved sidecar's LSN (zero if
+    /// none was saved, which removes nothing), or the stored one's where that is lower.
+    /// </summary>
+    private ulong HeldSidecarFloor()
+    {
+        ulong saved;
+        lock (_sidecarLock)
+        {
+            saved = _sidecarSaved.Lsn;
+        }
+
+        return StoredBorrowedFloor() is { } stored ? Math.Min(saved, stored) : saved;
+    }
+
+    private void WriteBorrowedSidecar() => SaveBorrowedSidecar(CaptureBorrowedSidecar(), onlyIfNewest: false);
+
+    /// <summary>The borrowed registry as a sidecar, consistent at the log's head. Under the ownership lock, or at recovery.</summary>
+    private BorrowedSidecar CaptureBorrowedSidecar()
     {
         var entries = _borrowedRows
             .Select(static pair => new BorrowedSidecar.Entry(pair.Key.Table.Value, pair.Key.Key.ToArray(), pair.Value))
             .ToArray();
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(new BorrowedSidecar(Engine.Log.EpochId, Engine.Log.HeadLsn, entries));
+        return new BorrowedSidecar(Engine.Log.EpochId, Engine.Log.HeadLsn, entries);
+    }
+
+    /// <summary>
+    /// Saves a sidecar <see cref="ImportAsync"/> captured before its record was durable. Another
+    /// writer may have saved a newer one in between; the older capture is then dropped, since
+    /// replacing the newer one would only lower the LSN recovery replays from.
+    /// </summary>
+    private void SaveBorrowedSidecarIfNewest(BorrowedSidecar sidecar) => SaveBorrowedSidecar(sidecar, onlyIfNewest: true);
+
+    private void SaveBorrowedSidecar(BorrowedSidecar sidecar, bool onlyIfNewest)
+    {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(sidecar);
         lock (_sidecarLock)
         {
+            if (onlyIfNewest && _sidecarSaved.Epoch == sidecar.Epoch && _sidecarSaved.Lsn > sidecar.Lsn)
+                return;
             File.WriteAllBytes(BorrowedSidecarPath, bytes);
             Engine.NotifyFileSaved(BorrowedSidecarPath);
+            _sidecarSaved = (sidecar.Epoch, sidecar.Lsn);
         }
     }
 

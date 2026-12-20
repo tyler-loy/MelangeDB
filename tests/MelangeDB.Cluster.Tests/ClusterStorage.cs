@@ -19,6 +19,14 @@ internal interface IClusterStorage
     void Configure(string root, string nodeName, IDictionary<string, string?> settings);
 
     void Register(MelangeDbBuilder melange);
+
+    /// <summary>
+    /// Removes what the storage holds for <paramref name="root"/>, once the fixture that owns the root has
+    /// deleted it and no cluster will be started over it again. Must not throw.
+    /// </summary>
+    void Cleanup(string root)
+    {
+    }
 }
 
 /// <summary>

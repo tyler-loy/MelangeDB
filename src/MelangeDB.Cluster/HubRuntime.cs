@@ -1905,7 +1905,9 @@ internal sealed partial class HubRuntime : IDisposable
         if (request.ShardStorageId is not { } theirId)
             return null;
         var what = $"Node '{request.NodeName}' keeps its shards in another {mine} storage than ";
-        var settings = $" Cluster:AzureBlob:ServiceUri or ConnectionString (the account), Container and Prefix must name the same place on every node.";
+        var settings = mine == nameof(ShardStorageKind.AzureFiles)
+            ? " Cluster:AzureFiles:ServiceUri or ConnectionString (the account), Share and Prefix must name the same place on every node."
+            : " Cluster:AzureBlob:ServiceUri or ConnectionString (the account), Container and Prefix must name the same place on every node.";
         if (await HubShardStorageIdAsync().ConfigureAwait(false) is { } own)
             return string.Equals(theirId, own, StringComparison.Ordinal) ? null : what + "this hub reads." + settings;
         lock (_storageIdLock)

@@ -7,12 +7,13 @@
     <ToolCommandName>melange</ToolCommandName>
     <!-- Roslyn ships a dozen resource languages; a CLI's messages are English. -->
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
-    <Description>The MelangeDB command-line tool. `melange schema` writes a module's client-visible schema manifest for the client binding generator, and `melange generate` turns a manifest into client bindings without a compiler (docs/CLIENT-BINDINGS.md). `melange backup` captures a data directory into a .mbak archive, `melange backup verify` proves the archive good, and `melange restore` materializes a data directory a server boots from (docs/BACKUP.md). `melange inspect` reads a data directory or an archive as a record of who called what, when, and what it wrote, read-only (docs/INSPECT.md). `melange mcp` bridges a local agent's stdio to a running host's MCP endpoint (docs/MCP.md).</Description>
+    <Description>The MelangeDB command-line tool. `melange schema` writes a module's client-visible schema manifest for the client binding generator, and `melange generate` turns a manifest into client bindings without a compiler (docs/CLIENT-BINDINGS.md). `melange backup` captures a data directory into a .mbak archive, `melange backup verify` proves the archive good, and `melange restore` materializes a data directory a server boots from (docs/BACKUP.md). `melange inspect` reads a data directory or an archive as a record of who called what, when, and what it wrote, read-only (docs/INSPECT.md). `melange mcp` bridges a local agent's stdio to a running host's MCP endpoint (docs/MCP.md). `melange shards push` and `melange shards pull` move a cluster's shards between a directory and Azure Blob shard storage, beta: how a filesystem cluster or a restored backup moves to Azure, and back (docs/CLUSTERING.md).</Description>
   </PropertyGroup>
 
   <ItemGroup>
     <InternalsVisibleTo Include="MelangeDB.Transport.Tests" />
     <InternalsVisibleTo Include="MelangeDB.CodeGen.Tests" />
+    <InternalsVisibleTo Include="MelangeDB.Cluster.Tests" />
   </ItemGroup>
 
   <ItemGroup>
@@ -20,6 +21,9 @@
          the machinery that writes them — the CLI must never grow a second implementation of a
          format the engine owns. `schema` still depends on nothing but the BCL. -->
     <ProjectReference Include="..\MelangeDB.Core\MelangeDB.Core.csproj" />
+    <!-- `shards push` and `pull` call the Azure Blob driver, which owns that storage's format. Library
+         users never install the tool, so only the tool carries the Azure SDK for it. -->
+    <ProjectReference Include="..\MelangeDB.Storage.AzureBlob\MelangeDB.Storage.AzureBlob.csproj" />
     <!-- `generate` runs the generator's own manifest parser and emitters as a library, so its C#
          output is the analyzer's byte for byte. The C# emitter asks Roslyn which names are
          keywords, so Roslyn ships with the tool. -->

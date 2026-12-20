@@ -44,6 +44,14 @@ public interface ICommitLog : IDisposable
     }
 
     /// <summary>
+    /// <see cref="WaitDurable"/> without holding a thread: completes when the record at
+    /// <paramref name="lsn"/> is durable, and fails with the same exception
+    /// <see cref="WaitDurable"/> would throw. Returns an already completed task when the record is
+    /// durable at the call. Default: completed, matching <see cref="WaitDurable"/>'s default.
+    /// </summary>
+    ValueTask WaitDurableAsync(ulong lsn, CancellationToken cancellationToken = default) => default;
+
+    /// <summary>
     /// Appends one committed transaction, assigns the next LSN, and makes it durable per the
     /// configured fsync policy. Returns the record as written. A durability discipline that
     /// defers the flush (group commit) completes it after this returns; <see cref="DurableLsn"/>

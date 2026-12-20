@@ -90,7 +90,19 @@ public sealed class ShardLogMaterializer : IDisposable
     /// added in log order. Returns the segment's last LSN, or null when it holds no whole record.
     /// </summary>
     /// <exception cref="InvalidDataException">The segment is damaged, or leaves a gap in the log.</exception>
-    public ulong? AddSegment(long term, Stream segment)
+    public ulong? AddSegment(long term, Stream segment) => Add(term, segment, zeroTail: false);
+
+    /// <summary>
+    /// <see cref="AddSegment(long, Stream)"/> for a segment stored in a file of a fixed size, which the
+    /// owner fills with frames from the start: the data ends at the first frame header that is all
+    /// zero, or at the end of the stream on a frame boundary. What follows a zero header is not read.
+    /// Anything else is damage, and fails: a frame that is cut short, a length out of range, a CRC
+    /// that does not match, or a record that does not follow the one before it.
+    /// </summary>
+    /// <exception cref="InvalidDataException">The segment is damaged, or leaves a gap in the log.</exception>
+    public ulong? AddSegment(long term, Stream segment, bool zeroTail) => Add(term, segment, zeroTail);
+
+    private ulong? Add(long term, Stream segment, bool zeroTail)
     {
         ArgumentNullException.ThrowIfNull(segment);
         if (term > _term || (_file is not null && term < _fileTerm))
@@ -99,8 +111,11 @@ public sealed class ShardLogMaterializer : IDisposable
         ulong? last = null;
         var frame = new byte[FileCommitLog.FrameSize];
         var payload = Array.Empty<byte>();
-        while (segment.ReadAtLeast(frame, frame.Length, throwOnEndOfStream: false) == frame.Length)
+        int read;
+        while ((read = segment.ReadAtLeast(frame, frame.Length, throwOnEndOfStream: false)) == frame.Length)
         {
+            if (zeroTail && frame.AsSpan().IndexOfAnyExcept((byte)0) < 0)
+                return Finish(term, last); // The end of what was written.
             var length = BinaryPrimitives.ReadUInt32LittleEndian(frame);
             var crc = BinaryPrimitives.ReadUInt32LittleEndian(frame.AsSpan(4));
             if (length < LsnOffset + sizeof(ulong) || length > FileCommitLog.MaxRecordBytes)
@@ -109,7 +124,12 @@ public sealed class ShardLogMaterializer : IDisposable
                 payload = new byte[Math.Max((int)length, payload.Length * 2)];
             var body = payload.AsSpan(0, (int)length);
             if (segment.ReadAtLeast(body, body.Length, throwOnEndOfStream: false) < body.Length)
+            {
+                if (zeroTail)
+                    throw new InvalidDataException($"A stored log segment of term {term} ends inside a frame after LSN {_lastLsn}; it is damaged.");
                 break; // Cut short: the rest of this shipment never arrived.
+            }
+
             if (Crc32.Compute(body) != crc)
                 throw new InvalidDataException($"A stored log segment of term {term} fails its CRC after LSN {_lastLsn}; it is damaged.");
 
@@ -130,6 +150,14 @@ public sealed class ShardLogMaterializer : IDisposable
             last = lsn;
         }
 
+        // A file of a fixed size ends on a frame boundary, or in zeros that are not yet a frame.
+        if (zeroTail && read > 0 && frame.AsSpan(0, read).IndexOfAnyExcept((byte)0) >= 0)
+            throw new InvalidDataException($"A stored log segment of term {term} ends inside a frame header after LSN {_lastLsn}; it is damaged.");
+        return Finish(term, last);
+    }
+
+    private ulong? Finish(long term, ulong? last)
+    {
         if (last is { } cut && term < _term)
         {
             var entry = new LogSegments.Sealed(term, LogSegments.SegmentFileName(term), cut);

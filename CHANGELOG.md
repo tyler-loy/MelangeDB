@@ -10,6 +10,46 @@ All packages ship together at one version; there is no per-package versioning. S
 
 ## [Unreleased]
 
+### Added
+
+- **Cluster shard storage on Azure Files, built but not published** (road-to-0.6 phase 40,
+  [plan](docs/road-to-0.6/plan-phase-40.md), [docs](docs/CLUSTERING.md#shards-on-azure-files-beta)).
+  `Cluster:ShardStorage = AzureFiles` keeps each shard in an SMB file share, reached through the Files
+  REST API only (`Azure.Storage.Files.Shares` 12.28.1); nothing mounts it. Each node needs only local
+  disk, as with `AzureBlob`, and every cluster behaviour of the blob storage carries over: replicas,
+  failover, the hand-back of a shard whose storage is out of reach, originators, reaping, the hub's
+  backup, and `melange shards push|pull`.
+  - **Not published yet.** Like the blob driver it is built from source, not published, until it ships
+    on the asynchronous commit path (road-to-0.7 phase 41), which shipped logs take. Azure Files has
+    no emulator. The driver was built and tested against an in-memory share that does what a provisioned v2 SSD share was measured to do (2026-11-29), and its suites
+    passed once against a real share. The same suites run against a real share when
+    `MELANGE_TEST_AZURE_FILES_URI` or `_CONNECTION` is set ([RELEASING.md](docs/RELEASING.md)). A
+    shard node logs EventId 1776 at startup.
+  - **The fence is the file lease.** A takeover takes the manifest's lease, reads the manifest again,
+    claims it, and takes the lease of every segment a former owner may still write before reading
+    any of them. The former owner's next write, under its old lease, is refused by the share. Files
+    are created only under temporary names and renamed without replacing. Segments are files of a
+    fixed size whose data ends at a zero frame header, and the manifest is two checksummed slots, so
+    neither a torn write nor a torn read loses the version before it.
+  - **To use it:** call `UseAzureFilesShardStorage()` (in `MelangeDB.Storage.AzureBlob`) on every shard
+    node and on the hub, and set `Cluster:ShardStorage = AzureFiles` with `Cluster:AzureFiles:ServiceUri`
+    or `ConnectionString`, `Share`, and `Prefix`, the same on every node. The share must exist and use
+    SMB: the driver never creates one, and refuses a missing or NFS share. An identity needs **Storage
+    File Data Privileged Contributor**, because the REST API takes an identity only with the backup
+    intent, which the driver sends. New settings: `Cluster:AzureFiles:ServiceUri`, `ConnectionString`,
+    `Share` (default `melange-shards`), `Prefix`, `MinAppendIntervalMs` (default 20, which keeps a busy
+    shard to 50 writes a second of the share's IOPS budget) and `SegmentBytes` (default 16 MiB).
+  - **Capacity:** a share counts every file at its full size, written or not, so each open shard
+    takes its live and next log segments (`Cluster:AzureFiles:SegmentBytes`, 16 MiB each by default)
+    and a 2 MiB manifest before it holds any data ([the arithmetic](docs/CLUSTERING.md#shards-on-azure-files-beta)).
+    A full share is named in the refusal: *the share '…' is full; raise its provisioned size*.
+  - **Refusals say why**, with either driver: a refusal's message carries the service's status and
+    error code, such as `(403 AuthorizationFailure)`, so a node's log shows the cause.
+  - **CLI:** `melange shards push|pull --azure-files <endpoint | env:NAME> [--share <name>] [--prefix <prefix>]`.
+  - **Also:** `ShardLogMaterializer.AddSegment(term, stream, zeroTail: true)` reads a segment stored in
+    a file of a fixed size; the existing overload is unchanged. The blob driver and the filesystem
+    storage behave as before; the retry loop and working-copy helpers they share moved, unchanged.
+
 ## [0.6.0] — 2026-11-30
 
 0.6 pays down what 0.x left behind, then makes motion feel right. The FASTER engine is gone and the
