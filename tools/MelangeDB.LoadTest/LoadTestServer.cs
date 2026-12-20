@@ -46,6 +46,11 @@ internal sealed class LoadTestServer : IAsyncDisposable
     private LockSplitListener? _lockSplit;
     private readonly RescopeListener _rescopes = new();
     private readonly ConflationListener _conflation = new();
+    private readonly StorageListener _storage = new();
+    private TextWriter _output = TextWriter.Null;
+
+    // Whether this server made the run's container or share directory, and so removes it.
+    private bool _ownsPlace;
     private WebApplication _hubApp = null!;
     private int _hubHttpPort;
     private int _nodeListenPort;
@@ -67,9 +72,12 @@ internal sealed class LoadTestServer : IAsyncDisposable
     {
         var ownsRoot = options.DataPath is null;
         var root = options.DataPath ?? Directory.CreateTempSubdirectory("melange-loadtest-").FullName;
-        var server = new LoadTestServer(options, tuning ?? ServeTuning.Serve, root, ownsRoot);
+        var server = new LoadTestServer(options, tuning ?? ServeTuning.Serve, root, ownsRoot) { _output = output };
         try
         {
+            // Shards in Azure storage work in a place of the run's own: one named by the caller
+            // (failover, or the all command for its serve process) is the caller's to remove.
+            server._ownsPlace = ShardStorageSettings.NewPlaceUnlessNamed(options, "loadtest");
             await server.StartCoreAsync(output, ct).ConfigureAwait(false);
             return server;
         }
@@ -87,6 +95,12 @@ internal sealed class LoadTestServer : IAsyncDisposable
             $"({_options.WorldChunksX}x{_options.WorldChunksY} chunks), band {_options.BandChunks}, " +
             $"fsync {_options.Fsync}{(_options.Fsync == "interval" ? $" ({_options.FsyncIntervalMs} ms)" : string.Empty)}, " +
             $"hot store {_options.HotStore}, heartbeat {HeartbeatMs} ms, failure timeout {FailureTimeoutMs} ms.");
+        if (ShardStorageSettings.Enabled(_options))
+        {
+            output.WriteLine(
+                $"Shard storage: {ShardStorageSettings.Describe(_options)}; the {ShardStorageSettings.Where(_options)}" +
+                $"{(_ownsPlace ? ", removed at exit" : "")}.");
+        }
 
         // FreePort is allocate-close-rebind, so another process can win a port in the gap and the
         // real bind then fails — one stolen port out of the dozens churning on a busy CI machine
@@ -262,6 +276,8 @@ internal sealed class LoadTestServer : IAsyncDisposable
             PostCommitMsSum = _lockSplit?.PostCommitMs ?? 0,
             RescopeCount = _rescopes.Count,
             ConflatedRows = _conflation.Rows,
+            ShardStorage = _options.ShardStorage,
+            Storage = _storage.Snapshot(),
             RescopeMsSum = _rescopes.Milliseconds,
             WriteLockBusyMsByShard = WriteLockBusyMsByShard(),
             HandoffSteps = new Dictionary<string, StepStat>
@@ -374,8 +390,8 @@ internal sealed class LoadTestServer : IAsyncDisposable
         };
         foreach (var (key, value) in _tuning.Settings)
             settings[key] = value;
-        if (_options.AzureBlob is { } azure)
-            ShardStorageSettings.Apply(settings, _options, azure, Path.Combine(_root, "work", nodeName));
+        if (ShardStorageSettings.Enabled(_options))
+            ShardStorageSettings.Apply(settings, _options, Path.Combine(_root, "work", nodeName));
         if (_options.LockSplit)
             settings["MelangeDb:Telemetry:SlowReducerMs"] = "0";
         if (role == ClusterRole.Hub)
@@ -421,8 +437,7 @@ internal sealed class LoadTestServer : IAsyncDisposable
                 .AddReducersFrom(typeof(WalkerReducers).Assembly);
             if (_options.HotStore == "paged")
                 melange.UsePagedHotStore();
-            if (_options.AzureBlob is not null)
-                melange.UseAzureBlobShardStorage();
+            ShardStorageSettings.Register(melange, _options);
             if (_options.ConflatePositions)
                 melange.ConflateTableForMeasurement(nameof(PlayerPos));
         });
@@ -595,6 +610,9 @@ internal sealed class LoadTestServer : IAsyncDisposable
         _lockSplit?.Dispose();
         _rescopes.Dispose();
         _conflation.Dispose();
+        _storage.Dispose();
+        if (_ownsPlace)
+            await ShardStorageSettings.RemovePlaceAsync(_options, _output).ConfigureAwait(false);
         if (_ownsRoot)
         {
             try

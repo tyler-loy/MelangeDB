@@ -103,6 +103,10 @@ public static class LoadTestTool
 
         var exe = Environment.ProcessPath
             ?? throw new InvalidOperationException("Cannot locate this executable to spawn the serve process; run serve and drive separately.");
+
+        // The serve process is killed at the end, so it cannot remove the run's container or share
+        // directory: this process names it, passes it on, and removes it.
+        var ownsPlace = ShardStorageSettings.NewPlaceUnlessNamed(options, "loadtest");
         var start = new ProcessStartInfo(exe)
         {
             RedirectStandardOutput = true,
@@ -146,11 +150,25 @@ public static class LoadTestTool
             {
                 // Already exited.
             }
+
+            if (ownsPlace)
+            {
+                // Once nothing writes to it.
+                try
+                {
+                    await child.WaitForExitAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30), CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (TimeoutException)
+                {
+                }
+
+                await ShardStorageSettings.RemovePlaceAsync(options, output).ConfigureAwait(false);
+            }
         }
     }
 
     /// <summary>The serve flags implied by an <c>all</c> invocation's options.</summary>
-    private static List<string> ServeArguments(LoadTestOptions options) =>
+    internal static List<string> ServeArguments(LoadTestOptions options) =>
     [
         "serve",
         "--nodes", options.Nodes.ToString(CultureInfo.InvariantCulture),
@@ -175,5 +193,13 @@ public static class LoadTestTool
         .. (options.ConflatePositions ? ["--conflate-positions"] : Array.Empty<string>()),
         .. (options.HeartbeatMs is { } heartbeat ? ["--heartbeat-ms", heartbeat.ToString(CultureInfo.InvariantCulture)] : Array.Empty<string>()),
         .. (options.FailureTimeoutMs is { } timeout ? ["--failure-timeout-ms", timeout.ToString(CultureInfo.InvariantCulture)] : Array.Empty<string>()),
+
+        // The shard storage, in the place this process named. env:NAME is passed as the name: the
+        // child inherits the environment, so no secret goes on its command line.
+        .. (options.AzureBlob is { } blob ? ["--azure-blob", blob, "--azure-container", options.AzureContainer] : Array.Empty<string>()),
+        .. (options.AzureFiles is { } files ? ["--azure-files", files, "--azure-prefix", options.AzurePrefix] : Array.Empty<string>()),
+        .. (options.AzureShare is { } share ? ["--azure-share", share] : Array.Empty<string>()),
+        .. (options.AzureFilesSegmentBytes is { } segment ? ["--azure-files-segment-bytes", segment.ToString(CultureInfo.InvariantCulture)] : Array.Empty<string>()),
+        .. (options.AzureMinAppendMs is { } interval ? ["--azure-min-append-ms", interval.ToString(CultureInfo.InvariantCulture)] : Array.Empty<string>()),
     ];
 }

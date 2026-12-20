@@ -10,6 +10,9 @@ namespace MelangeDB.LoadTest;
 /// </summary>
 public sealed class LoadTestOptions
 {
+    /// <summary>The range <c>Cluster:AzureFiles:SegmentBytes</c> takes, refused here before a cluster starts.</summary>
+    private const long MinSegmentBytes = 1L << 20, MaxSegmentBytes = 1L << 30;
+
     // ---- serve: cluster and world shape ----
 
     /// <summary>Shard node count. Shards are assigned least-loaded-first across them.</summary>
@@ -111,18 +114,46 @@ public sealed class LoadTestOptions
     public int BallastChurnPerSecond { get; set; }
 
     /// <summary>
-    /// <c>--azure-blob</c>: <c>failover</c> keeps the shards in Azure Blob storage. <c>env:NAME</c>
-    /// reads a connection string from that environment variable (an emulator, or an account);
-    /// anything else is an account's blob endpoint, used with <c>DefaultAzureCredential</c>. Null, the
-    /// default, keeps them in the shared directory.
+    /// <c>--azure-blob</c>: <c>failover</c>, <c>serve</c> and <c>all</c> keep the shards in Azure Blob
+    /// storage. <c>env:NAME</c> reads a connection string from that environment variable (an emulator,
+    /// or an account); anything else is an account's blob endpoint, used with
+    /// <c>DefaultAzureCredential</c>. Null, the default, keeps them in the shared directory.
     /// </summary>
     public string? AzureBlob { get; set; }
 
-    /// <summary><c>--azure-min-append-ms</c>: <c>Cluster:AzureBlob:MinAppendIntervalMs</c>; null leaves the library default.</summary>
+    /// <summary>
+    /// <c>--azure-files</c>: the same on an Azure Files share (<c>Cluster:ShardStorage = AzureFiles</c>).
+    /// <c>env:NAME</c> reads a connection string; anything else is an account's file endpoint, used with
+    /// <c>DefaultAzureCredential</c> and the backup intent, as <c>UseAzureFilesShardStorage()</c> does.
+    /// </summary>
+    public string? AzureFiles { get; set; }
+
+    /// <summary><c>--azure-share</c>: <c>Cluster:AzureFiles:Share</c>, a share that exists; null leaves the library default.</summary>
+    public string? AzureShare { get; set; }
+
+    /// <summary><c>--azure-files-segment-bytes</c>: <c>Cluster:AzureFiles:SegmentBytes</c>; null leaves the library default.</summary>
+    public long? AzureFilesSegmentBytes { get; set; }
+
+    /// <summary>
+    /// <c>--azure-min-append-ms</c>: <c>Cluster:AzureBlob:MinAppendIntervalMs</c> or
+    /// <c>Cluster:AzureFiles:MinAppendIntervalMs</c>, whichever storage is named; null leaves the library default.
+    /// </summary>
     public int? AzureMinAppendMs { get; set; }
 
-    /// <summary>The blob container one <c>failover</c> run makes for itself, and removes.</summary>
+    /// <summary>
+    /// <c>--azure-container</c>: the blob container a run works in. Empty, the default, makes one of
+    /// the run's own and removes it at the end; one named is kept. <c>failover</c> always makes its own.
+    /// </summary>
     public string AzureContainer { get; set; } = "";
+
+    /// <summary>
+    /// <c>--azure-prefix</c>: the directory in the share a run works in (<c>Cluster:AzureFiles:Prefix</c>),
+    /// as <see cref="AzureContainer"/> is for blobs.
+    /// </summary>
+    public string AzurePrefix { get; set; } = "";
+
+    /// <summary>Where the shards are kept, as a run's summary names it: <c>filesystem</c>, <c>azure-blob</c> or <c>azure-files</c>.</summary>
+    public string ShardStorage => AzureBlob is not null ? "azure-blob" : AzureFiles is not null ? "azure-files" : "filesystem";
 
     /// <summary>
     /// <c>--replicas 0|1</c>: <c>Cluster:ShardReplicas</c> for the failover measurement. With 1 (the
@@ -353,6 +384,11 @@ public sealed class LoadTestOptions
                         options.Replicas = options.FailoverReplicas[0];
                         break;
                     case "--azure-blob": options.AzureBlob = value; break;
+                    case "--azure-files": options.AzureFiles = value; break;
+                    case "--azure-share": options.AzureShare = value; break;
+                    case "--azure-files-segment-bytes": options.AzureFilesSegmentBytes = long.Parse(value, CultureInfo.InvariantCulture); break;
+                    case "--azure-container": options.AzureContainer = value; break;
+                    case "--azure-prefix": options.AzurePrefix = value; break;
                     case "--azure-min-append-ms": options.AzureMinAppendMs = int.Parse(value, CultureInfo.InvariantCulture); break;
                     case "--repeat": options.Repeat = int.Parse(value, CultureInfo.InvariantCulture); break;
                     case "--clients": options.Clients = int.Parse(value, CultureInfo.InvariantCulture); break;
@@ -380,14 +416,38 @@ public sealed class LoadTestOptions
                         return null;
                 }
             }
-            catch (FormatException)
+            catch (Exception exception) when (exception is FormatException or OverflowException)
             {
                 error.WriteLine($"Flag {flag} could not parse '{value}'.");
                 return null;
             }
         }
 
+        if (ShardStorageRefusal(options) is { } refusal)
+        {
+            error.WriteLine(refusal);
+            return null;
+        }
+
         return options;
+
+        // The shard storage flags: one storage, and each of its own flags only with it.
+        static string? ShardStorageRefusal(LoadTestOptions options)
+        {
+            if (options.AzureBlob is not null && options.AzureFiles is not null)
+                return "--azure-blob and --azure-files name two shard storages: name one.";
+            if (options.AzureFiles is null && (options.AzureShare is not null || options.AzureFilesSegmentBytes is not null || options.AzurePrefix.Length > 0))
+                return "--azure-share, --azure-files-segment-bytes and --azure-prefix apply only with --azure-files.";
+            if (options.AzureBlob is null && options.AzureContainer.Length > 0)
+                return "--azure-container applies only with --azure-blob.";
+            if (options.AzureMinAppendMs is { } interval && (interval < 0 || (options.AzureBlob is null && options.AzureFiles is null)))
+                return "--azure-min-append-ms takes 0 or more milliseconds, with --azure-blob or --azure-files.";
+            if (options.AzureShare is { Length: 0 })
+                return "--azure-share names a share: it cannot be empty.";
+            if (options.AzureFilesSegmentBytes is { } bytes && bytes is < MinSegmentBytes or > MaxSegmentBytes)
+                return $"--azure-files-segment-bytes takes {MinSegmentBytes} (1 MiB) to {MaxSegmentBytes} (1 GiB), as Cluster:AzureFiles:SegmentBytes does; not {bytes}.";
+            return null;
+        }
 
         static (int, int) ParsePair(string value)
         {

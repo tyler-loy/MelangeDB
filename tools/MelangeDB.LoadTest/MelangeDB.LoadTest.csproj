@@ -24,7 +24,7 @@
     <!-- failover with the paged hot store: the reference workload's store, so the reopen is measured
          under the residency a real crowded shard has. -->
     <ProjectReference Include="..\..\src\MelangeDB.Storage.Paged\MelangeDB.Storage.Paged.csproj" />
-    <!-- failover with the shard storage option: the window with shards on Azure Blob storage (phase 39). -->
+    <!-- The shard storage options: shards on Azure Blob storage or an Azure Files share (phases 39 and 40). -->
     <ProjectReference Include="..\..\src\MelangeDB.Storage.Azure\MelangeDB.Storage.Azure.csproj" />
     <ProjectReference Include="..\..\src\MelangeDB.CodeGen\MelangeDB.CodeGen.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
