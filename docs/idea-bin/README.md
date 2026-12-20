@@ -55,11 +55,14 @@ links the entry, and neither restates the other's argument.
 | [object-storage-driver.md](object-storage-driver.md) | Shard logs as write-once chunk objects on S3 or Azure Blob, with conditional writes as the fence | Azure half planned as [phase 39](../road-to-0.6/plan-phase-39.md). S3: a deployment without shared filesystem storage, plus a measured PUT latency and request bill |
 | [distributed-reducers.md](distributed-reducers.md) | A reducer spanning declared participants, optimistic body, short prepare, presumed abort | A named flow a saga cannot make correct, after engine sagas ship |
 | [gateway-scale-out.md](gateway-scale-out.md) | The gateway in processes of its own, several behind a load balancer, reaching the hub over the network | A two-machine measurement where the gateway process, not the shard nodes, is saturated |
+| [custom-schema-migrations.md](custom-schema-migrations.md) | A destructive change carries an `IMigration` that reads the old shape through typed accessors and runs in the marker's transaction | A named consumer's destructive change on live data the manual recipe can't do safely |
+| [file-storage.md](file-storage.md) | A `FileId` column, upload/delete reducers, and an async `IFileStore` driver: S3 (and compatibles), Azure Blob, file system, or custom | A named consumer storing user-generated files, or file-sized values measured in `Bytes` columns |
 
 Six of these came from an outside review of the project, each claim checked against the code before
 it was written down here; the seventh (additional client languages) came out of scoping the
-TypeScript client; the last three came from a consuming game's review of its own hand-written sagas
-and hub load. Two items from the outside review are **not** here because they are already recorded
+TypeScript client; three more came from a consuming game's review of its own hand-written sagas
+and hub load. The newest two came from surveying SpacetimeDB v2.19.0, which shipped both for
+Rust modules. Two items from the outside review are **not** here because they are already recorded
 refusals with reasoning in [ROADMAP.md](../ROADMAP.md): sharding the hub, and
 interpolation-instead-of-UDP as a transport question. Sharding the hub has since gained a bin entry
 proposing a shape against that refusal, under the overlap rule above. A third — a stock admin console — was added to
