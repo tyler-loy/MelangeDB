@@ -2164,14 +2164,24 @@ internal sealed partial class ShardNodeRuntime : IShardLogHealth, IDisposable
                     throw new TransientRejectionException(exception.Message);
                 }
 
+                var executeCaller = new Identity(Convert.FromHexString(execute.CallerHex));
+                var executeArgs = Convert.FromBase64String(execute.ArgsB64);
+                var executeSource = new CallSource(execute.ClientOriginated, execute.CallerIsGuest);
+                var executeClaims = execute.Claims is { Count: > 0 } claims ? CallerClaims.From(claims) : CallerClaims.Empty;
+                if (runtime.Engine.AsyncCommit)
+                {
+                    // The durability wait awaited, not held (road-to-0.7 phase 41); the link's
+                    // dispatch already awaits a handler's task.
+                    return ExecuteAsync(runtime.ReducerHost.CallAsync(
+                        execute.Reducer, executeCaller, ConnectionId.None, executeArgs, source: executeSource, claims: executeClaims));
+                }
+
                 var lsn = runtime.ReducerHost.Call(
-                    execute.Reducer,
-                    new Identity(Convert.FromHexString(execute.CallerHex)),
-                    ConnectionId.None,
-                    Convert.FromBase64String(execute.ArgsB64),
-                    source: new CallSource(execute.ClientOriginated, execute.CallerIsGuest),
-                    claims: execute.Claims is { Count: > 0 } claims ? CallerClaims.From(claims) : CallerClaims.Empty);
+                    execute.Reducer, executeCaller, ConnectionId.None, executeArgs, source: executeSource, claims: executeClaims);
                 return Task.FromResult<object?>(new ShardExecuteReply(lsn));
+
+                static async Task<object?> ExecuteAsync(ValueTask<ulong> call) =>
+                    new ShardExecuteReply(await call.ConfigureAwait(false));
             }
 
             case "shard-bulk":

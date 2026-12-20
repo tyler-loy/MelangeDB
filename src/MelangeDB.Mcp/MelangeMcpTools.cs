@@ -261,6 +261,13 @@ internal sealed class MelangeReducerTools(McpHost host, IHttpContextAccessor acc
                         shard!.Value, reducer, caller, ReducerArguments.Encode(values), source, claims, CancellationToken.None)
                         .ConfigureAwait(false);
                 }
+                else if (transport.Engine.AsyncCommit)
+                {
+                    // The durability wait awaited, not held (road-to-0.7 phase 41).
+                    lsn = await transport.Reducers.CallAsync(
+                        reducer, caller, ConnectionId.None, ReducerArguments.Encode(values), source: source, claims: claims)
+                        .ConfigureAwait(false);
+                }
                 else
                 {
                     lsn = transport.Reducers.Call(
