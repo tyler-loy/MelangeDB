@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Globalization;
 using MelangeDB.Core;
+using MelangeDB.Storage.Azure;
+using MelangeDB.Storage.Azure.Tests;
 
 namespace MelangeDB.StorageThreads;
 
@@ -165,9 +167,9 @@ internal sealed class Workload
             var started = Stopwatch.GetTimestamp();
             try
             {
-                // Phase 41's two paths, as the engine's log decides: on the async one the caller awaits
-                // its commit and gives its thread back while the log ships; on the sync one the thread
-                // waits the shipment out.
+                // Road-to-0.7 phase 41's two paths, as the engine's log decides: on the async one the caller
+                // awaits its commit and gives its thread back while the log ships; on the sync one the
+                // thread waits the shipment out.
                 if (shard.Engine.AsyncCommit)
                     await shard.Engine.InvokeAsync("move", caller, ctx => ctx.Db.Move.Insert(new Move { Caller = id, At = started })).ConfigureAwait(false);
                 else
@@ -262,7 +264,7 @@ internal sealed class Workload
     }
 
     /// <summary>How a shard node starts a replica's refresh (<c>ShardNodeRuntime.AdvanceMirror</c>).</summary>
-    private static Task Refresh(IShardMirror mirror) => Task.Run(() => mirror.Refresh());
+    private static Task Refresh(IShardMirror mirror) => mirror.RefreshAsync();
 
     /// <summary>Stops everything and closes every shard, as a node shutting down does. Returns how long the shards took to close.</summary>
     public async Task<TimeSpan> StopAsync()

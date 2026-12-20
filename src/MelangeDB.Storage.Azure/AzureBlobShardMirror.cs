@@ -55,6 +55,9 @@ internal sealed class AzureBlobShardMirror : IShardMirror
 
     private string LogDirectory => Path.Combine(Directory, "log");
 
+    /// <summary>A refresh on the storage's own threads, in their refresh lane: never the thread pool's.</summary>
+    public Task<bool> RefreshAsync() => _blobs.Workers.Run(Refresh, _blobs.Workers.Refresh);
+
     public bool Refresh()
     {
         ObjectDisposedException.ThrowIf(_disposed || _adopted, this);

@@ -13,6 +13,8 @@
     <InternalsVisibleTo Include="MelangeDB.Storage.Azure.Tests" />
     <!-- The cluster tests run on an in-memory Azure Files share behind the driver's seam. -->
     <InternalsVisibleTo Include="MelangeDB.Cluster.Tests" />
+    <!-- The storage-threads reproduction (road-to-0.6 phase 40) runs on the same in-memory share. -->
+    <InternalsVisibleTo Include="MelangeDB.StorageThreads" />
   </ItemGroup>
 
   <ItemGroup>

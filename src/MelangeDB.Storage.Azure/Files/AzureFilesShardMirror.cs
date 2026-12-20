@@ -73,6 +73,9 @@ internal sealed class AzureFilesShardMirror : IShardMirror
         }
     }
 
+    /// <summary>A refresh on the storage's own threads, in their refresh lane: never the thread pool's.</summary>
+    public Task<bool> RefreshAsync() => _share.Workers.Run(Refresh, _share.Workers.Refresh);
+
     private bool RefreshCore()
     {
         Storage.Prepare();

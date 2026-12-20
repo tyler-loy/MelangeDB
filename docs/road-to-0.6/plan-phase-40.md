@@ -452,6 +452,9 @@ That run found three problems, fixed the same day:
 
 ### What is still open
 
+- **Thread-pool starvation under load**, measured on a real account on 2026-11-30: the drivers'
+  background work now runs on threads of their own, but a reducer call still holds a pool thread while
+  its commit waits for the share. See [below](#measured-2026-11-30-the-thread-pool-starved).
 - **Handed back, where fenced would be exact.** A takeover breaks the manifest's lease before it can
   write its claim. A former owner whose manifest write is refused in that window finds itself still
   named with no claim, and takes itself for handed back (EventId 1908) instead of fenced. It stops
@@ -482,3 +485,155 @@ That run found three problems, fixed the same day:
   beside `WithAzureBlobShardStorage` ([phase 39's step 5](plan-phase-39.md),
   [ASPIRE.md](../ASPIRE.md)). Files has no emulator, so only the model tests cover it; the nightly
   end-to-end runs on blob storage in Azurite.
+
+## Measured (2026-11-30): the thread pool starved
+
+The load tool's `all` with `--azure-files <uri> --azure-share <s> --fsync commit
+--azure-min-append-ms 0 --duration-seconds 120`, from a 4-vCPU Linux VM (`Standard_D4as_v7`): 16
+shards on 4 nodes in one process, about 3,000 reducer calls a second.
+
+| Run | Result |
+| --- | --- |
+| Default thread pool | **Failed.** 70 log writes a second, each p50 8 ms, p99 2,018 ms, max 50 s. 5 requests gave up at the deadline. Replica staleness p99 50 s. Thousands of saved-file uploads timed out (*'x.cursor' could not be stored … Azure Files did not create '…' within …*). |
+| Default, `--azure-min-append-ms 20` | Hung for 40 minutes; a shard closed itself (*did not append to the commit log within …*). |
+| Default, 64 shards | Never served a call: every shard failed *did not append to the commit log within …ms*, each a `TaskCanceledException` from the SDK's own attempt timeout. |
+| Blob, default | The load tool's client crashed on a 3.75 s upstream handshake timeout. |
+| `DOTNET_ThreadPool_ForceMinWorkerThreads=256` | **Passed.** 465 writes a second, p99 19 ms, max 129 ms, no retry, nothing unavailable. Reducer calls p50 26 ms, p99 200 ms. |
+| Filesystem, no Azure | Passed: calls p50 14 ms, p99 29 ms. |
+
+**The cause is thread-pool starvation.** The drivers make blocking requests, on .NET thread-pool
+threads. The pool adds a thread or two a second when its threads block, so work queues behind
+itself until requests miss their deadlines.
+
+### What ran on the pool, and what thread ships
+
+- **The commit path, on the caller's thread.** `FileCommitLog.WaitDurable` elects one of the waiting
+  commits as the flusher. That thread calls `IShardLogShipper.Pace` and `Ship` (`ShipBatch`, then
+  `ShipBuffered` under `_fsyncLock`); the others park in `Monitor.Wait` until it is done. On a shard
+  node the caller is a reducer call: `MelangeSocketConnection.HandleCallReducer` runs it synchronously
+  in the connection's receive loop, on a pool thread, and a node link's requests are dispatched with
+  `Task.Run`. So **every log write ran on a pool thread**, and every commit waiting for it held one.
+  Under `FsyncPolicy = Interval` the commit log's timer ships, also on the pool. A ship that found its
+  segment full and nothing prepared waited for the preparation, `StartPreparation().GetAwaiter().GetResult()`,
+  which itself waited in the pool's queue.
+- **Saved files' uploads:** a `System.Threading.Timer` per store; the callback (`UploadTick`, then
+  `Upload`) made a create, a rename and a delete per saved file, one after another.
+- **Segment preparations:** `Task.Run(Prepare)` (create the next segment, lease it, write the
+  manifest). Blob seals: `Task.Run(SealPrevious)`.
+- **Replicas' refreshes:** the shard node started each with `Task.Run(() => mirror.Refresh())`, every
+  500 ms per replica.
+- **Fan-outs:** `Parallel.For` in `ShardShare.Fetch` (ranged reads: takeovers, replicas, backups),
+  `ShardBlobs.DownloadRanges`, the Files snapshot upload, and both drivers' `ReadPublishedFiles`.
+  `Parallel.For` runs its iterations on the caller and on pool threads.
+- **Hidden: a new connection.** The SDK's `SocketsHttpHandler` makes a connection asynchronously, on
+  the pool, even for a synchronous request, and the request waits for it. On a starved pool a request
+  that needs a new connection waits behind everything queued. That is how a write took 50 s, and why
+  the 64-shard run's requests ended in the SDK's attempt timeout.
+- **A close** waited for a preparation in flight without a bound, and up to 30 s for an upload tick
+  queued on the starved pool; a node closes its shards one after another.
+
+### The reproduction
+
+`tools/MelangeDB.StorageThreads` runs the same shape without Azure, in one process, so the pool's
+settings are the run's (`--min-threads N` calls `ThreadPool.SetMinThreads`; `DOTNET_PROCESSOR_COUNT=4`
+stands in for the VM):
+
+- 16 shards on 4 storages, the Azure Files driver over the in-memory share (`--driver blob`: Azurite);
+- 384 callers committing about 3,000 a second, each one call at a time **from a pool thread**, as a
+  connection's receive loop does (`--callers threads` gives each its own thread instead);
+- each request 8 ms (15 ms on Windows, whose sleep is coarser), 1% of them about 250 ms;
+- a new connection made on the pool, 20 ms, as the SDK makes one; idle ones dropped after a minute;
+- 4 saved files per shard, one rewritten every 50 ms; a warm replica of each shard on the next node.
+
+```bash
+DOTNET_PROCESSOR_COUNT=4 dotnet run -c Release --project tools/MelangeDB.StorageThreads -- --duration-seconds 60
+```
+
+It fails as the account did (60 s, Windows, 32 logical processors shown as 4):
+
+| Build | Pool | Calls/s | Call p99 / max ms | Write max ms | Gave up | Stale p99 | |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Before | default (4) | 7 | 60,000 / 62,639 | 62,616 | 4 | 60 s | FAIL |
+| Before | min 64 | 3 | 60,217 / 60,217 | 60,192 | 0 | 60 s | FAIL |
+| Before | min 128 | 2,997 | 400 / 404 | 388 | 0 | 0.8 s | PASS |
+| Before | min 256 | 2,999 | 400 / 583 | 387 | 0 | 0.8 s | PASS |
+| Before | default, callers on threads of their own | 2,998 | 400 / 542 | 386 | 0 | 0.8 s | PASS, pool at most 16 threads |
+| Before, 64 shards | default, callers on threads of their own | 2,893 | 300 / 2,388 | 2,358 | 0 | 1.0 s | PASS, pool at most 34 threads |
+
+The call p99 of 400 ms is the injected tail: one write in a hundred takes about 250 ms, and every
+commit waiting on it waits with it.
+
+### The fix: the storage's own threads
+
+`StorageWorkers`, one set per storage instance, shared by every store and mirror it opens:
+
+- **Bounded:** at most `Cluster:AzureBlob:IoThreads` / `Cluster:AzureFiles:IoThreads` threads; 0, the
+  default, is twice the logical processors, from 16 to 64. A thread starts when work arrives and none
+  is free, and ends after 30 s with nothing to do, so a storage with nothing to do holds none.
+- **Three lanes.** *Urgent*: segment preparations, which a commit may wait for. *Background*:
+  saved-file uploads, blob seals, fan-out helpers. *Refresh*: replicas' refreshes, which can be long.
+  Urgent work goes first and may use every thread; the other two leave it at least one in eight, and
+  refreshes take at most half.
+- **Uploads** tick from one clock thread per storage, which only queues them. A tick still queued or
+  running when the next is due is skipped, as `_uploadActive` already skipped it.
+- **Preparations** run in the urgent lane, still one at a time per store, still before the switch; a
+  ship that needs one waits for it there, never in the pool's queue. Blob seals run in the background
+  lane.
+- **Refreshes:** `IShardMirror.RefreshAsync()`, which the shard node now calls. Its default is
+  `Task.Run(Refresh)`, as before, for a driver whose refresh does not block; both Azure mirrors run it
+  in the refresh lane. One caller at a time, as `Refresh`.
+- **Fan-outs** (`StorageWorkers.ForEach`) replace `Parallel.For`: the caller takes indices itself and
+  helpers queued in the background lane join in. The caller never waits for a helper that has not
+  started, so a fan-out never waits behind other work, and a failure throws as `Parallel.For` threw.
+- **A close** stops the uploads first (a tick queued is dropped, one running is waited for), and waits
+  at most 30 s for an upload or a preparation; EventId 1909 when it stops waiting for a preparation,
+  which then finishes or fails on its own and is fenced by the next owner's lease either way.
+
+Order, fence and manifest rules are unchanged: the same code runs, on other threads. The adversarial
+suites pass unchanged. `FilesStorageThreadsTests` and `StorageThreadsTests` drive each driver from a
+thread of their own and record the thread of every request: none may be a pool thread, and uploads,
+preparations, seals and refreshes must be on the storage's threads. The caller's own thread makes
+only what it asked for and waits for, which the tests name: the commit log's writes (`Ship`), a
+snapshot's publication and the truncation after it, and their manifest writes. The Files test fails
+on the code before this change.
+
+**Shipping stays on the caller's thread.** Moving `Ship` to the storage's threads, with the commit
+waiting for it, was measured: with the storage making no request on the pool at all (0.2%), the run
+still collapsed (6 calls a second, 6 requests given up). The waiting commit holds its pool thread
+either way.
+
+### After the fix
+
+| Build | Pool | Calls/s | Call p99 / max ms | Write max ms | Gave up | Stale p99 | |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| After | default (4) | 4 | 60,000 / 51,875 | 51,875 | 17 | 60 s | FAIL |
+| After, 120 s | default (4) | 938 (about 1,500 after 50 s) | 400 / 7,547 | 7,547 | 3 | 60 s | FAIL |
+| After | min 64 | 1,702 | 400 / 18,720 | 18,346 | 0 | 0.8 s | FAIL (rate only) |
+| After | min 128 | 2,999 | 400 / 706 | 386 | 0 | 2.0 s | PASS |
+| After, no new connections | default (4) | 719, from 291 to 1,232 | 400 / 722 | 385 | 0 | 0.8 s | FAIL (rate only) |
+| Ship on the storage's threads | default (4) | 6 | 4,000 / 5,340 | 5,314 | 6 | 60 s | FAIL |
+
+- **The storage's own work is off the pool.** Every request left on a pool thread was one a caller
+  made for itself: the log writes, from the committing caller, and the closing shards' last uploads,
+  from the thread that closed them. Uploads, preparations, refreshes and fan-out helpers made none.
+- **It lowered the pool a node needs.** At a minimum of 64 threads the run went from collapsed
+  (3 calls a second, 60 s writes) to 1,702 calls a second with nothing given up.
+- **It did not make the default pool perform like the raised minimum.** What still starves the pool
+  is the commit path: each reducer call holds a pool thread while its commit waits for the write to
+  the share, about 3,000 × 35 ms ≈ 100 threads at this rate, and the SDK makes a new connection on
+  that same pool. With callers on threads of their own the run passed even before the fix; with
+  callers on the pool it fails after it, unless the pool's minimum covers them.
+
+**So, until reducer calls stop holding a pool thread while they wait for the storage**, a node on
+Azure storage needs the pool's minimum raised to cover its commits in flight, about the call rate
+times the commit latency, with room: `DOTNET_ThreadPool_ForceMinWorkerThreads=256` passed on the real
+account, and 128 passed here (`System.Threading.ThreadPool.MinThreads` in `runtimeconfig.json`, or
+`ThreadPool.SetMinThreads` at startup, does the same). The ways out, not built here:
+
+- the server runs a call whose shard's log is shipped on threads of its own, awaited by the
+  connection's receive loop, so the wait holds no pool thread (`--callers threads` is that case, and
+  passed before the fix);
+- or the commit waits asynchronously: the engine appends under its lock as now and the connection
+  awaits the durable watermark, with shipping on the storage's threads.
+
+The owner re-measures on the real account.
