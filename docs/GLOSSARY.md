@@ -131,7 +131,8 @@ eventual swap is instant. Not a commitment — most approaches never become cros
 `AddMelangeCluster` adds a **cluster resource** (the generated secret parameter and the data directory; it runs
 nothing), and `AddHub` and `AddShardNodes` add the nodes as ordinary project resources, setting the
 `MelangeDb:Cluster:*` keys each needs as environment variables. Run mode (local development) only: publishing
-with shard nodes refuses, for want of shared shard storage. See [ASPIRE.md](ASPIRE.md).
+with shard nodes refuses. `WithAzureBlobShardStorage` and `WithAzureFilesShardStorage` put the shards in
+Azure storage instead of a shared directory. See [ASPIRE.md](ASPIRE.md).
 
 **AutoInc** — A column whose value is assigned from a durable per-table sequence, allocated into the write set
 *before* the log append so replay never reassigns different ids. The contract is **unique, not dense** — gaps

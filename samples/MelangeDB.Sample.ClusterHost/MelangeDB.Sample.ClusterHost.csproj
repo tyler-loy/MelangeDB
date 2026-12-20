@@ -18,6 +18,8 @@
     <ProjectReference Include="..\..\src\MelangeDB.Server\MelangeDB.Server.csproj" />
     <ProjectReference Include="..\..\src\MelangeDB.Cluster\MelangeDB.Cluster.csproj" />
     <ProjectReference Include="..\..\src\MelangeDB.Storage.Postgres\MelangeDB.Storage.Postgres.csproj" />
+    <!-- Shards in Azure Blob Storage or Azure Files, when the AppHost sets Cluster:ShardStorage. -->
+    <ProjectReference Include="..\..\src\MelangeDB.Storage.Azure\MelangeDB.Storage.Azure.csproj" />
     <ProjectReference Include="..\..\src\MelangeDB.OpenTelemetry\MelangeDB.OpenTelemetry.csproj" />
     <ProjectReference Include="..\..\src\MelangeDB.CodeGen\MelangeDB.CodeGen.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>

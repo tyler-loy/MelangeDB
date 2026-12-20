@@ -18,6 +18,8 @@
     <!-- Explicit, so its version (and the DCP and dashboard packages', which follow it) is $(AspireVersion). -->
     <PackageReference Include="Aspire.Hosting.AppHost" Version="$(AspireVersion)" />
     <PackageReference Include="Aspire.Hosting.PostgreSQL" Version="$(AspireVersion)" />
+    <!-- Only for Sample:ShardStorage=AzureBlob, which runs the Azurite emulator. -->
+    <PackageReference Include="Aspire.Hosting.Azure.Storage" Version="$(AspireVersion)" />
   </ItemGroup>
 
   <ItemGroup>

@@ -992,7 +992,7 @@ directory of the share of its own (`melange-loadtest-<guid>`, or `melange-failov
 and `--replicas` value), removed at the end with every file in it, leased ones included. `--azure-blob`
 works the same way in `serve` and `all` now, with a container per run. The share must exist, on SMB,
 and be big enough: each open shard takes two log segments (`--azure-files-segment-bytes`, 16 MiB by
-default) and a 2 MiB manifest before any data ([the arithmetic](CLUSTERING.md#shards-on-azure-files-beta)).
+default) and a 2 MiB manifest before any data ([the arithmetic](CLUSTERING.md#shards-on-azure-files-not-shipped)).
 `stored_mib` in `failover` is the size of every file the share holds for the shard, which is what the
 share counts against its capacity: a segment counts at its full size from its creation.
 

@@ -1,6 +1,7 @@
 using MelangeDB.Cluster;
 using MelangeDB.Core;
 using MelangeDB.Server;
+using MelangeDB.Storage.Azure;
 using MelangeDB.Storage.Postgres;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.Configuration;
@@ -23,6 +24,7 @@ public static class WorldHost
 
         var role = builder.Configuration.GetValue("MelangeDb:Cluster:Role", ClusterRole.None);
         var postgres = builder.Configuration["MelangeDb:Postgres:ConnectionString"];
+        var shardStorage = builder.Configuration.GetValue("MelangeDb:Cluster:ShardStorage", ShardStorageKind.FileSystem);
 
         builder.Services.AddDevJwtAuthentication();
         builder.Services.AddMelangeDb(melange =>
@@ -36,6 +38,15 @@ public static class WorldHost
             // checkpoint expects.
             if (role != ClusterRole.Shard && !string.IsNullOrEmpty(postgres))
                 melange.AddPostgres();
+
+            // Shards in Azure need the driver registered on the hub and on every shard node. The
+            // AppHost sets Cluster:ShardStorage and the account (WithAzureBlobShardStorage) but
+            // cannot register a service in this process, so the host picks the driver by the
+            // setting, and one executable serves either storage.
+            if (shardStorage == ShardStorageKind.AzureBlob)
+                melange.UseAzureBlobShardStorage();
+            else if (shardStorage == ShardStorageKind.AzureFiles)
+                melange.UseAzureFilesShardStorage();
         });
         builder.Services.AddWorld();
         builder.Services.AddMelangeCluster();

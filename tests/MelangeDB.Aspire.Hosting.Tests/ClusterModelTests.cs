@@ -205,6 +205,10 @@ public class ClusterModelTests
         Assert.Contains("ShardDataPath", refusal.Message, StringComparison.Ordinal);
         Assert.Contains("storage that every shard node can read and write", refusal.Message, StringComparison.Ordinal);
         Assert.Contains("run mode only", refusal.Message, StringComparison.Ordinal);
+
+        // Shard storage in Azure removes the shared directory, and the message says what is still missing.
+        Assert.Contains("WithAzureBlobShardStorage", refusal.Message, StringComparison.Ordinal);
+        Assert.Contains("decision 5", refusal.Message, StringComparison.Ordinal);
     }
 
     [Fact]
