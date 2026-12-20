@@ -181,7 +181,7 @@ publishes, with no local paths written. Deploy shard nodes yourself, on a volume
 > **Not shipped in 0.6.0.** The Azure Blob shard storage driver is not published in 0.6.0: under
 > load its commit wait starves the thread pool
 > ([CLUSTERING.md](CLUSTERING.md#shards-on-azure-blob-storage-not-shipped-in-060)).
-> Everything below needs `MelangeDB.Storage.AzureBlob` built from source. The Aspire methods for it
+> Everything below needs `MelangeDB.Storage.Azure` built from source. The Aspire methods for it
 > are written but frozen, unmerged, until the commit path is fixed.
 
 [Azure Blob shard storage](CLUSTERING.md#shards-on-azure-blob-storage-not-shipped-in-060) removes the

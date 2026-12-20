@@ -13,7 +13,7 @@
     <!-- Solely for the commit log's append fault-injection seam and the engine's live-options
          instance; no test asserts on other internals. -->
     <InternalsVisibleTo Include="MelangeDB.Core.Tests" />
-    <InternalsVisibleTo Include="MelangeDB.Storage.AzureBlob.Tests" />
+    <InternalsVisibleTo Include="MelangeDB.Storage.Azure.Tests" />
     <InternalsVisibleTo Include="MelangeDB.Host.Tests" />
     <InternalsVisibleTo Include="MelangeDB.Storage.Paged.Tests" />
     <!-- The transport's durability-gate test holds a group flush hostage through the commit

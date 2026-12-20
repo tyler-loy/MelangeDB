@@ -166,7 +166,7 @@ wrong engine, and now says so at the commit point rather than accepting the rows
 
 ## Shards on Azure Blob storage (not shipped in 0.6.0)
 
-> **Not shipped in 0.6.0, not even as a beta.** The driver, `MelangeDB.Storage.AzureBlob`, is on
+> **Not shipped in 0.6.0, not even as a beta.** The driver, `MelangeDB.Storage.Azure`, is on
 > `main` and tested in CI, but no feed publishes it, and the 0.6.0 `melange` tool has no
 > `shards push` or `pull`. Under the load tool's game load on a real account (16 shards, about 3,000
 > reducer calls/s) each call holds a thread-pool thread until its commit is durable in the account,
@@ -189,7 +189,7 @@ downloads the shard's snapshot and log there before it opens. From a VM in the a
 Premium SSD, whose 25 MB/s limit was the bottleneck. Warm replicas (`Cluster:ShardReplicas`) avoid
 the download on failover.
 
-**Setting it up.** Reference `MelangeDB.Storage.AzureBlob` (a project reference: the package is not
+**Setting it up.** Reference `MelangeDB.Storage.Azure` (a project reference: the package is not
 published in 0.6.0), register it on every shard node and on the hub, and set the same storage on every
 node:
 
@@ -284,7 +284,7 @@ on either kind of storage.
 2. Push the shared `ShardDataPath` into a container, or a prefix, that holds no shard:
 
    ```csharp
-   // MelangeDB.Storage.AzureBlob, built from source: it is not published in 0.6.0.
+   // MelangeDB.Storage.Azure, built from source: it is not published in 0.6.0.
    var storage = new AzureBlobShardStorage(new ClusterOptions
    {
        ShardStorage = ShardStorageKind.AzureBlob,
@@ -325,7 +325,7 @@ otherwise, so nodes that register afterwards agree with each other.
 **Back to a filesystem:**
 
 ```csharp
-// MelangeDB.Storage.AzureBlob, built from source: it is not published in 0.6.0.
+// MelangeDB.Storage.Azure, built from source: it is not published in 0.6.0.
 var storage = new AzureBlobShardStorage(new ClusterOptions
 {
     ShardStorage = ShardStorageKind.AzureBlob,
@@ -364,7 +364,7 @@ Everything in [the Azure Blob section](#shards-on-azure-blob-storage-beta) holds
 
 What differs is below.
 
-**Setting it up.** Reference `MelangeDB.Storage.AzureBlob` (the package holds both drivers), call
+**Setting it up.** Reference `MelangeDB.Storage.Azure` (the package holds both drivers), call
 `UseAzureFilesShardStorage()` on every shard node and on the hub, and give every node the same settings:
 
 ```json

@@ -4,7 +4,7 @@ using Azure.Core;
 using Azure.Identity;
 using Azure.Storage.Blobs;
 using MelangeDB.Core;
-using MelangeDB.Storage.AzureBlob;
+using MelangeDB.Storage.Azure;
 using MelangeDB.StorageThreads;
 using Testcontainers.Azurite;
 

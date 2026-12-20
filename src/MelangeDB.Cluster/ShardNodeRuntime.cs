@@ -1500,7 +1500,7 @@ internal sealed partial class ShardNodeRuntime : IShardLogHealth, IDisposable
         var storage = _services.GetServices<IShardStorage>().FirstOrDefault(s => s.Kind == cluster.ShardStorage)
             ?? throw new InvalidOperationException(
                 $"Cluster:ShardStorage is {cluster.ShardStorage} but no shard storage for it is registered. Reference " +
-                "the storage package (MelangeDB.Storage.AzureBlob, which is not published: it is built from source) and " +
+                "the storage package (MelangeDB.Storage.Azure, which is not published: it is built from source) and " +
                 $"register it on the builder ({RegistrationFor(cluster.ShardStorage)}), or set Cluster:ShardStorage to FileSystem.");
         LogShardStorageBeta(_logger, NodeName, cluster.ShardStorage);
         return storage;

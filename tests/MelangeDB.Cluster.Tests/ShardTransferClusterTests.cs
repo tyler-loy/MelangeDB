@@ -1,5 +1,5 @@
 using MelangeDB.Core;
-using MelangeDB.Storage.AzureBlob;
+using MelangeDB.Storage.Azure;
 using Xunit;
 
 namespace MelangeDB.Cluster.Tests;
@@ -7,7 +7,7 @@ namespace MelangeDB.Cluster.Tests;
 /// <summary>
 /// The Azure Blob driver's push and pull (road-to-0.6 phase 39 step 4) between real clusters, against
 /// Azurite: a filesystem cluster moves to Azure Blob shard storage and back, and a restored backup
-/// reaches Azure. The driver's refusals are TransferTests' (MelangeDB.Storage.AzureBlob.Tests). There
+/// reaches Azure. The driver's refusals are TransferTests' (MelangeDB.Storage.Azure.Tests). There
 /// is no <c>melange shards push|pull</c> in the 0.6.0 tool: the driver package is not published.
 /// </summary>
 [Collection(AzureClusterCollection.Name)]

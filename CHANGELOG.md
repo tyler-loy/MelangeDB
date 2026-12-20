@@ -31,7 +31,7 @@ All packages ship together at one version; there is no per-package versioning. S
     are created only under temporary names and renamed without replacing. Segments are files of a
     fixed size whose data ends at a zero frame header, and the manifest is two checksummed slots, so
     neither a torn write nor a torn read loses the version before it.
-  - **To use it:** call `UseAzureFilesShardStorage()` (in `MelangeDB.Storage.AzureBlob`) on every shard
+  - **To use it:** call `UseAzureFilesShardStorage()` (in `MelangeDB.Storage.Azure`, the blob driver's package renamed) on every shard
     node and on the hub, and set `Cluster:ShardStorage = AzureFiles` with `Cluster:AzureFiles:ServiceUri`
     or `ConnectionString`, `Share`, and `Prefix`, the same on every node. The share must exist and use
     SMB: the driver never creates one, and refuses a missing or NFS share. An identity needs **Storage

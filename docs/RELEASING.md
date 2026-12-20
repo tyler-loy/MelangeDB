@@ -11,18 +11,18 @@ Every library under `src/` but one is a NuGet package, fourteen of them:
 `MelangeDB.Cluster`, `MelangeDB.OpenTelemetry`, `MelangeDB.Aspire.Hosting`, `MelangeDB.Cli`,
 `MelangeDB.Mcp`, `MelangeDB.Testing`.
 
-**`MelangeDB.Storage.AzureBlob` is not published in 0.6.0** (road-to-0.6 phases 39 and 40): cluster
-shard storage on Azure Blob and, from phase 40, on Azure Files (through the Files REST API). It stays
-in the solution, built and tested in CI (`CI_TEST_PROJECTS`), but is left out of both `PACKABLE` lists
-in `ci.yml`, so no feed carries it. Under the load tool's game load its commit wait starved the .NET
-thread pool, and it ships once the commit path is asynchronous
+**`MelangeDB.Storage.Azure` is not published** (road-to-0.6 phases 39 and 40): cluster shard storage
+on Azure Blob and, from phase 40, on Azure Files (through the Files REST API). In 0.6.0 it was
+`MelangeDB.Storage.AzureBlob`, also unpublished; never having been published, it was renamed for
+Files as [phase 40](road-to-0.6/plan-phase-40.md#decisions) recommends. It stays in the solution,
+built and tested in CI (`CI_TEST_PROJECTS`), but is left out of both `PACKABLE` lists in `ci.yml`, so
+no feed carries it. Under the load tool's game load its commit wait starved the .NET thread pool, and
+it ships once the commit path is asynchronous
 ([plan-phase-39.md](road-to-0.6/plan-phase-39.md#measured-2026-11-30-thread-pool-starvation-and-not-shipped-in-060)),
 which road-to-0.7 phase 41 makes it for shipped logs. It is the only package that brings the Azure SDK
-(`Azure.Storage.Blobs`, `Azure.Storage.Files.Shares`, `Azure.Identity`). Its id names only blobs and,
-being unpublished, it can still be renamed (to `MelangeDB.Storage.Azure`, as
-[phase 40](road-to-0.6/plan-phase-40.md#decisions) recommends). In 0.6.0 no published package depends
-on it; with `melange shards push|pull` back in the source, `MelangeDB.Cli` references it again, so
-whether the published tool carries the Azure SDK is decided when the drivers ship.
+(`Azure.Storage.Blobs`, `Azure.Storage.Files.Shares`, `Azure.Identity`). In 0.6.0 no published
+package depends on it; with `melange shards push|pull` back in the source, `MelangeDB.Cli` references
+it again, so whether the published tool carries the Azure SDK is decided when the drivers ship.
 
 At 0.6 only, a fifteenth project packs beside them: **`MelangeDB.Storage.Faster`**, the paged
 store's package id before 0.6, as a forwarder. It is not a library. It carries no assembly (only an
@@ -459,7 +459,7 @@ region:
 export MELANGE_TEST_AZURE_FILES_URI=https://<account>.file.core.windows.net
 export MELANGE_TEST_AZURE_FILES_SHARE=melange-tests
 export MELANGE_TEST_TIME_SCALE=4
-dotnet test tests/MelangeDB.Storage.AzureBlob.Tests -c Release --filter "FullyQualifiedName~.Files|FullyQualifiedName~AzureFiles|FullyQualifiedName~FakeShare"
+dotnet test tests/MelangeDB.Storage.Azure.Tests -c Release --filter "FullyQualifiedName~.Files|FullyQualifiedName~AzureFiles|FullyQualifiedName~FakeShare"
 dotnet test tests/MelangeDB.Cluster.Tests -c Release --filter "FullyQualifiedName~AzureFiles"
 ```
 

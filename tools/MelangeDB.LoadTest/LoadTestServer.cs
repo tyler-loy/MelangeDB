@@ -4,7 +4,7 @@ using System.Net.Sockets;
 using MelangeDB.Cluster;
 using MelangeDB.Core;
 using MelangeDB.Server;
-using MelangeDB.Storage.AzureBlob;
+using MelangeDB.Storage.Azure;
 using MelangeDB.Storage.Paged;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
